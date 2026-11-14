@@ -1,0 +1,38 @@
+package fingerprint
+
+import "strings"
+
+// ouiVendors maps a MAC OUI (first three octets, uppercase) to a NIC vendor.
+// It is a curated subset aimed at internal recon — virtualization vendors and
+// common device makers stand out — not the full IEEE registry.
+var ouiVendors = map[string]string{
+	"00:05:69": "VMware",
+	"00:0C:29": "VMware",
+	"00:1C:14": "VMware",
+	"00:50:56": "VMware",
+	"08:00:27": "VirtualBox",
+	"00:15:5D": "Microsoft Hyper-V",
+	"00:16:3E": "Xen",
+	"52:54:00": "QEMU/KVM",
+	"00:1C:42": "Parallels",
+	"B8:27:EB": "Raspberry Pi",
+	"DC:A6:32": "Raspberry Pi",
+	"E4:5F:01": "Raspberry Pi",
+	"00:03:93": "Apple",
+	"00:1B:63": "Apple",
+	"3C:07:54": "Apple",
+	"F0:18:98": "Apple",
+	"00:1A:A0": "Dell",
+	"00:14:22": "Dell",
+	"00:0F:FE": "Intel",
+}
+
+// Vendor maps a MAC address to a NIC vendor via its OUI, or "" if the OUI is
+// not in the curated set. Spotting a virtualization OUI passively is a strong
+// hint that a host is a VM.
+func Vendor(mac string) string {
+	if len(mac) < 8 {
+		return ""
+	}
+	return ouiVendors[strings.ToUpper(mac[:8])]
+}

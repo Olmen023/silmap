@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS observations (
 );
 CREATE TABLE IF NOT EXISTS hosts (
     id INTEGER PRIMARY KEY,
-    ip TEXT, mac TEXT, iface TEXT, first_seen TEXT, last_seen TEXT
+    ip TEXT, mac TEXT, iface TEXT, vendor TEXT, first_seen TEXT, last_seen TEXT
 );
 CREATE TABLE IF NOT EXISTS hostnames (
     host_id INTEGER NOT NULL, name TEXT NOT NULL,
@@ -50,6 +50,7 @@ type Store interface {
 	AddService(hostID int64, proto model.Protocol, name string) error
 	AddOSGuess(hostID int64, family string, confidence float64, signal string) error
 	AddDomainRel(hostID int64, domain, role string) error
+	SetVendor(hostID int64, vendor string) error
 	Hosts() []model.Host
 	Close() error
 }
@@ -153,6 +154,16 @@ func (m *Memory) AddDomainRel(hostID int64, domain, role string) error {
 		if role != "" && h.Role == "" {
 			h.Role = role
 		}
+	}
+	return nil
+}
+
+// SetVendor records the NIC vendor (first non-empty wins).
+func (m *Memory) SetVendor(hostID int64, vendor string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if h := m.byID[hostID]; h != nil && h.Vendor == "" {
+		h.Vendor = vendor
 	}
 	return nil
 }

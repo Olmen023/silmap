@@ -36,6 +36,9 @@ func annotations(h model.Host) []string {
 			tags = append(tags, "os="+h.OS)
 		}
 	}
+	if h.Vendor != "" {
+		tags = append(tags, "vendor="+h.Vendor)
+	}
 	switch {
 	case h.Role != "" && h.Domain != "":
 		tags = append(tags, "role="+h.Role+"@"+h.Domain)

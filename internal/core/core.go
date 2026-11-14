@@ -43,6 +43,9 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if e.Domain != "" || e.Role != "" {
 			_ = c.store.AddDomainRel(id, e.Domain, e.Role)
 		}
+		if v := fingerprint.Vendor(e.SrcMAC); v != "" {
+			_ = c.store.SetVendor(id, v)
+		}
 	}
 	return nil
 }

@@ -51,6 +51,7 @@ type Host struct {
 	Services     []string
 	OS           string
 	OSConfidence float64
+	Vendor       string
 	Domain       string
 	Role         string
 	Iface     string

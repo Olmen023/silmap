@@ -118,9 +118,18 @@ func (s *SQLite) AddDomainRel(hostID int64, domain, role string) error {
 	return err
 }
 
+// SetVendor records the NIC vendor for a host if not already set.
+func (s *SQLite) SetVendor(hostID int64, vendor string) error {
+	if vendor == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE hosts SET vendor=? WHERE id=? AND (vendor IS NULL OR vendor='')`, vendor, hostID)
+	return err
+}
+
 // Hosts assembles the host graph snapshot, sorted by IP.
 func (s *SQLite) Hosts() []model.Host {
-	rows, err := s.db.Query(`SELECT id,ip,mac,iface,first_seen,last_seen FROM hosts ORDER BY ip`)
+	rows, err := s.db.Query(`SELECT id,ip,mac,iface,vendor,first_seen,last_seen FROM hosts ORDER BY ip`)
 	if err != nil {
 		return nil
 	}
@@ -129,9 +138,11 @@ func (s *SQLite) Hosts() []model.Host {
 	for rows.Next() {
 		var h model.Host
 		var fs, ls string
-		if err := rows.Scan(&h.ID, &h.IP, &h.MAC, &h.Iface, &fs, &ls); err != nil {
+		var vendor sql.NullString
+		if err := rows.Scan(&h.ID, &h.IP, &h.MAC, &h.Iface, &vendor, &fs, &ls); err != nil {
 			continue
 		}
+		h.Vendor = vendor.String
 		h.FirstSeen, _ = time.Parse(time.RFC3339Nano, fs)
 		h.LastSeen, _ = time.Parse(time.RFC3339Nano, ls)
 		hosts[h.ID] = &h
