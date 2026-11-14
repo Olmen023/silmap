@@ -200,19 +200,34 @@ func (s *SQLite) Hosts() []model.Host {
 			h.Sources = addUnique(h.Sources, v)
 		}
 	})
-	if og, err := s.db.Query(`SELECT host_id,family,confidence FROM os_guesses`); err == nil {
+	// Gather every (family, signal, confidence) per host, then project the
+	// winning family with the same corroboration rule as the in-memory store.
+	perHost := map[int64]map[string]map[string]float64{}
+	if og, err := s.db.Query(`SELECT host_id,family,confidence,signal FROM os_guesses`); err == nil {
 		for og.Next() {
 			var id int64
-			var fam string
+			var fam, sig string
 			var conf float64
-			if og.Scan(&id, &fam, &conf) == nil {
-				if h := hosts[id]; h != nil && (h.OS == "" || conf > h.OSConfidence) {
-					h.OS = fam
-					h.OSConfidence = conf
+			if og.Scan(&id, &fam, &conf, &sig) == nil {
+				fams := perHost[id]
+				if fams == nil {
+					fams = map[string]map[string]float64{}
+					perHost[id] = fams
+				}
+				if fams[fam] == nil {
+					fams[fam] = map[string]float64{}
+				}
+				if conf > fams[fam][sig] {
+					fams[fam][sig] = conf
 				}
 			}
 		}
 		og.Close()
+	}
+	for id, fams := range perHost {
+		if h := hosts[id]; h != nil {
+			h.OS, h.OSConfidence, h.OSSignals = combineOSGuesses(fams)
+		}
 	}
 
 	if dr, err := s.db.Query(`SELECT host_id,domain,role FROM domain_rels`); err == nil {

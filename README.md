@@ -23,7 +23,8 @@ so the sensor stays below detection thresholds by construction.
   SSDP/UPnP.
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types and the initial
-  IP TTL), and NIC vendor from the MAC OUI (flags VMs).
+  IP TTL; independent signals that agree corroborate and raise confidence), and
+  NIC vendor from the MAC OUI (flags VMs).
 - Queried-name intel: names hosts look up (LLMNR/NBT-NS) that never announce.
 - Grouped targets summary (`-summary`): DCs, servers, VMs and an OS breakdown.
 - Output as text, JSON or CSV, to stdout or a file.

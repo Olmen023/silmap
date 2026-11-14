@@ -55,12 +55,15 @@ type Host struct {
 	Sources      []string
 	OS           string
 	OSConfidence float64
-	Vendor       string
-	Domain       string
-	Role         string
-	Iface        string
-	FirstSeen    time.Time
-	LastSeen     time.Time
+	// OSSignals are the distinct signals backing the winning OS family (e.g.
+	// "dhcp", "ttl:120"); more than one means independent corroboration.
+	OSSignals []string
+	Vendor    string
+	Domain    string
+	Role      string
+	Iface     string
+	FirstSeen time.Time
+	LastSeen  time.Time
 }
 
 // Service is a passively observed service on a host.

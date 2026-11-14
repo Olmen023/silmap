@@ -11,6 +11,51 @@ import (
 	"silmap/internal/model"
 )
 
+// combineOSGuesses picks the OS family with the highest corroborated
+// confidence for one host. perFamily maps a family to its distinct signals and
+// each signal's confidence. Within a family, distinct signals combine by
+// noisy-OR (1 - Π(1-cᵢ)), so independent agreeing signals raise confidence
+// while repeated sightings of the same signal do not (same key, kept once). A
+// single signal keeps its own confidence exactly. Returns the winning family,
+// its combined confidence and its sorted signals, or ("", 0, nil) when empty.
+func combineOSGuesses(perFamily map[string]map[string]float64) (family string, conf float64, signals []string) {
+	for fam, sigs := range perFamily {
+		var combined float64
+		if len(sigs) == 1 {
+			for _, c := range sigs {
+				combined = c
+			}
+		} else {
+			p := 1.0
+			for _, c := range sigs {
+				p *= 1 - c
+			}
+			combined = 1 - p
+		}
+		const eps = 1e-9
+		better := combined > conf+eps
+		tie := combined > conf-eps && combined < conf+eps
+		switch {
+		case family == "", better:
+			family, conf, signals = fam, combined, sortedKeys(sigs)
+		case tie && len(sigs) > len(signals):
+			family, conf, signals = fam, combined, sortedKeys(sigs)
+		case tie && len(sigs) == len(signals) && fam < family:
+			family, conf, signals = fam, combined, sortedKeys(sigs)
+		}
+	}
+	return family, conf, signals
+}
+
+func sortedKeys(m map[string]float64) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Schema is the SQLite DDL for the on-disk engagement store.
 const Schema = `
 CREATE TABLE IF NOT EXISTS observations (
@@ -34,7 +79,7 @@ CREATE TABLE IF NOT EXISTS services (
 );
 CREATE TABLE IF NOT EXISTS os_guesses (
     host_id INTEGER NOT NULL, family TEXT, confidence REAL, signal TEXT,
-    UNIQUE(host_id, family)
+    UNIQUE(host_id, family, signal)
 );
 CREATE TABLE IF NOT EXISTS domain_rels (
     host_id INTEGER NOT NULL, domain TEXT, role TEXT,
@@ -75,6 +120,9 @@ type Memory struct {
 	byKey  map[string]*model.Host
 	byID   map[int64]*model.Host
 	wanted map[string]bool
+	// osg accumulates OS guesses per host: hostID → family → signal → confidence.
+	// The projected OS fields on each Host are recomputed from this on every add.
+	osg    map[int64]map[string]map[string]float64
 	nextID int64
 }
 
@@ -86,6 +134,7 @@ func NewMemory() *Memory {
 		byKey:  map[string]*model.Host{},
 		byID:   map[int64]*model.Host{},
 		wanted: map[string]bool{},
+		osg:    map[int64]map[string]map[string]float64{},
 	}
 }
 
@@ -171,15 +220,31 @@ func (m *Memory) AddService(hostID int64, _ model.Protocol, name string) error {
 	return nil
 }
 
-// AddOSGuess records an OS family inference; the highest-confidence family
-// wins.
-func (m *Memory) AddOSGuess(hostID int64, family string, confidence float64, _ string) error {
+// AddOSGuess records an OS family inference from one signal and recomputes the
+// winning family. Distinct signals that agree on a family corroborate it
+// (noisy-OR); the highest corroborated confidence wins. The signal keeps the
+// best confidence seen for that (family, signal) pair.
+func (m *Memory) AddOSGuess(hostID int64, family string, confidence float64, signal string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if h := m.byID[hostID]; h != nil && (h.OS == "" || confidence > h.OSConfidence) {
-		h.OS = family
-		h.OSConfidence = confidence
+	h := m.byID[hostID]
+	if h == nil || family == "" {
+		return nil
 	}
+	fams := m.osg[hostID]
+	if fams == nil {
+		fams = map[string]map[string]float64{}
+		m.osg[hostID] = fams
+	}
+	sigs := fams[family]
+	if sigs == nil {
+		sigs = map[string]float64{}
+		fams[family] = sigs
+	}
+	if confidence > sigs[signal] {
+		sigs[signal] = confidence
+	}
+	h.OS, h.OSConfidence, h.OSSignals = combineOSGuesses(fams)
 	return nil
 }
 
