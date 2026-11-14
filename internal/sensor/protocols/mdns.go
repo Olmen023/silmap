@@ -1,6 +1,8 @@
 package protocols
 
 import (
+	"strings"
+
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
@@ -45,8 +47,68 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		SrcIP:     ip,
 		SrcMAC:    mac,
 		Hostname:  host,
+		Service:   mdnsService(&dns),
 		Summary:   "mdns " + host,
 	}, true
+}
+
+// mdnsService returns a normalized label for the first recognizable service
+// type advertised or queried in the packet (e.g. "afp", "printer"), or "".
+func mdnsService(d *layers.DNS) string {
+	for _, q := range d.Questions {
+		if lbl := serviceLabel(string(q.Name)); lbl != "" {
+			return lbl
+		}
+	}
+	for _, a := range d.Answers {
+		if lbl := serviceLabel(string(a.Name)); lbl != "" {
+			return lbl
+		}
+	}
+	return ""
+}
+
+func serviceLabel(name string) string {
+	s := strings.ToLower(name)
+	if !strings.Contains(s, "._tcp") && !strings.Contains(s, "._udp") {
+		return ""
+	}
+	switch {
+	case strings.Contains(s, "_afpovertcp"):
+		return "afp"
+	case strings.Contains(s, "_smb"):
+		return "smb"
+	case strings.Contains(s, "_sftp"), strings.Contains(s, "_ssh"):
+		return "ssh"
+	case strings.Contains(s, "_airplay"):
+		return "airplay"
+	case strings.Contains(s, "_raop"):
+		return "raop"
+	case strings.Contains(s, "_googlecast"):
+		return "googlecast"
+	case strings.Contains(s, "_ipp"), strings.Contains(s, "_printer"), strings.Contains(s, "_pdl-datastream"):
+		return "printer"
+	case strings.Contains(s, "_device-info"):
+		return "device-info"
+	case strings.Contains(s, "_companion-link"):
+		return "apple-companion"
+	case strings.Contains(s, "_homekit"), strings.Contains(s, "_hap"):
+		return "homekit"
+	case strings.Contains(s, "_workstation"):
+		return "workstation"
+	case strings.Contains(s, "_rfb"):
+		return "vnc"
+	case strings.Contains(s, "_http"):
+		return "http"
+	}
+	// Generic: return the leading "_service" token without the underscore.
+	if i := strings.Index(s, "_"); i >= 0 {
+		rest := s[i+1:]
+		if j := strings.IndexByte(rest, '.'); j > 0 {
+			return rest[:j]
+		}
+	}
+	return ""
 }
 
 // firstHostname prefers an A/AAAA record name (the host itself), then any

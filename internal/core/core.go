@@ -40,6 +40,11 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if fam, conf := fingerprint.OS(e.OSHint); fam != "" {
 			_ = c.store.AddOSGuess(id, fam, conf, string(e.Protocol))
 		}
+		if e.Protocol == model.ProtoMDNS && e.Service != "" {
+			if fam, conf := fingerprint.OSFromService(e.Service); fam != "" {
+				_ = c.store.AddOSGuess(id, fam, conf, "mdns:"+e.Service)
+			}
+		}
 		if e.Domain != "" || e.Role != "" {
 			_ = c.store.AddDomainRel(id, e.Domain, e.Role)
 		}
