@@ -8,6 +8,26 @@ import (
 	"silmap/internal/model"
 )
 
+func TestCSV(t *testing.T) {
+	hosts := []model.Host{
+		{IP: "10.0.0.60", MAC: "aa:bb:cc:00:00:60", Hostnames: []string{"FILESERV"}, Role: "server", Domain: "WORKGROUP"},
+	}
+	var b bytes.Buffer
+	if err := CSV(&b, hosts); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if !strings.HasPrefix(out, "ip,mac,hostnames,os,os_confidence,vendor,domain,role,services,first_seen,last_seen") {
+		t.Errorf("missing/wrong CSV header:\n%s", out)
+	}
+	if !strings.Contains(out, "10.0.0.60,aa:bb:cc:00:00:60,FILESERV,") {
+		t.Errorf("missing host row:\n%s", out)
+	}
+	if !strings.Contains(out, ",server,") {
+		t.Errorf("missing role column:\n%s", out)
+	}
+}
+
 func TestSummary(t *testing.T) {
 	hosts := []model.Host{
 		{IP: "10.0.0.20", Vendor: "VMware"},

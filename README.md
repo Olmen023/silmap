@@ -70,6 +70,12 @@ cp configs/roe.example.json configs/roe.json     # edit for your engagement
 # offline analysis of a capture file (works on Windows)
 ./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0
 
+# grouped targets summary (DCs, servers, VMs, OS breakdown)
+./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -summary
+
+# export the inventory (text | json | csv) to a file
+./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -format csv -o inventory.csv
+
 # live capture (linux + cgo build)
 CGO_ENABLED=1 go build -o silmap ./cmd/silmap
 sudo ./silmap -roe configs/roe.json -live eth0

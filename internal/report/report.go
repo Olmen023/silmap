@@ -2,11 +2,13 @@
 package report
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"sort"
 	"strings"
+	"time"
 
 	"silmap/internal/fingerprint"
 	"silmap/internal/model"
@@ -121,4 +123,28 @@ func JSON(w io.Writer, hosts []model.Host) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(hosts)
+}
+
+// CSV writes the inventory as CSV to w, one row per host. List fields are
+// joined with "|" so the file stays one row per host.
+func CSV(w io.Writer, hosts []model.Host) error {
+	cw := csv.NewWriter(w)
+	if err := cw.Write([]string{
+		"ip", "mac", "hostnames", "os", "os_confidence", "vendor",
+		"domain", "role", "services", "first_seen", "last_seen",
+	}); err != nil {
+		return err
+	}
+	for _, h := range hosts {
+		if err := cw.Write([]string{
+			h.IP, h.MAC, strings.Join(h.Hostnames, "|"), h.OS,
+			fmt.Sprintf("%.2f", h.OSConfidence), h.Vendor, h.Domain, h.Role,
+			strings.Join(h.Services, "|"),
+			h.FirstSeen.Format(time.RFC3339), h.LastSeen.Format(time.RFC3339),
+		}); err != nil {
+			return err
+		}
+	}
+	cw.Flush()
+	return cw.Error()
 }

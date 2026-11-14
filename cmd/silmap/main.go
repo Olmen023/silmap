@@ -8,11 +8,13 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 
 	"silmap/internal/core"
+	"silmap/internal/model"
 	"silmap/internal/report"
 	"silmap/internal/roe"
 	"silmap/internal/sensor"
@@ -20,62 +22,63 @@ import (
 	"silmap/internal/store"
 )
 
-func main() {
-	roePath := flag.String("roe", "configs/roe.json", "path to the Rules of Engagement file")
-	outDir := flag.String("out", ".", "output directory for the store and audit log")
-	live := flag.String("live", "", "interface to capture live (linux + cgo build only)")
-	pcapPath := flag.String("pcap", "", "pcap file to analyze offline")
-	iface := flag.String("iface", "eth0", "interface label for offline frames (must match an ROE interface)")
-	asJSON := flag.Bool("json", false, "emit the inventory as JSON")
-	dbPath := flag.String("db", "", "SQLite file to persist the inventory (default: in-memory)")
-	summary := flag.Bool("summary", false, "print a grouped targets summary after the inventory")
-	flag.Parse()
+type options struct {
+	roePath, outDir, live, pcapPath, iface string
+	dbPath, format, outFile                string
+	summary                                bool
+}
 
-	if err := run(*roePath, *outDir, *live, *pcapPath, *iface, *asJSON, *dbPath, *summary); err != nil {
+func main() {
+	var o options
+	flag.StringVar(&o.roePath, "roe", "configs/roe.json", "path to the Rules of Engagement file")
+	flag.StringVar(&o.outDir, "out", ".", "output directory for the store and audit log")
+	flag.StringVar(&o.live, "live", "", "interface to capture live (linux + cgo build only)")
+	flag.StringVar(&o.pcapPath, "pcap", "", "pcap file to analyze offline")
+	flag.StringVar(&o.iface, "iface", "eth0", "interface label for offline frames (must match an ROE interface)")
+	flag.StringVar(&o.dbPath, "db", "", "SQLite file to persist the inventory (default: in-memory)")
+	flag.StringVar(&o.format, "format", "text", "output format: text, json or csv")
+	flag.StringVar(&o.outFile, "o", "", "write the report to this file instead of stdout")
+	flag.BoolVar(&o.summary, "summary", false, "print a grouped targets summary after a text report")
+	asJSON := flag.Bool("json", false, "shortcut for -format json")
+	flag.Parse()
+	if *asJSON {
+		o.format = "json"
+	}
+
+	if err := run(o); err != nil {
 		fmt.Fprintln(os.Stderr, "silmap:", err)
 		os.Exit(1)
 	}
 }
 
-func run(roePath, outDir, live, pcapPath, iface string, asJSON bool, dbPath string, summary bool) error {
-	r, err := roe.Load(roePath)
+func run(o options) error {
+	r, err := roe.Load(o.roePath)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("silmap: engagement %q, operator %q, up to %d min on %v\n",
 		r.Engagement, r.Operator, r.MaxCaptureMinutes, r.Interfaces)
 
-	src, err := buildSource(live, pcapPath, iface)
+	src, err := buildSource(o.live, o.pcapPath, o.iface)
 	if err != nil {
 		return err
 	}
 
-	audit, err := sensor.NewAuditLog(filepath.Join(outDir, "silmap-audit.jsonl"))
+	audit, err := sensor.NewAuditLog(filepath.Join(o.outDir, "silmap-audit.jsonl"))
 	if err != nil {
 		return err
 	}
 	defer audit.Close()
 
-	var st store.Store
-	if dbPath != "" {
-		sq, err := store.OpenSQLite(dbPath)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("silmap: persisting inventory to %s\n", dbPath)
-		st = sq
-	} else {
-		st = store.NewMemory()
+	st, err := buildStore(o.dbPath)
+	if err != nil {
+		return err
 	}
 	defer st.Close()
 
 	s := sensor.New(r, src, audit,
-		protocols.ARP{},
-		protocols.MDNS{},
-		protocols.LLMNR{},
-		protocols.NBTNS{},
-		protocols.DHCP{},
-		protocols.Browser{},
+		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
+		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{},
 	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -92,15 +95,7 @@ func run(roePath, outDir, live, pcapPath, iface string, asJSON bool, dbPath stri
 		return err
 	}
 
-	hosts := st.Hosts()
-	if asJSON {
-		return report.JSON(os.Stdout, hosts)
-	}
-	report.Text(os.Stdout, hosts)
-	if summary {
-		report.Summary(os.Stdout, hosts)
-	}
-	return nil
+	return emit(o, st.Hosts())
 }
 
 // buildSource selects the capture backend: live (linux+cgo), an offline pcap
@@ -120,5 +115,42 @@ func buildSource(live, pcapPath, iface string) (sensor.PacketSource, error) {
 	default:
 		fmt.Println("silmap: no source selected (stub); use -live <iface> or -pcap <file>")
 		return sensor.NewStubSource(), nil
+	}
+}
+
+func buildStore(dbPath string) (store.Store, error) {
+	if dbPath == "" {
+		return store.NewMemory(), nil
+	}
+	sq, err := store.OpenSQLite(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Printf("silmap: persisting inventory to %s\n", dbPath)
+	return sq, nil
+}
+
+// emit writes the inventory in the requested format, to a file or stdout.
+func emit(o options, hosts []model.Host) error {
+	w := io.Writer(os.Stdout)
+	if o.outFile != "" {
+		f, err := os.Create(o.outFile)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		w = f
+	}
+	switch o.format {
+	case "json":
+		return report.JSON(w, hosts)
+	case "csv":
+		return report.CSV(w, hosts)
+	default:
+		report.Text(w, hosts)
+		if o.summary {
+			report.Summary(w, hosts)
+		}
+		return nil
 	}
 }
