@@ -1,0 +1,13 @@
+# Build output
+/silmap
+/silmap.exe
+*.exe
+
+# Engagement artifacts (never commit captured data)
+*.sqlite
+*.sqlite-*
+silmap-audit.jsonl
+configs/roe.json
+
+# Go
+/vendor/

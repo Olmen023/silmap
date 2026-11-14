@@ -1,0 +1,47 @@
+// Package core correlates normalized events into the host graph.
+package core
+
+import (
+	"silmap/internal/model"
+	"silmap/internal/store"
+)
+
+// Correlator consumes events, persists them append-only and projects their
+// signals onto the derived host graph through the store. Host identity is
+// (IP, MAC).
+type Correlator struct {
+	store store.Store
+}
+
+// New returns a correlator backed by s.
+func New(s store.Store) *Correlator { return &Correlator{store: s} }
+
+// Consume reads events until the channel closes, projecting each one into the
+// store. It returns the first persistence error, if any.
+func (c *Correlator) Consume(events <-chan model.Event) error {
+	for e := range events {
+		if err := c.store.SaveObservation(e); err != nil {
+			return err
+		}
+		if e.SrcIP == "" && e.SrcMAC == "" {
+			continue
+		}
+		id, err := c.store.UpsertHost(e.SrcIP, e.SrcMAC, e.Iface, e.Timestamp)
+		if err != nil {
+			return err
+		}
+		if e.Hostname != "" {
+			_ = c.store.AddHostname(id, e.Hostname)
+		}
+		if e.Service != "" {
+			_ = c.store.AddService(id, e.Protocol, e.Service)
+		}
+		if e.OSHint != "" {
+			_ = c.store.AddOSGuess(id, e.OSHint, string(e.Protocol))
+		}
+		if e.Domain != "" || e.Role != "" {
+			_ = c.store.AddDomainRel(id, e.Domain, e.Role)
+		}
+	}
+	return nil
+}

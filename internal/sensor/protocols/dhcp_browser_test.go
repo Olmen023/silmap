@@ -1,0 +1,116 @@
+package protocols
+
+import (
+	"encoding/binary"
+	"net"
+	"testing"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+
+	"silmap/internal/sensor"
+)
+
+func TestDHCPParse(t *testing.T) {
+	clientMAC, _ := net.ParseMAC("de:ad:be:ef:00:70")
+	eth := &layers.Ethernet{
+		SrcMAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}, // server NIC
+		DstMAC:       clientMAC,
+		EthernetType: layers.EthernetTypeIPv4,
+	}
+	ip := &layers.IPv4{Version: 4, TTL: 64, SrcIP: net.IP{10, 0, 0, 1}, DstIP: net.IP{10, 0, 0, 70}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 67, DstPort: 68}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	dhcp := &layers.DHCPv4{
+		Operation:    layers.DHCPOpReply,
+		HardwareType: layers.LinkTypeEthernet,
+		HardwareLen:  6,
+		Xid:          0x1234,
+		YourClientIP: net.IP{10, 0, 0, 70}.To4(),
+		ClientHWAddr: clientMAC,
+		Options: layers.DHCPOptions{
+			layers.NewDHCPOption(layers.DHCPOptMessageType, []byte{byte(layers.DHCPMsgTypeAck)}),
+			layers.NewDHCPOption(layers.DHCPOptHostname, []byte("laptop01")),
+			layers.NewDHCPOption(layers.DHCPOptClassID, []byte("MSFT 5.0")),
+		},
+	}
+	data := serialize(t, eth, ip, udp, dhcp)
+
+	ev, ok := DHCP{}.Parse(sensor.Frame{Iface: "eth0", Data: data})
+	if !ok {
+		t.Fatal("DHCP frame not parsed")
+	}
+	if ev.SrcIP != "10.0.0.70" {
+		t.Errorf("SrcIP = %q, want 10.0.0.70 (yiaddr)", ev.SrcIP)
+	}
+	if ev.SrcMAC != "de:ad:be:ef:00:70" {
+		t.Errorf("SrcMAC = %q, want de:ad:be:ef:00:70 (chaddr)", ev.SrcMAC)
+	}
+	if ev.Hostname != "laptop01" {
+		t.Errorf("Hostname = %q, want laptop01", ev.Hostname)
+	}
+	if ev.OSHint != "MSFT 5.0" {
+		t.Errorf("OSHint = %q, want MSFT 5.0", ev.OSHint)
+	}
+}
+
+// buildBrowseDatagram assembles a UDP-138 payload: a NetBIOS datagram header,
+// the source NetBIOS name, a dummy dest name, and a mailslot HostAnnouncement
+// carrying the given ServerType flags.
+func buildBrowseDatagram(host string, serverType uint32) []byte {
+	p := make([]byte, 14)
+	p[0] = 0x11 // DIRECT_GROUP datagram
+
+	src := append([]byte{0x20}, encodeNB(host, 0x00)...)
+	src = append(src, 0x00)
+	dst := append([]byte{0x20}, encodeNB("WORKGROUP", 0x1d)...)
+	dst = append(dst, 0x00)
+	p = append(p, src...)
+	p = append(p, dst...)
+
+	// Mailslot name + browse HostAnnouncement payload.
+	p = append(p, []byte("\\MAILSLOT\\BROWSE")...)
+	p = append(p, 0x00)
+
+	browse := []byte{0x01, 0x00, 0x00, 0x00, 0x00, 0x00} // opcode + update + periodicity
+	sn := make([]byte, 16)
+	copy(sn, []byte(host))
+	browse = append(browse, sn...)
+	browse = append(browse, 0x05, 0x02) // OS version major/minor
+	st := make([]byte, 4)
+	binary.LittleEndian.PutUint32(st, serverType)
+	browse = append(browse, st...)
+
+	return append(p, browse...)
+}
+
+func TestBrowserParse(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("aa:bb:cc:00:00:60")
+	eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 128, SrcIP: net.IP{10, 0, 0, 60}, DstIP: net.IP{10, 0, 0, 255}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 138, DstPort: 138}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	payload := buildBrowseDatagram("FILESERV", 0x00000002) // SV_TYPE_SERVER
+	data := serialize(t, eth, ip, udp, gopacket.Payload(payload))
+
+	ev, ok := Browser{}.Parse(sensor.Frame{Iface: "eth0", Data: data})
+	if !ok {
+		t.Fatal("Browser frame not parsed")
+	}
+	if ev.Hostname != "FILESERV" {
+		t.Errorf("Hostname = %q, want FILESERV", ev.Hostname)
+	}
+	if ev.Role != "server" {
+		t.Errorf("Role = %q, want server", ev.Role)
+	}
+	if ev.Domain != "WORKGROUP" {
+		t.Errorf("Domain = %q, want WORKGROUP", ev.Domain)
+	}
+	if ev.SrcIP != "10.0.0.60" {
+		t.Errorf("SrcIP = %q, want 10.0.0.60", ev.SrcIP)
+	}
+}

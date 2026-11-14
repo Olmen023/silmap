@@ -1,0 +1,94 @@
+package protocols
+
+import (
+	"net"
+	"testing"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+
+	"silmap/internal/sensor"
+)
+
+func TestLLMNRParse(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("22:33:44:55:66:77")
+	eth := &layers.Ethernet{
+		SrcMAC:       srcMAC,
+		DstMAC:       net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfc},
+		EthernetType: layers.EthernetTypeIPv4,
+	}
+	ip := &layers.IPv4{Version: 4, TTL: 255, SrcIP: net.IP{10, 0, 0, 30}, DstIP: net.IP{224, 0, 0, 252}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 5355, DstPort: 5355}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	dns := &layers.DNS{
+		QR: true,
+		Answers: []layers.DNSResourceRecord{{
+			Name: []byte("WORKSTATION1"), Type: layers.DNSTypeA, Class: layers.DNSClassIN, TTL: 30, IP: net.IP{10, 0, 0, 30}.To4(),
+		}},
+	}
+	data := serialize(t, eth, ip, udp, dns)
+
+	ev, ok := LLMNR{}.Parse(sensor.Frame{Iface: "eth0", Data: data})
+	if !ok {
+		t.Fatal("LLMNR frame not parsed")
+	}
+	if ev.Hostname != "WORKSTATION1" {
+		t.Errorf("Hostname = %q, want WORKSTATION1", ev.Hostname)
+	}
+	if ev.SrcIP != "10.0.0.30" {
+		t.Errorf("SrcIP = %q, want 10.0.0.30", ev.SrcIP)
+	}
+}
+
+// encodeNB produces a first-level-encoded 32-byte NetBIOS name field body
+// (without the leading length byte) for a 15-char name plus a suffix.
+func encodeNB(name string, suffix byte) []byte {
+	raw := make([]byte, 16)
+	for i := range raw {
+		raw[i] = ' '
+	}
+	copy(raw, []byte(name))
+	raw[15] = suffix
+	enc := make([]byte, 32)
+	for i, b := range raw {
+		enc[2*i] = (b >> 4) + 'A'
+		enc[2*i+1] = (b & 0xF) + 'A'
+	}
+	return enc
+}
+
+func TestNBTNSParse(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("33:44:55:66:77:88")
+	eth := &layers.Ethernet{
+		SrcMAC:       srcMAC,
+		DstMAC:       net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+		EthernetType: layers.EthernetTypeIPv4,
+	}
+	ip := &layers.IPv4{Version: 4, TTL: 128, SrcIP: net.IP{10, 0, 0, 40}, DstIP: net.IP{10, 0, 0, 255}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 137, DstPort: 137}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+
+	// NBNS name-registration request (opcode 5) for TESTPC<00>.
+	nbns := []byte{0x00, 0x01, 0x28, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+	nbns = append(nbns, 0x20) // name length (32)
+	nbns = append(nbns, encodeNB("TESTPC", 0x00)...)
+	nbns = append(nbns, 0x00)             // scope terminator
+	nbns = append(nbns, 0x00, 0x20, 0x00, 0x01) // qtype NB, qclass IN
+
+	data := serialize(t, eth, ip, udp, gopacket.Payload(nbns))
+
+	ev, ok := NBTNS{}.Parse(sensor.Frame{Iface: "eth0", Data: data})
+	if !ok {
+		t.Fatal("NBT-NS frame not parsed")
+	}
+	if ev.Hostname != "TESTPC" {
+		t.Errorf("Hostname = %q, want TESTPC", ev.Hostname)
+	}
+	if ev.SrcIP != "10.0.0.40" {
+		t.Errorf("SrcIP = %q, want 10.0.0.40", ev.SrcIP)
+	}
+}

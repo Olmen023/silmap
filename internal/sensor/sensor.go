@@ -1,0 +1,112 @@
+// Package sensor is silmap's only network-facing layer. It reads frames
+// from a capture backend, runs them through protocol parsers, applies the
+// ROE scope guard and emits normalized events.
+//
+// Passive-only invariant: the sensor has no transmit path. The PacketSource
+// seam is receive-only by construction (no Send method exists anywhere in
+// this package), so there is no code path that can put a packet on the wire.
+package sensor
+
+import (
+	"context"
+	"net"
+	"time"
+
+	"silmap/internal/model"
+	"silmap/internal/roe"
+)
+
+// Frame is a raw link-layer frame handed to parsers. The sensor only ever
+// receives frames; it never constructs or sends them.
+type Frame struct {
+	Iface string
+	Data  []byte
+	Time  time.Time
+}
+
+// PacketSource is the seam to a capture backend (libpcap wiring is added in
+// the next step). It is receive-only: a source yields frames and can be
+// closed, and that is the whole contract.
+type PacketSource interface {
+	Frames() <-chan Frame
+	Close() error
+}
+
+// Parser turns a raw frame into a normalized Event for one protocol.
+type Parser interface {
+	Protocol() model.Protocol
+	// Parse returns (event, true) when the frame belongs to this protocol.
+	Parse(Frame) (*model.Event, bool)
+}
+
+// Sensor wires a PacketSource through the registered parsers onto an event
+// channel, enforcing the ROE scope guard and writing the audit trail.
+type Sensor struct {
+	roe     *roe.ROE
+	source  PacketSource
+	parsers []Parser
+	audit   *AuditLog
+	out     chan model.Event
+}
+
+// New builds a sensor. Parsers are registered here as they are implemented.
+func New(r *roe.ROE, src PacketSource, audit *AuditLog, parsers ...Parser) *Sensor {
+	return &Sensor{
+		roe:     r,
+		source:  src,
+		parsers: parsers,
+		audit:   audit,
+		out:     make(chan model.Event, 256),
+	}
+}
+
+// Events is the read-only stream of normalized observations.
+func (s *Sensor) Events() <-chan model.Event { return s.out }
+
+// Run captures until the context is cancelled or the ROE time-box elapses,
+// whichever comes first, then closes the event channel.
+func (s *Sensor) Run(ctx context.Context) error {
+	defer close(s.out)
+	defer s.source.Close()
+
+	ctx, cancel := context.WithTimeout(ctx, s.roe.MaxCaptureDuration())
+	defer cancel()
+
+	var frames, dropped, events uint64
+	s.audit.SessionStart(s.roe)
+	defer func() { s.audit.SessionStop(frames, dropped, events) }()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case f, ok := <-s.source.Frames():
+			if !ok {
+				return nil
+			}
+			frames++
+			if !s.roe.InterfaceAllowed(f.Iface) {
+				dropped++
+				continue
+			}
+			for _, p := range s.parsers {
+				ev, matched := p.Parse(f)
+				if !matched || ev == nil {
+					continue
+				}
+				if ev.SrcIP != "" {
+					if ip := net.ParseIP(ev.SrcIP); ip != nil && !s.roe.InScope(ip) {
+						dropped++
+						continue
+					}
+				}
+				events++
+				select {
+				case s.out <- *ev:
+				case <-ctx.Done():
+					return nil
+				}
+			}
+		}
+	}
+}

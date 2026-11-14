@@ -1,0 +1,94 @@
+package protocols
+
+import (
+	"encoding/binary"
+	"fmt"
+	"strings"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+
+	"silmap/internal/model"
+	"silmap/internal/sensor"
+)
+
+// NBTNS parses the NetBIOS Name Service (UDP 137). NBT-NS is not DNS; it uses
+// its own header plus first-level-encoded NetBIOS names. A name registration,
+// refresh or response reveals the source host's own NetBIOS name and its
+// service suffix; a query reveals a name the host is looking for.
+type NBTNS struct{}
+
+// Protocol implements sensor.Parser.
+func (NBTNS) Protocol() model.Protocol { return model.ProtoNBTNS }
+
+// Parse implements sensor.Parser.
+func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+
+	ul := pkt.Layer(layers.LayerTypeUDP)
+	if ul == nil {
+		return nil, false
+	}
+	u := ul.(*layers.UDP)
+	if u.SrcPort != 137 && u.DstPort != 137 {
+		return nil, false
+	}
+	p := u.Payload
+	if len(p) < 13 {
+		return nil, false
+	}
+
+	flags := binary.BigEndian.Uint16(p[2:4])
+	response := flags&0x8000 != 0
+	opcode := byte((flags >> 11) & 0xF)
+
+	name, suffix, ok := decodeNBName(p[12:])
+	if !ok {
+		return nil, false
+	}
+
+	mac, ip := srcAddrs(pkt)
+	label := fmt.Sprintf("%s<%02x>", name, suffix)
+	ev := &model.Event{
+		Timestamp: f.Time,
+		Protocol:  model.ProtoNBTNS,
+		Iface:     f.Iface,
+		SrcIP:     ip,
+		SrcMAC:    mac,
+		Service:   label,
+	}
+	switch {
+	case opcode == 5 || opcode == 8 || response:
+		// Registration (5), refresh (8) or a response: the host's own name.
+		ev.Hostname = name
+		ev.Summary = "nbt-ns announce " + label
+	default:
+		ev.Summary = "nbt-ns query for " + label
+	}
+	return ev, true
+}
+
+// decodeNBName decodes a first-level-encoded NetBIOS name field. The field is
+// a length byte (0x20) followed by 32 encoded bytes that map to 16 raw bytes:
+// 15 name characters plus a 1-byte service suffix.
+func decodeNBName(p []byte) (name string, suffix byte, ok bool) {
+	if len(p) < 1 {
+		return "", 0, false
+	}
+	l := int(p[0])
+	if l != 32 || len(p) < 1+l {
+		return "", 0, false
+	}
+	enc := p[1 : 1+l]
+	raw := make([]byte, 16)
+	for i := 0; i < 16; i++ {
+		hi := enc[2*i] - 'A'
+		lo := enc[2*i+1] - 'A'
+		if hi > 15 || lo > 15 {
+			return "", 0, false
+		}
+		raw[i] = hi<<4 | lo
+	}
+	name = strings.TrimRight(string(raw[:15]), " \x00")
+	return name, raw[15], true
+}

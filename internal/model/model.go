@@ -1,0 +1,83 @@
+// Package model holds the normalized data types shared across silmap.
+//
+// Everything the tool knows derives from Event: the single, append-only
+// unit that a protocol parser emits and the store persists. Hosts,
+// Services, OSGuesses and DomainRels are projections built from Events.
+package model
+
+import "time"
+
+// Protocol identifies the passive source of an observation. silmap never
+// solicits these; it only reports what hosts broadcast or query on their own.
+type Protocol string
+
+const (
+	ProtoARP     Protocol = "arp"
+	ProtoMDNS    Protocol = "mdns"
+	ProtoLLMNR   Protocol = "llmnr"
+	ProtoNBTNS   Protocol = "nbt-ns"
+	ProtoDHCP    Protocol = "dhcp"
+	ProtoBrowser Protocol = "browser"
+)
+
+// Event is a normalized observation emitted by a protocol parser. It flows
+// across the sensor event bus and is persisted append-only. Raw packet bytes
+// are never stored here, only a short human-readable Summary.
+type Event struct {
+	Timestamp time.Time
+	Protocol  Protocol
+	Iface     string
+	SrcIP     string
+	SrcMAC    string
+	// Hostname announced or queried, when the protocol carries one.
+	Hostname string
+	// Optional protocol-specific hints.
+	Service string // a service the host offers (e.g. NetBIOS suffix)
+	Domain  string // workgroup/domain the host belongs to
+	Role    string // dc / server / workstation (from Browser)
+	OSHint  string // OS fingerprint hint (e.g. DHCP vendor class)
+	// Summary is a one-line description, never full packet contents.
+	Summary string
+}
+
+// Host is a discovered endpoint. Identity is (IP, MAC). The derived fields
+// (Hostnames, Services, OS, Domain, Role) are assembled from the observation
+// stream by the correlator.
+type Host struct {
+	ID        int64
+	IP        string
+	MAC       string
+	Hostnames []string
+	Services  []string
+	OS        string
+	Domain    string
+	Role      string
+	Iface     string
+	FirstSeen time.Time
+	LastSeen  time.Time
+}
+
+// Service is a passively observed service on a host.
+type Service struct {
+	ID       int64
+	HostID   int64
+	Protocol Protocol
+	Name     string
+	Port     int
+}
+
+// OSGuess is a low-confidence OS inference from a passive signal.
+type OSGuess struct {
+	HostID     int64
+	Family     string
+	Confidence float64
+	Signal     string
+}
+
+// DomainRel links a host to an observed domain and its apparent role
+// (dc, server, workstation), inferred only from broadcast traffic.
+type DomainRel struct {
+	HostID int64
+	Domain string
+	Role   string
+}

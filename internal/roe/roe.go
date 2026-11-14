@@ -1,0 +1,109 @@
+// Package roe loads and enforces the Rules of Engagement that gate silmap.
+//
+// The sensor refuses to start without a valid, unexpired ROE. The ROE pins
+// the tool to authorized interfaces and in-scope networks and caps how long
+// it may capture. This is infrastructure, not decoration: it is the seam
+// where authorization is turned into a runtime constraint.
+package roe
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"time"
+)
+
+// ROE is the parsed Rules of Engagement for one engagement.
+type ROE struct {
+	Engagement        string    `json:"engagement"`
+	Operator          string    `json:"operator"`
+	Interfaces        []string  `json:"interfaces"`
+	InScopeCIDRs      []string  `json:"in_scope_cidrs"`
+	MaxCaptureMinutes int       `json:"max_capture_minutes"`
+	ExpiresAt         time.Time `json:"expires_at"`
+
+	nets []*net.IPNet
+}
+
+// Load reads, compiles and validates an ROE file. A returned ROE is safe
+// to enforce; any error means the sensor must not start.
+func Load(path string) (*ROE, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read roe: %w", err)
+	}
+	var r ROE
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, fmt.Errorf("parse roe: %w", err)
+	}
+	if err := r.compile(); err != nil {
+		return nil, err
+	}
+	if err := r.Validate(); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (r *ROE) compile() error {
+	r.nets = nil
+	for _, c := range r.InScopeCIDRs {
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			return fmt.Errorf("invalid in_scope_cidr %q: %w", c, err)
+		}
+		r.nets = append(r.nets, n)
+	}
+	return nil
+}
+
+// Validate fails closed: every required field must be present and the
+// engagement must not be expired.
+func (r *ROE) Validate() error {
+	switch {
+	case r.Engagement == "":
+		return fmt.Errorf("roe: engagement is required")
+	case r.Operator == "":
+		return fmt.Errorf("roe: operator is required")
+	case len(r.Interfaces) == 0:
+		return fmt.Errorf("roe: at least one authorized interface is required")
+	case len(r.nets) == 0:
+		return fmt.Errorf("roe: at least one in_scope_cidr is required")
+	case r.MaxCaptureMinutes <= 0:
+		return fmt.Errorf("roe: max_capture_minutes must be > 0")
+	case r.ExpiresAt.IsZero():
+		return fmt.Errorf("roe: expires_at is required")
+	case r.Expired():
+		return fmt.Errorf("roe: engagement expired at %s", r.ExpiresAt.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// Expired reports whether the engagement window has closed.
+func (r *ROE) Expired() bool { return time.Now().After(r.ExpiresAt) }
+
+// InterfaceAllowed reports whether iface is on the authorized list.
+func (r *ROE) InterfaceAllowed(iface string) bool {
+	for _, i := range r.Interfaces {
+		if i == iface {
+			return true
+		}
+	}
+	return false
+}
+
+// InScope reports whether ip falls inside any authorized network.
+func (r *ROE) InScope(ip net.IP) bool {
+	for _, n := range r.nets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// MaxCaptureDuration is the hard time-box for a capture session.
+func (r *ROE) MaxCaptureDuration() time.Duration {
+	return time.Duration(r.MaxCaptureMinutes) * time.Minute
+}

@@ -1,0 +1,184 @@
+package store
+
+import (
+	"database/sql"
+	"time"
+
+	_ "modernc.org/sqlite" // pure-Go SQLite driver (no cgo), registers "sqlite"
+
+	"silmap/internal/model"
+)
+
+// SQLite is a file-backed Store, one database per engagement. It uses the
+// pure-Go modernc.org/sqlite driver so it builds and runs without cgo.
+type SQLite struct {
+	db *sql.DB
+}
+
+var _ Store = (*SQLite)(nil)
+
+// OpenSQLite opens (creating if needed) the engagement database at path and
+// applies the schema.
+func OpenSQLite(path string) (*SQLite, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	// Single writer: the correlator is the only writer and SQLite dislikes
+	// concurrent writes to one file.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(Schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &SQLite{db: db}, nil
+}
+
+// Close closes the database.
+func (s *SQLite) Close() error { return s.db.Close() }
+
+func ts(t time.Time) string { return t.Format(time.RFC3339Nano) }
+
+// SaveObservation appends an event to the append-only observations table.
+func (s *SQLite) SaveObservation(e model.Event) error {
+	_, err := s.db.Exec(
+		`INSERT INTO observations(ts,protocol,iface,src_ip,src_mac,hostname,service,domain,role,os_hint,summary)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		ts(e.Timestamp), string(e.Protocol), e.Iface, e.SrcIP, e.SrcMAC,
+		e.Hostname, e.Service, e.Domain, e.Role, e.OSHint, e.Summary)
+	return err
+}
+
+// UpsertHost creates or refreshes a host keyed by (IP, MAC).
+func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
+	var id int64
+	err := s.db.QueryRow(`SELECT id FROM hosts WHERE ip=? AND mac=?`, ip, mac).Scan(&id)
+	switch err {
+	case nil:
+		_, err = s.db.Exec(`UPDATE hosts SET last_seen=? WHERE id=?`, ts(t), id)
+		return id, err
+	case sql.ErrNoRows:
+		res, err := s.db.Exec(
+			`INSERT INTO hosts(ip,mac,iface,first_seen,last_seen) VALUES(?,?,?,?,?)`,
+			ip, mac, iface, ts(t), ts(t))
+		if err != nil {
+			return 0, err
+		}
+		return res.LastInsertId()
+	default:
+		return 0, err
+	}
+}
+
+// AddHostname attaches a hostname to a host if not already present.
+func (s *SQLite) AddHostname(hostID int64, name string) error {
+	if name == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO hostnames(host_id,name) VALUES(?,?)`, hostID, name)
+	return err
+}
+
+// AddService records a service a host offers.
+func (s *SQLite) AddService(hostID int64, proto model.Protocol, name string) error {
+	if name == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO services(host_id,protocol,name) VALUES(?,?,?)`, hostID, string(proto), name)
+	return err
+}
+
+// AddOSGuess records an OS family inference for a host.
+func (s *SQLite) AddOSGuess(hostID int64, family, signal string) error {
+	if family == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO os_guesses(host_id,family,signal) VALUES(?,?,?)`, hostID, family, signal)
+	return err
+}
+
+// AddDomainRel records the host's domain and/or role.
+func (s *SQLite) AddDomainRel(hostID int64, domain, role string) error {
+	if domain == "" && role == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO domain_rels(host_id,domain,role) VALUES(?,?,?)`, hostID, domain, role)
+	return err
+}
+
+// Hosts assembles the host graph snapshot, sorted by IP.
+func (s *SQLite) Hosts() []model.Host {
+	rows, err := s.db.Query(`SELECT id,ip,mac,iface,first_seen,last_seen FROM hosts ORDER BY ip`)
+	if err != nil {
+		return nil
+	}
+	hosts := map[int64]*model.Host{}
+	var order []int64
+	for rows.Next() {
+		var h model.Host
+		var fs, ls string
+		if err := rows.Scan(&h.ID, &h.IP, &h.MAC, &h.Iface, &fs, &ls); err != nil {
+			continue
+		}
+		h.FirstSeen, _ = time.Parse(time.RFC3339Nano, fs)
+		h.LastSeen, _ = time.Parse(time.RFC3339Nano, ls)
+		hosts[h.ID] = &h
+		order = append(order, h.ID)
+	}
+	rows.Close()
+
+	s.attach(`SELECT host_id,name FROM hostnames`, func(id int64, v string) {
+		if h := hosts[id]; h != nil {
+			h.Hostnames = addUnique(h.Hostnames, v)
+		}
+	})
+	s.attach(`SELECT host_id,name FROM services`, func(id int64, v string) {
+		if h := hosts[id]; h != nil {
+			h.Services = addUnique(h.Services, v)
+		}
+	})
+	s.attach(`SELECT host_id,family FROM os_guesses`, func(id int64, v string) {
+		if h := hosts[id]; h != nil && h.OS == "" {
+			h.OS = v
+		}
+	})
+
+	if dr, err := s.db.Query(`SELECT host_id,domain,role FROM domain_rels`); err == nil {
+		for dr.Next() {
+			var id int64
+			var dom, role string
+			if dr.Scan(&id, &dom, &role) == nil {
+				if h := hosts[id]; h != nil {
+					if dom != "" && h.Domain == "" {
+						h.Domain = dom
+					}
+					if role != "" && h.Role == "" {
+						h.Role = role
+					}
+				}
+			}
+		}
+		dr.Close()
+	}
+
+	out := make([]model.Host, 0, len(order))
+	for _, id := range order {
+		out = append(out, *hosts[id])
+	}
+	return out
+}
+
+func (s *SQLite) attach(q string, f func(int64, string)) {
+	rows, err := s.db.Query(q)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var v string
+		if rows.Scan(&id, &v) == nil {
+			f(id, v)
+		}
+	}
+}
