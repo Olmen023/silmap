@@ -47,7 +47,7 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 
-	mac, ip := srcAddrs(pkt)
+	mac, ip, ttl := srcAddrs(pkt)
 	label := fmt.Sprintf("%s<%02x>", name, suffix)
 	ev := &model.Event{
 		Timestamp: f.Time,
@@ -55,6 +55,7 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
+		TTL:       ttl,
 	}
 	switch {
 	case opcode == 5 || opcode == 8 || response:

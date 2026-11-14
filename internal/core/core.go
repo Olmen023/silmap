@@ -2,6 +2,8 @@
 package core
 
 import (
+	"strconv"
+
 	"silmap/internal/fingerprint"
 	"silmap/internal/model"
 	"silmap/internal/store"
@@ -40,6 +42,9 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		}
 		if fam, conf := fingerprint.OS(e.OSHint); fam != "" {
 			_ = c.store.AddOSGuess(id, fam, conf, string(e.Protocol))
+		}
+		if fam, conf := fingerprint.OSFromTTL(e.TTL); fam != "" {
+			_ = c.store.AddOSGuess(id, fam, conf, "ttl:"+strconv.Itoa(int(e.TTL)))
 		}
 		if e.Protocol == model.ProtoMDNS && e.Service != "" {
 			if fam, conf := fingerprint.OSFromService(e.Service); fam != "" {

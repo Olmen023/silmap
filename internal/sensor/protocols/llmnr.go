@@ -36,13 +36,14 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 
-	mac, ip := srcAddrs(pkt)
+	mac, ip, ttl := srcAddrs(pkt)
 	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoLLMNR,
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
+		TTL:       ttl,
 	}
 	switch {
 	case dns.QR && len(dns.Answers) > 0:

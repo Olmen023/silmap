@@ -38,7 +38,7 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 
-	mac, ip := srcAddrs(pkt)
+	mac, ip, ttl := srcAddrs(pkt)
 	host := firstHostname(&dns)
 	return &model.Event{
 		Timestamp: f.Time,
@@ -46,6 +46,7 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
+		TTL:       ttl,
 		Hostname:  host,
 		Service:   mdnsService(&dns),
 		Summary:   "mdns " + host,

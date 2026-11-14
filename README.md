@@ -22,7 +22,8 @@ so the sensor stays below detection thresholds by construction.
 - Seven passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP.
 - Correlated host graph: hostnames, services, domain/role, OS family with a
-  confidence score, and NIC vendor from the MAC OUI (flags VMs).
+  confidence score (from DHCP vendor class, mDNS service types and the initial
+  IP TTL), and NIC vendor from the MAC OUI (flags VMs).
 - Queried-name intel: names hosts look up (LLMNR/NBT-NS) that never announce.
 - Grouped targets summary (`-summary`): DCs, servers, VMs and an OS breakdown.
 - Output as text, JSON or CSV, to stdout or a file.
@@ -67,12 +68,15 @@ Parsers implemented: **ARP** (host IP+MAC), **mDNS** and **LLMNR** (hostnames),
 role). The correlator projects hostnames, services, domain/role, a normalized
 OS family with a confidence score, and the NIC vendor from the MAC OUI
 (`internal/fingerprint`, which flags virtualization vendors) into the host
-graph. Persistence is available via a pure-Go SQLite backend (`-db`); without
-it the store is in-memory. Next:
+graph, along with a normalized OS family inferred from the initial IP TTL of
+link-local traffic (64 → Unix-like, 128 → Windows, 255 → network device; these
+packets are not routed, so the observed TTL is the sender's initial TTL).
+Persistence is available via a pure-Go SQLite backend (`-db`); without it the
+store is in-memory. Next:
 
 1. Windows live capture (Npcap SDK + cgo).
-2. More fingerprint sources (mDNS service types, initial TTL) and
-   host-corroboration confidence.
+2. Initial-TTL hop correction for routed segments (today's mapping assumes the
+   link-local, un-routed case).
 
 ## Build & run
 

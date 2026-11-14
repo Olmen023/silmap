@@ -42,13 +42,14 @@ func (SSDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if nt == "" {
 		nt = ssdpHeader(payload, "ST")
 	}
-	mac, ip := srcAddrs(pkt)
+	mac, ip, ttl := srcAddrs(pkt)
 	return &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoSSDP,
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
+		TTL:       ttl,
 		OSHint:    ssdpHeader(payload, "SERVER"),
 		Service:   ssdpDeviceLabel(nt),
 		Summary:   strings.TrimSpace("ssdp " + nt),

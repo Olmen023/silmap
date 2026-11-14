@@ -1,0 +1,29 @@
+package fingerprint
+
+// OSFromTTL infers an OS family from an observed IP TTL (or IPv6 hop limit).
+//
+// Stacks start packets at a small set of default initial TTLs: 64 for
+// Linux/macOS/BSD and most Unix-like systems, 128 for Windows, and 255 for
+// much network gear. silmap only records a TTL from link-local multicast and
+// broadcast discovery traffic (mDNS, LLMNR, NBT-NS, Browser, SSDP), which is
+// not routed, so the observed value equals the sender's initial TTL and no
+// hop-decrement correction is needed.
+//
+// The signal is suggestive, not proof: an initial TTL of 64 cannot tell Linux
+// from macOS from an embedded box, so the family stays deliberately coarse
+// ("Unix-like") and the confidence stays below a DHCP vendor class. A value
+// that does not land on a known initial TTL yields ("", 0).
+func OSFromTTL(ttl uint8) (family string, confidence float64) {
+	switch {
+	case ttl == 0:
+		return "", 0
+	case ttl >= 225: // initial 255
+		return "network-device", 0.3
+	case ttl >= 65 && ttl <= 128: // initial 128
+		return "Windows", 0.5
+	case ttl >= 1 && ttl <= 64: // initial 64
+		return "Unix-like", 0.4
+	}
+	// 129..224: no plausible initial TTL within a sane hop count.
+	return "", 0
+}

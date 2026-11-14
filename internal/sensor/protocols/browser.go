@@ -54,7 +54,7 @@ func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
 		}
 	}
 
-	mac, ip := srcAddrs(pkt)
+	mac, ip, ttl := srcAddrs(pkt)
 	role, op := browseRole(p)
 	ev := &model.Event{
 		Timestamp: f.Time,
@@ -62,6 +62,7 @@ func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
+		TTL:       ttl,
 		Hostname:  name,
 		Domain:    domain,
 		Role:      role,

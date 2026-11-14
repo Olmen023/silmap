@@ -92,4 +92,7 @@ func TestMDNSParse(t *testing.T) {
 	if ev.SrcIP != "10.0.0.50" {
 		t.Errorf("SrcIP = %q, want 10.0.0.50", ev.SrcIP)
 	}
+	if ev.TTL != 255 {
+		t.Errorf("TTL = %d, want 255 (copied from the IPv4 header)", ev.TTL)
+	}
 }

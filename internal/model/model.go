@@ -37,6 +37,7 @@ type Event struct {
 	Domain  string // workgroup/domain the host belongs to
 	Role    string // dc / server / workstation (from Browser)
 	OSHint  string // OS fingerprint hint (e.g. DHCP vendor class)
+	TTL     uint8  // observed IP TTL / IPv6 hop limit (0 when not an IP packet)
 	Query   string // a name the source host is querying for (LLMNR / NBT-NS)
 	// Summary is a one-line description, never full packet contents.
 	Summary string
