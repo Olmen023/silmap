@@ -76,7 +76,7 @@ func TestNBTNSParse(t *testing.T) {
 	nbns := []byte{0x00, 0x01, 0x28, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
 	nbns = append(nbns, 0x20) // name length (32)
 	nbns = append(nbns, encodeNB("TESTPC", 0x00)...)
-	nbns = append(nbns, 0x00)             // scope terminator
+	nbns = append(nbns, 0x00)                   // scope terminator
 	nbns = append(nbns, 0x00, 0x20, 0x00, 0x01) // qtype NB, qclass IN
 
 	data := serialize(t, eth, ip, udp, gopacket.Payload(nbns))

@@ -14,9 +14,9 @@ func TestMemoryOSGuessHighestConfidenceWins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = m.AddOSGuess(id, "Device", 0.3, "mdns")   // weak first
-	_ = m.AddOSGuess(id, "Windows", 0.9, "dhcp")  // strong, should win
-	_ = m.AddOSGuess(id, "Linux", 0.7, "dhcp")    // later but weaker, must not override
+	_ = m.AddOSGuess(id, "Device", 0.3, "mdns")  // weak first
+	_ = m.AddOSGuess(id, "Windows", 0.9, "dhcp") // strong, should win
+	_ = m.AddOSGuess(id, "Linux", 0.7, "dhcp")   // later but weaker, must not override
 
 	h := m.Hosts()[0]
 	if h.OS != "Windows" {

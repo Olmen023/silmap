@@ -45,9 +45,9 @@ type Event struct {
 // (Hostnames, Services, OS, Domain, Role) are assembled from the observation
 // stream by the correlator.
 type Host struct {
-	ID        int64
-	IP        string
-	MAC       string
+	ID           int64
+	IP           string
+	MAC          string
 	Hostnames    []string
 	Services     []string
 	OS           string
@@ -55,9 +55,9 @@ type Host struct {
 	Vendor       string
 	Domain       string
 	Role         string
-	Iface     string
-	FirstSeen time.Time
-	LastSeen  time.Time
+	Iface        string
+	FirstSeen    time.Time
+	LastSeen     time.Time
 }
 
 // Service is a passively observed service on a host.
