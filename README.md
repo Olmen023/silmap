@@ -17,6 +17,18 @@ trips NDR, SIEM volume rules and AD telemetry. silmap optimizes for the other
 path: listen to what the segment already leaks and emit nothing identifiable,
 so the sensor stays below detection thresholds by construction.
 
+## Features
+
+- Six passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser.
+- Correlated host graph: hostnames, services, domain/role, OS family with a
+  confidence score, and NIC vendor from the MAC OUI (flags VMs).
+- Queried-name intel: names hosts look up (LLMNR/NBT-NS) that never announce.
+- Grouped targets summary (`-summary`): DCs, servers, VMs and an OS breakdown.
+- Output as text, JSON or CSV, to stdout or a file.
+- SQLite persistence, one database per engagement.
+- ROE enforcement (interfaces, in-scope CIDRs, time-box, expiry) and an
+  append-only audit log of every capture session.
+
 ## Architecture
 
 ```
@@ -82,3 +94,35 @@ sudo ./silmap -roe configs/roe.json -live eth0
 ```
 
 Requires Go 1.22+. Live capture additionally requires libpcap and a cgo build.
+A `Makefile` wraps the common targets (`make build`, `make test`, `make live`).
+
+## Example output
+
+```
+Passive inventory — 6 host(s)
+10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
+10.0.0.40       aa:bb:cc:00:00:40 TESTPC  [svc=TESTPC<00>]
+10.0.0.50       aa:bb:cc:00:00:50 nas.local  [os=Apple(60%) svc=afp]
+10.0.0.60       aa:bb:cc:00:00:60 FILESERV  [role=server@WORKGROUP]
+10.0.0.70       de:ad:be:ef:00:70 laptop01  [os=Windows(90%)]
+
+Summary — 6 host(s)
+  OS: Apple=1 Windows=1 unknown=4
+  Servers: 10.0.0.60 FILESERV
+  Virtual machines: 10.0.0.20 (VMware)
+  Queried but unseen names: backup01
+```
+
+## Flags
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `-roe` | `configs/roe.json` | Rules of Engagement file (must be valid and unexpired) |
+| `-pcap` | | Analyze a capture file offline |
+| `-live` | | Capture live on an interface (linux + cgo build) |
+| `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
+| `-db` | | SQLite file to persist the inventory (default: in-memory) |
+| `-format` | `text` | Output format: `text`, `json` or `csv` |
+| `-o` | | Write the report to a file instead of stdout |
+| `-summary` | `false` | Print a grouped targets summary after a text report |
+| `-version` | | Print version and exit |

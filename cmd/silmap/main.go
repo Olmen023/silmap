@@ -22,6 +22,9 @@ import (
 	"silmap/internal/store"
 )
 
+// version is overridable at build time with -ldflags "-X main.version=...".
+var version = "0.1.0-dev"
+
 type options struct {
 	roePath, outDir, live, pcapPath, iface string
 	dbPath, format, outFile                string
@@ -40,7 +43,12 @@ func main() {
 	flag.StringVar(&o.outFile, "o", "", "write the report to this file instead of stdout")
 	flag.BoolVar(&o.summary, "summary", false, "print a grouped targets summary after a text report")
 	asJSON := flag.Bool("json", false, "shortcut for -format json")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("silmap", version)
+		return
+	}
 	if *asJSON {
 		o.format = "json"
 	}
