@@ -127,6 +127,32 @@ func (s *SQLite) SetVendor(hostID int64, vendor string) error {
 	return err
 }
 
+// AddWantedName records a queried name.
+func (s *SQLite) AddWantedName(name string) error {
+	if name == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO wanted_names(name) VALUES(?)`, name)
+	return err
+}
+
+// WantedNames returns the queried names, sorted.
+func (s *SQLite) WantedNames() []string {
+	rows, err := s.db.Query(`SELECT name FROM wanted_names ORDER BY name`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if rows.Scan(&n) == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // Hosts assembles the host graph snapshot, sorted by IP.
 func (s *SQLite) Hosts() []model.Host {
 	rows, err := s.db.Query(`SELECT id,ip,mac,iface,vendor,first_seen,last_seen FROM hosts ORDER BY ip`)

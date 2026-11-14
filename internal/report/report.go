@@ -60,7 +60,7 @@ func annotations(h model.Host) []string {
 // Summary writes a grouped, operator-focused view of the inventory: an OS
 // breakdown and the high-value groups a red-teamer prioritizes — domain
 // controllers, servers and virtual machines.
-func Summary(w io.Writer, hosts []model.Host) {
+func Summary(w io.Writer, hosts []model.Host, wanted []string) {
 	osCount := map[string]int{}
 	var dcs, servers, vms []model.Host
 	for _, h := range hosts {
@@ -84,6 +84,32 @@ func Summary(w io.Writer, hosts []model.Host) {
 	group(w, "Domain controllers", dcs)
 	group(w, "Servers", servers)
 	group(w, "Virtual machines", vms)
+
+	// Names hosts queried for but that we never saw announce: hosts the
+	// environment expects to exist — candidate targets.
+	if unseen := unresolvedNames(hosts, wanted); len(unseen) > 0 {
+		fmt.Fprintf(w, "  Queried but unseen names: %s\n", strings.Join(unseen, ", "))
+	}
+}
+
+func unresolvedNames(hosts []model.Host, wanted []string) []string {
+	known := map[string]bool{}
+	for _, h := range hosts {
+		for _, n := range h.Hostnames {
+			known[normalizeName(n)] = true
+		}
+	}
+	var out []string
+	for _, q := range wanted {
+		if !known[normalizeName(q)] {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+func normalizeName(n string) string {
+	return strings.ToLower(strings.TrimSuffix(n, ".local"))
 }
 
 func joinCounts(m map[string]int) string {

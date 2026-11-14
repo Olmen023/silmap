@@ -35,7 +35,7 @@ func TestSummary(t *testing.T) {
 		{IP: "10.0.0.70", OS: "Windows"},
 	}
 	var b bytes.Buffer
-	Summary(&b, hosts)
+	Summary(&b, hosts, []string{"BACKUP01", "FILESERV"})
 	out := b.String()
 
 	for _, want := range []string{
@@ -44,6 +44,7 @@ func TestSummary(t *testing.T) {
 		"Servers: 10.0.0.60 FILESERV",
 		"Windows=1",
 		"Domain controllers: (none)",
+		"Queried but unseen names: BACKUP01", // FILESERV is known, so excluded
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary missing %q in:\n%s", want, out)

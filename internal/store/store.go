@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS domain_rels (
     host_id INTEGER NOT NULL, domain TEXT, role TEXT,
     UNIQUE(host_id, domain, role)
 );
+CREATE TABLE IF NOT EXISTS wanted_names (
+    name TEXT NOT NULL UNIQUE
+);
 `
 
 // Store persists raw observations and the derived host graph.
@@ -51,6 +54,10 @@ type Store interface {
 	AddOSGuess(hostID int64, family string, confidence float64, signal string) error
 	AddDomainRel(hostID int64, domain, role string) error
 	SetVendor(hostID int64, vendor string) error
+	// AddWantedName records a name a host queried for (LLMNR/NBT-NS); these
+	// are network-wide intel, not tied to a single host.
+	AddWantedName(name string) error
+	WantedNames() []string
 	Hosts() []model.Host
 	Close() error
 }
@@ -61,6 +68,7 @@ type Memory struct {
 	obs    []model.Event
 	byKey  map[string]*model.Host
 	byID   map[int64]*model.Host
+	wanted map[string]bool
 	nextID int64
 }
 
@@ -68,7 +76,33 @@ var _ Store = (*Memory)(nil)
 
 // NewMemory returns an empty in-memory store.
 func NewMemory() *Memory {
-	return &Memory{byKey: map[string]*model.Host{}, byID: map[int64]*model.Host{}}
+	return &Memory{
+		byKey:  map[string]*model.Host{},
+		byID:   map[int64]*model.Host{},
+		wanted: map[string]bool{},
+	}
+}
+
+// AddWantedName records a queried name.
+func (m *Memory) AddWantedName(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if name != "" {
+		m.wanted[name] = true
+	}
+	return nil
+}
+
+// WantedNames returns the queried names, sorted.
+func (m *Memory) WantedNames() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.wanted))
+	for n := range m.wanted {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // identityKey keys a host by MAC when known (a NIC is unique), else by IP, so

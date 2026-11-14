@@ -55,14 +55,17 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
-		Service:   label,
 	}
 	switch {
 	case opcode == 5 || opcode == 8 || response:
-		// Registration (5), refresh (8) or a response: the host's own name.
+		// Registration (5), refresh (8) or a response: the host's own name and
+		// its service suffix.
 		ev.Hostname = name
+		ev.Service = label
 		ev.Summary = "nbt-ns announce " + label
 	default:
+		// Query: the name belongs to the host being looked for, not the source.
+		ev.Query = name
 		ev.Summary = "nbt-ns query for " + label
 	}
 	return ev, true

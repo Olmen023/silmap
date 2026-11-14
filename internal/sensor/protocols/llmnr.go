@@ -50,9 +50,9 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 		ev.Hostname = firstHostname(&dns)
 		ev.Summary = "llmnr response " + ev.Hostname
 	case len(dns.Questions) > 0:
-		// Query: a name the host expects to exist on the segment. Recorded in
-		// the summary only — it is not a service the source host offers.
-		ev.Summary = "llmnr query for " + string(dns.Questions[0].Name)
+		// Query: a name the host expects to exist on the segment.
+		ev.Query = string(dns.Questions[0].Name)
+		ev.Summary = "llmnr query for " + ev.Query
 	default:
 		ev.Summary = "llmnr"
 	}

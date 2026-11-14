@@ -51,6 +51,9 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if v := fingerprint.Vendor(e.SrcMAC); v != "" {
 			_ = c.store.SetVendor(id, v)
 		}
+		if e.Query != "" {
+			_ = c.store.AddWantedName(e.Query)
+		}
 	}
 	return nil
 }
