@@ -18,6 +18,7 @@ const (
 	ProtoNBTNS   Protocol = "nbt-ns"
 	ProtoDHCP    Protocol = "dhcp"
 	ProtoBrowser Protocol = "browser"
+	ProtoSSDP    Protocol = "ssdp"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows

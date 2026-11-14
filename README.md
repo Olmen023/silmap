@@ -19,7 +19,8 @@ so the sensor stays below detection thresholds by construction.
 
 ## Features
 
-- Six passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser.
+- Seven passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+  SSDP/UPnP.
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score, and NIC vendor from the MAC OUI (flags VMs).
 - Queried-name intel: names hosts look up (LLMNR/NBT-NS) that never announce.

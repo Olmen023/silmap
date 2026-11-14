@@ -13,4 +13,5 @@ const DefaultSnaplen int32 = 65536
 //	udp 5355                LLMNR
 //	udp 137 / 138           NBT-NS / Browser
 //	udp 67 / 68             DHCP
-const DefaultBPF = "arp or (udp and (port 5353 or port 5355 or port 137 or port 138 or port 67 or port 68))"
+//	udp 1900                SSDP / UPnP
+const DefaultBPF = "arp or (udp and (port 5353 or port 5355 or port 137 or port 138 or port 67 or port 68 or port 1900))"
