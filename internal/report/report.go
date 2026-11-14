@@ -54,6 +54,9 @@ func annotations(h model.Host) []string {
 	if len(h.Services) > 0 {
 		tags = append(tags, "svc="+strings.Join(h.Services, ","))
 	}
+	if len(h.Sources) > 1 {
+		tags = append(tags, fmt.Sprintf("via=%d", len(h.Sources)))
+	}
 	return tags
 }
 
@@ -157,7 +160,7 @@ func CSV(w io.Writer, hosts []model.Host) error {
 	cw := csv.NewWriter(w)
 	if err := cw.Write([]string{
 		"ip", "mac", "hostnames", "os", "os_confidence", "vendor",
-		"domain", "role", "services", "first_seen", "last_seen",
+		"domain", "role", "services", "sources", "first_seen", "last_seen",
 	}); err != nil {
 		return err
 	}
@@ -165,7 +168,7 @@ func CSV(w io.Writer, hosts []model.Host) error {
 		if err := cw.Write([]string{
 			h.IP, h.MAC, strings.Join(h.Hostnames, "|"), h.OS,
 			fmt.Sprintf("%.2f", h.OSConfidence), h.Vendor, h.Domain, h.Role,
-			strings.Join(h.Services, "|"),
+			strings.Join(h.Services, "|"), strings.Join(h.Sources, "|"),
 			h.FirstSeen.Format(time.RFC3339), h.LastSeen.Format(time.RFC3339),
 		}); err != nil {
 			return err

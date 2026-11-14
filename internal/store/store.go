@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS domain_rels (
 CREATE TABLE IF NOT EXISTS wanted_names (
     name TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS host_sources (
+    host_id INTEGER NOT NULL, protocol TEXT NOT NULL,
+    UNIQUE(host_id, protocol)
+);
 `
 
 // Store persists raw observations and the derived host graph.
@@ -54,6 +58,8 @@ type Store interface {
 	AddOSGuess(hostID int64, family string, confidence float64, signal string) error
 	AddDomainRel(hostID int64, domain, role string) error
 	SetVendor(hostID int64, vendor string) error
+	// AddSource records that a protocol observed this host (corroboration).
+	AddSource(hostID int64, proto string) error
 	// AddWantedName records a name a host queried for (LLMNR/NBT-NS); these
 	// are network-wide intel, not tied to a single host.
 	AddWantedName(name string) error
@@ -198,6 +204,16 @@ func (m *Memory) SetVendor(hostID int64, vendor string) error {
 	defer m.mu.Unlock()
 	if h := m.byID[hostID]; h != nil && h.Vendor == "" {
 		h.Vendor = vendor
+	}
+	return nil
+}
+
+// AddSource records a protocol that observed the host.
+func (m *Memory) AddSource(hostID int64, proto string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if h := m.byID[hostID]; h != nil {
+		h.Sources = addUnique(h.Sources, proto)
 	}
 	return nil
 }

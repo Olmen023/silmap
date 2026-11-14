@@ -127,6 +127,15 @@ func (s *SQLite) SetVendor(hostID int64, vendor string) error {
 	return err
 }
 
+// AddSource records a protocol that observed the host.
+func (s *SQLite) AddSource(hostID int64, proto string) error {
+	if proto == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO host_sources(host_id,protocol) VALUES(?,?)`, hostID, proto)
+	return err
+}
+
 // AddWantedName records a queried name.
 func (s *SQLite) AddWantedName(name string) error {
 	if name == "" {
@@ -184,6 +193,11 @@ func (s *SQLite) Hosts() []model.Host {
 	s.attach(`SELECT host_id,name FROM services`, func(id int64, v string) {
 		if h := hosts[id]; h != nil {
 			h.Services = addUnique(h.Services, v)
+		}
+	})
+	s.attach(`SELECT host_id,protocol FROM host_sources`, func(id int64, v string) {
+		if h := hosts[id]; h != nil {
+			h.Sources = addUnique(h.Sources, v)
 		}
 	})
 	if og, err := s.db.Query(`SELECT host_id,family,confidence FROM os_guesses`); err == nil {

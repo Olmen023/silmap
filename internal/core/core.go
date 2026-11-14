@@ -31,6 +31,7 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if err != nil {
 			return err
 		}
+		_ = c.store.AddSource(id, string(e.Protocol))
 		if e.Hostname != "" {
 			_ = c.store.AddHostname(id, e.Hostname)
 		}

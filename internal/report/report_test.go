@@ -17,7 +17,7 @@ func TestCSV(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := b.String()
-	if !strings.HasPrefix(out, "ip,mac,hostnames,os,os_confidence,vendor,domain,role,services,first_seen,last_seen") {
+	if !strings.HasPrefix(out, "ip,mac,hostnames,os,os_confidence,vendor,domain,role,services,sources,first_seen,last_seen") {
 		t.Errorf("missing/wrong CSV header:\n%s", out)
 	}
 	if !strings.Contains(out, "10.0.0.60,aa:bb:cc:00:00:60,FILESERV,") {
