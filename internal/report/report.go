@@ -30,7 +30,11 @@ func Text(w io.Writer, hosts []model.Host) {
 func annotations(h model.Host) []string {
 	var tags []string
 	if h.OS != "" {
-		tags = append(tags, "os="+h.OS)
+		if h.OSConfidence > 0 {
+			tags = append(tags, fmt.Sprintf("os=%s(%.0f%%)", h.OS, h.OSConfidence*100))
+		} else {
+			tags = append(tags, "os="+h.OS)
+		}
 	}
 	switch {
 	case h.Role != "" && h.Domain != "":

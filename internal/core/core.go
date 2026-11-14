@@ -2,6 +2,7 @@
 package core
 
 import (
+	"silmap/internal/fingerprint"
 	"silmap/internal/model"
 	"silmap/internal/store"
 )
@@ -36,8 +37,8 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if e.Service != "" {
 			_ = c.store.AddService(id, e.Protocol, e.Service)
 		}
-		if e.OSHint != "" {
-			_ = c.store.AddOSGuess(id, e.OSHint, string(e.Protocol))
+		if fam, conf := fingerprint.OS(e.OSHint); fam != "" {
+			_ = c.store.AddOSGuess(id, fam, conf, string(e.Protocol))
 		}
 		if e.Domain != "" || e.Role != "" {
 			_ = c.store.AddDomainRel(id, e.Domain, e.Role)

@@ -47,11 +47,12 @@ type Host struct {
 	ID        int64
 	IP        string
 	MAC       string
-	Hostnames []string
-	Services  []string
-	OS        string
-	Domain    string
-	Role      string
+	Hostnames    []string
+	Services     []string
+	OS           string
+	OSConfidence float64
+	Domain       string
+	Role         string
 	Iface     string
 	FirstSeen time.Time
 	LastSeen  time.Time

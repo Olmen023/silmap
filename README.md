@@ -51,12 +51,14 @@ the `PacketSource` seam:
 Parsers implemented: **ARP** (host IP+MAC), **mDNS** and **LLMNR** (hostnames),
 **NBT-NS** (NetBIOS names + service suffix), **DHCP** (hostname + vendor/OS hint
 + MAC→IP binding) and **Browser** (announcing host + dc/server/workstation
-role). The correlator projects hostnames, services, OS hints and domain/role
-into the host graph. Persistence is available via a pure-Go SQLite backend
-(`-db`); without it the store is in-memory. Next:
+role). The correlator projects hostnames, services, domain/role and a
+normalized OS family with a confidence score (`internal/fingerprint`) into the
+host graph. Persistence is available via a pure-Go SQLite backend (`-db`);
+without it the store is in-memory. Next:
 
 1. Windows live capture (Npcap SDK + cgo).
-2. Confidence scoring and host-merge heuristics across protocols.
+2. More fingerprint sources (mDNS service types, TTL) and host-corroboration
+   confidence.
 
 ## Build & run
 

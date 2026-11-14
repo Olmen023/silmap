@@ -51,11 +51,22 @@ func (s *SQLite) SaveObservation(e model.Event) error {
 
 // UpsertHost creates or refreshes a host keyed by (IP, MAC).
 func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
+	// Identify by MAC when known (a NIC is unique), else by IP, so a MAC-only
+	// sighting and a later IP+MAC sighting of the same machine merge.
+	q, arg := `SELECT id,ip FROM hosts WHERE ip=? AND (mac IS NULL OR mac='')`, ip
+	if mac != "" {
+		q, arg = `SELECT id,ip FROM hosts WHERE mac=?`, mac
+	}
 	var id int64
-	err := s.db.QueryRow(`SELECT id FROM hosts WHERE ip=? AND mac=?`, ip, mac).Scan(&id)
+	var curIP string
+	err := s.db.QueryRow(q, arg).Scan(&id, &curIP)
 	switch err {
 	case nil:
-		_, err = s.db.Exec(`UPDATE hosts SET last_seen=? WHERE id=?`, ts(t), id)
+		newIP := curIP
+		if curIP == "" && ip != "" {
+			newIP = ip
+		}
+		_, err = s.db.Exec(`UPDATE hosts SET ip=?, last_seen=? WHERE id=?`, newIP, ts(t), id)
 		return id, err
 	case sql.ErrNoRows:
 		res, err := s.db.Exec(
@@ -88,12 +99,13 @@ func (s *SQLite) AddService(hostID int64, proto model.Protocol, name string) err
 	return err
 }
 
-// AddOSGuess records an OS family inference for a host.
-func (s *SQLite) AddOSGuess(hostID int64, family, signal string) error {
+// AddOSGuess records an OS family inference with its confidence.
+func (s *SQLite) AddOSGuess(hostID int64, family string, confidence float64, signal string) error {
 	if family == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO os_guesses(host_id,family,signal) VALUES(?,?,?)`, hostID, family, signal)
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO os_guesses(host_id,family,confidence,signal) VALUES(?,?,?,?)`,
+		hostID, family, confidence, signal)
 	return err
 }
 
@@ -137,11 +149,20 @@ func (s *SQLite) Hosts() []model.Host {
 			h.Services = addUnique(h.Services, v)
 		}
 	})
-	s.attach(`SELECT host_id,family FROM os_guesses`, func(id int64, v string) {
-		if h := hosts[id]; h != nil && h.OS == "" {
-			h.OS = v
+	if og, err := s.db.Query(`SELECT host_id,family,confidence FROM os_guesses`); err == nil {
+		for og.Next() {
+			var id int64
+			var fam string
+			var conf float64
+			if og.Scan(&id, &fam, &conf) == nil {
+				if h := hosts[id]; h != nil && (h.OS == "" || conf > h.OSConfidence) {
+					h.OS = fam
+					h.OSConfidence = conf
+				}
+			}
 		}
-	})
+		og.Close()
+	}
 
 	if dr, err := s.db.Query(`SELECT host_id,domain,role FROM domain_rels`); err == nil {
 		for dr.Next() {

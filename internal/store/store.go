@@ -22,8 +22,7 @@ CREATE TABLE IF NOT EXISTS observations (
 );
 CREATE TABLE IF NOT EXISTS hosts (
     id INTEGER PRIMARY KEY,
-    ip TEXT, mac TEXT, iface TEXT, first_seen TEXT, last_seen TEXT,
-    UNIQUE(ip, mac)
+    ip TEXT, mac TEXT, iface TEXT, first_seen TEXT, last_seen TEXT
 );
 CREATE TABLE IF NOT EXISTS hostnames (
     host_id INTEGER NOT NULL, name TEXT NOT NULL,
@@ -34,7 +33,7 @@ CREATE TABLE IF NOT EXISTS services (
     UNIQUE(host_id, protocol, name)
 );
 CREATE TABLE IF NOT EXISTS os_guesses (
-    host_id INTEGER NOT NULL, family TEXT, signal TEXT,
+    host_id INTEGER NOT NULL, family TEXT, confidence REAL, signal TEXT,
     UNIQUE(host_id, family)
 );
 CREATE TABLE IF NOT EXISTS domain_rels (
@@ -49,7 +48,7 @@ type Store interface {
 	UpsertHost(ip, mac, iface string, ts time.Time) (int64, error)
 	AddHostname(hostID int64, name string) error
 	AddService(hostID int64, proto model.Protocol, name string) error
-	AddOSGuess(hostID int64, family, signal string) error
+	AddOSGuess(hostID int64, family string, confidence float64, signal string) error
 	AddDomainRel(hostID int64, domain, role string) error
 	Hosts() []model.Host
 	Close() error
@@ -71,7 +70,15 @@ func NewMemory() *Memory {
 	return &Memory{byKey: map[string]*model.Host{}, byID: map[int64]*model.Host{}}
 }
 
-func key(ip, mac string) string { return ip + "|" + mac }
+// identityKey keys a host by MAC when known (a NIC is unique), else by IP, so
+// a MAC-only sighting (e.g. a DHCP discover) and a later IP+MAC sighting of
+// the same machine merge into one host.
+func identityKey(ip, mac string) string {
+	if mac != "" {
+		return "m:" + mac
+	}
+	return "i:" + ip
+}
 
 // SaveObservation appends an event to the append-only log.
 func (m *Memory) SaveObservation(e model.Event) error {
@@ -85,13 +92,20 @@ func (m *Memory) SaveObservation(e model.Event) error {
 func (m *Memory) UpsertHost(ip, mac, iface string, ts time.Time) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if h, ok := m.byKey[key(ip, mac)]; ok {
+	k := identityKey(ip, mac)
+	if h, ok := m.byKey[k]; ok {
 		h.LastSeen = ts
+		if h.IP == "" && ip != "" {
+			h.IP = ip
+		}
+		if h.MAC == "" && mac != "" {
+			h.MAC = mac
+		}
 		return h.ID, nil
 	}
 	m.nextID++
 	h := &model.Host{ID: m.nextID, IP: ip, MAC: mac, Iface: iface, FirstSeen: ts, LastSeen: ts}
-	m.byKey[key(ip, mac)] = h
+	m.byKey[k] = h
 	m.byID[h.ID] = h
 	return h.ID, nil
 }
@@ -116,12 +130,14 @@ func (m *Memory) AddService(hostID int64, _ model.Protocol, name string) error {
 	return nil
 }
 
-// AddOSGuess records an OS family (first non-empty wins).
-func (m *Memory) AddOSGuess(hostID int64, family, _ string) error {
+// AddOSGuess records an OS family inference; the highest-confidence family
+// wins.
+func (m *Memory) AddOSGuess(hostID int64, family string, confidence float64, _ string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if h := m.byID[hostID]; h != nil && h.OS == "" {
+	if h := m.byID[hostID]; h != nil && (h.OS == "" || confidence > h.OSConfidence) {
 		h.OS = family
+		h.OSConfidence = confidence
 	}
 	return nil
 }
