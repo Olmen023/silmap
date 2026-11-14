@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
+	"silmap/internal/fingerprint"
 	"silmap/internal/model"
 )
 
@@ -51,6 +53,67 @@ func annotations(h model.Host) []string {
 		tags = append(tags, "svc="+strings.Join(h.Services, ","))
 	}
 	return tags
+}
+
+// Summary writes a grouped, operator-focused view of the inventory: an OS
+// breakdown and the high-value groups a red-teamer prioritizes — domain
+// controllers, servers and virtual machines.
+func Summary(w io.Writer, hosts []model.Host) {
+	osCount := map[string]int{}
+	var dcs, servers, vms []model.Host
+	for _, h := range hosts {
+		os := h.OS
+		if os == "" {
+			os = "unknown"
+		}
+		osCount[os]++
+		switch h.Role {
+		case "dc":
+			dcs = append(dcs, h)
+		case "server":
+			servers = append(servers, h)
+		}
+		if fingerprint.IsVirtualVendor(h.Vendor) {
+			vms = append(vms, h)
+		}
+	}
+	fmt.Fprintf(w, "\nSummary — %d host(s)\n", len(hosts))
+	fmt.Fprintf(w, "  OS: %s\n", joinCounts(osCount))
+	group(w, "Domain controllers", dcs)
+	group(w, "Servers", servers)
+	group(w, "Virtual machines", vms)
+}
+
+func joinCounts(m map[string]int) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, m[k]))
+	}
+	return strings.Join(parts, " ")
+}
+
+func group(w io.Writer, title string, hs []model.Host) {
+	if len(hs) == 0 {
+		fmt.Fprintf(w, "  %s: (none)\n", title)
+		return
+	}
+	labels := make([]string, 0, len(hs))
+	for _, h := range hs {
+		l := h.IP
+		if len(h.Hostnames) > 0 {
+			l += " " + h.Hostnames[0]
+		}
+		if h.Vendor != "" {
+			l += " (" + h.Vendor + ")"
+		}
+		labels = append(labels, l)
+	}
+	fmt.Fprintf(w, "  %s: %s\n", title, strings.Join(labels, ", "))
 }
 
 // JSON writes the inventory as indented JSON to w.

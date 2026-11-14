@@ -36,3 +36,16 @@ func Vendor(mac string) string {
 	}
 	return ouiVendors[strings.ToUpper(mac[:8])]
 }
+
+var virtualVendors = map[string]bool{
+	"VMware":            true,
+	"VirtualBox":        true,
+	"Microsoft Hyper-V": true,
+	"Xen":               true,
+	"QEMU/KVM":          true,
+	"Parallels":         true,
+}
+
+// IsVirtualVendor reports whether a NIC vendor name is a virtualization
+// platform, i.e. the host is almost certainly a VM.
+func IsVirtualVendor(name string) bool { return virtualVendors[name] }

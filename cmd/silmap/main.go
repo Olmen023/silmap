@@ -28,15 +28,16 @@ func main() {
 	iface := flag.String("iface", "eth0", "interface label for offline frames (must match an ROE interface)")
 	asJSON := flag.Bool("json", false, "emit the inventory as JSON")
 	dbPath := flag.String("db", "", "SQLite file to persist the inventory (default: in-memory)")
+	summary := flag.Bool("summary", false, "print a grouped targets summary after the inventory")
 	flag.Parse()
 
-	if err := run(*roePath, *outDir, *live, *pcapPath, *iface, *asJSON, *dbPath); err != nil {
+	if err := run(*roePath, *outDir, *live, *pcapPath, *iface, *asJSON, *dbPath, *summary); err != nil {
 		fmt.Fprintln(os.Stderr, "silmap:", err)
 		os.Exit(1)
 	}
 }
 
-func run(roePath, outDir, live, pcapPath, iface string, asJSON bool, dbPath string) error {
+func run(roePath, outDir, live, pcapPath, iface string, asJSON bool, dbPath string, summary bool) error {
 	r, err := roe.Load(roePath)
 	if err != nil {
 		return err
@@ -96,6 +97,9 @@ func run(roePath, outDir, live, pcapPath, iface string, asJSON bool, dbPath stri
 		return report.JSON(os.Stdout, hosts)
 	}
 	report.Text(os.Stdout, hosts)
+	if summary {
+		report.Summary(os.Stdout, hosts)
+	}
 	return nil
 }
 
