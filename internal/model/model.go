@@ -34,6 +34,7 @@ type Event struct {
 	Hostname string
 	// Optional protocol-specific hints.
 	Service string // a service the host offers (e.g. NetBIOS suffix)
+	Device  string // hardware model from an mDNS device-info TXT (e.g. Macmini8,1)
 	Domain  string // workgroup/domain the host belongs to
 	Role    string // dc / server / workstation (from Browser)
 	OSHint  string // OS fingerprint hint (e.g. DHCP vendor class)
@@ -58,6 +59,8 @@ type Host struct {
 	// OSSignals are the distinct signals backing the winning OS family (e.g.
 	// "dhcp", "ttl:120"); more than one means independent corroboration.
 	OSSignals []string
+	// Device is the hardware model advertised over mDNS (e.g. "Macmini8,1").
+	Device    string
 	Vendor    string
 	Domain    string
 	Role      string

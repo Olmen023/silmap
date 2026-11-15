@@ -49,8 +49,33 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		TTL:       ttl,
 		Hostname:  host,
 		Service:   mdnsService(&dns),
+		Device:    mdnsDevice(&dns),
 		Summary:   "mdns " + host,
 	}, true
+}
+
+// mdnsDevice returns the hardware model advertised in a device-info TXT record
+// (the "model=" / "md=" key, e.g. "Macmini8,1" or a Google "md=Chromecast"),
+// or "". These keys carry an exact device model, far more specific than the
+// hostname. Only the model is read; other TXT keys are ignored.
+func mdnsDevice(d *layers.DNS) string {
+	for _, rr := range append(append([]layers.DNSResourceRecord{}, d.Answers...), d.Additionals...) {
+		if rr.Type != layers.DNSTypeTXT {
+			continue
+		}
+		for _, txt := range rr.TXTs {
+			kv := string(txt)
+			lower := strings.ToLower(kv)
+			for _, key := range []string{"model=", "md="} {
+				if strings.HasPrefix(lower, key) {
+					if v := strings.TrimSpace(kv[len(key):]); v != "" {
+						return v
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // mdnsService returns a normalized label for the first recognizable service

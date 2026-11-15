@@ -40,6 +40,9 @@ func annotations(h model.Host) []string {
 			tags = append(tags, "os="+h.OS)
 		}
 	}
+	if h.Device != "" {
+		tags = append(tags, "model="+h.Device)
+	}
 	if h.Vendor != "" {
 		tags = append(tags, "vendor="+h.Vendor)
 	}
@@ -159,8 +162,8 @@ func JSON(w io.Writer, hosts []model.Host) error {
 func CSV(w io.Writer, hosts []model.Host) error {
 	cw := csv.NewWriter(w)
 	if err := cw.Write([]string{
-		"ip", "mac", "hostnames", "os", "os_confidence", "os_signals", "vendor",
-		"domain", "role", "services", "sources", "first_seen", "last_seen",
+		"ip", "mac", "hostnames", "os", "os_confidence", "os_signals", "device",
+		"vendor", "domain", "role", "services", "sources", "first_seen", "last_seen",
 	}); err != nil {
 		return err
 	}
@@ -168,7 +171,7 @@ func CSV(w io.Writer, hosts []model.Host) error {
 		if err := cw.Write([]string{
 			h.IP, h.MAC, strings.Join(h.Hostnames, "|"), h.OS,
 			fmt.Sprintf("%.2f", h.OSConfidence), strings.Join(h.OSSignals, "|"),
-			h.Vendor, h.Domain, h.Role,
+			h.Device, h.Vendor, h.Domain, h.Role,
 			strings.Join(h.Services, "|"), strings.Join(h.Sources, "|"),
 			h.FirstSeen.Format(time.RFC3339), h.LastSeen.Format(time.RFC3339),
 		}); err != nil {

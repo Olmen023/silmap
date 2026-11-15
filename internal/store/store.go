@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS observations (
 );
 CREATE TABLE IF NOT EXISTS hosts (
     id INTEGER PRIMARY KEY,
-    ip TEXT, mac TEXT, iface TEXT, vendor TEXT, first_seen TEXT, last_seen TEXT
+    ip TEXT, mac TEXT, iface TEXT, vendor TEXT, device TEXT, first_seen TEXT, last_seen TEXT
 );
 CREATE TABLE IF NOT EXISTS hostnames (
     host_id INTEGER NOT NULL, name TEXT NOT NULL,
@@ -103,6 +103,8 @@ type Store interface {
 	AddOSGuess(hostID int64, family string, confidence float64, signal string) error
 	AddDomainRel(hostID int64, domain, role string) error
 	SetVendor(hostID int64, vendor string) error
+	// SetDevice records the advertised hardware model (first non-empty wins).
+	SetDevice(hostID int64, device string) error
 	// AddSource records that a protocol observed this host (corroboration).
 	AddSource(hostID int64, proto string) error
 	// AddWantedName records a name a host queried for (LLMNR/NBT-NS); these
@@ -269,6 +271,16 @@ func (m *Memory) SetVendor(hostID int64, vendor string) error {
 	defer m.mu.Unlock()
 	if h := m.byID[hostID]; h != nil && h.Vendor == "" {
 		h.Vendor = vendor
+	}
+	return nil
+}
+
+// SetDevice records the hardware model (first non-empty wins).
+func (m *Memory) SetDevice(hostID int64, device string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if h := m.byID[hostID]; h != nil && h.Device == "" {
+		h.Device = device
 	}
 	return nil
 }

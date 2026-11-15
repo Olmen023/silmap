@@ -25,6 +25,8 @@ so the sensor stays below detection thresholds by construction.
   confidence score (from DHCP vendor class, mDNS service types and the initial
   IP TTL; independent signals that agree corroborate and raise confidence), and
   NIC vendor from the MAC OUI (flags VMs).
+- Device model intel: exact hardware model from mDNS device-info TXT records
+  (e.g. `Macmini8,1`), which also corroborates the OS family.
 - Queried-name intel: names hosts look up (LLMNR/NBT-NS) that never announce.
 - Grouped targets summary (`-summary`): DCs, servers, VMs and an OS breakdown.
 - Output as text, JSON or CSV, to stdout or a file.
@@ -108,7 +110,7 @@ A `Makefile` wraps the common targets (`make build`, `make test`, `make live`).
 Passive inventory — 6 host(s)
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
 10.0.0.40       aa:bb:cc:00:00:40 TESTPC  [svc=TESTPC<00>]
-10.0.0.50       aa:bb:cc:00:00:50 nas.local  [os=Apple(60%) svc=afp]
+10.0.0.50       aa:bb:cc:00:00:50 nas.local  [os=Apple(80%) model=Macmini8,1 svc=afp]
 10.0.0.60       aa:bb:cc:00:00:60 FILESERV  [role=server@WORKGROUP]
 10.0.0.70       de:ad:be:ef:00:70 laptop01  [os=Windows(90%)]
 

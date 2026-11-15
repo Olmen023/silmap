@@ -1,0 +1,25 @@
+package fingerprint
+
+import "testing"
+
+func TestOSFromDevice(t *testing.T) {
+	cases := []struct {
+		model  string
+		family string
+		conf   float64
+	}{
+		{"", "", 0},
+		{"Macmini8,1", "Apple", 0.8},
+		{"MacBookPro18,3", "Apple", 0.8},
+		{"iPhone13,2", "iOS", 0.8},
+		{"iPad13,4", "iPadOS", 0.8},
+		{"AppleTV11,1", "tvOS", 0.8},
+		{"Chromecast", "", 0}, // non-Apple model: no claim
+	}
+	for _, c := range cases {
+		fam, conf := OSFromDevice(c.model)
+		if fam != c.family || conf != c.conf {
+			t.Errorf("OSFromDevice(%q) = (%q, %v), want (%q, %v)", c.model, fam, conf, c.family, c.conf)
+		}
+	}
+}

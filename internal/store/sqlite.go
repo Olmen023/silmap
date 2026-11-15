@@ -127,6 +127,15 @@ func (s *SQLite) SetVendor(hostID int64, vendor string) error {
 	return err
 }
 
+// SetDevice records the hardware model for a host if not already set.
+func (s *SQLite) SetDevice(hostID int64, device string) error {
+	if device == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE hosts SET device=? WHERE id=? AND (device IS NULL OR device='')`, device, hostID)
+	return err
+}
+
 // AddSource records a protocol that observed the host.
 func (s *SQLite) AddSource(hostID int64, proto string) error {
 	if proto == "" {
@@ -164,7 +173,7 @@ func (s *SQLite) WantedNames() []string {
 
 // Hosts assembles the host graph snapshot, sorted by IP.
 func (s *SQLite) Hosts() []model.Host {
-	rows, err := s.db.Query(`SELECT id,ip,mac,iface,vendor,first_seen,last_seen FROM hosts ORDER BY ip`)
+	rows, err := s.db.Query(`SELECT id,ip,mac,iface,vendor,device,first_seen,last_seen FROM hosts ORDER BY ip`)
 	if err != nil {
 		return nil
 	}
@@ -173,11 +182,12 @@ func (s *SQLite) Hosts() []model.Host {
 	for rows.Next() {
 		var h model.Host
 		var fs, ls string
-		var vendor sql.NullString
-		if err := rows.Scan(&h.ID, &h.IP, &h.MAC, &h.Iface, &vendor, &fs, &ls); err != nil {
+		var vendor, device sql.NullString
+		if err := rows.Scan(&h.ID, &h.IP, &h.MAC, &h.Iface, &vendor, &device, &fs, &ls); err != nil {
 			continue
 		}
 		h.Vendor = vendor.String
+		h.Device = device.String
 		h.FirstSeen, _ = time.Parse(time.RFC3339Nano, fs)
 		h.LastSeen, _ = time.Parse(time.RFC3339Nano, ls)
 		hosts[h.ID] = &h
