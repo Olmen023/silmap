@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS domain_rels (
 CREATE TABLE IF NOT EXISTS wanted_names (
     name TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS net_facts (
+    kind TEXT NOT NULL, value TEXT NOT NULL,
+    UNIQUE(kind, value)
+);
 CREATE TABLE IF NOT EXISTS host_sources (
     host_id INTEGER NOT NULL, protocol TEXT NOT NULL,
     UNIQUE(host_id, protocol)
@@ -111,8 +115,19 @@ type Store interface {
 	// are network-wide intel, not tied to a single host.
 	AddWantedName(name string) error
 	WantedNames() []string
+	// AddNetFact records a segment-level infrastructure fact (kind is e.g.
+	// "gateway", "dns" or "domain"); like wanted names, these are network-wide.
+	AddNetFact(kind, value string) error
+	NetFacts() []NetFact
 	Hosts() []model.Host
 	Close() error
+}
+
+// NetFact is a network-wide infrastructure fact learned passively, e.g.
+// {"gateway", "10.0.0.1"} or {"dns", "10.0.0.2"} from a DHCP offer.
+type NetFact struct {
+	Kind  string
+	Value string
 }
 
 // Memory is an in-memory Store, used when no engagement DB file is given.
@@ -122,6 +137,7 @@ type Memory struct {
 	byKey  map[string]*model.Host
 	byID   map[int64]*model.Host
 	wanted map[string]bool
+	facts  map[NetFact]bool
 	// osg accumulates OS guesses per host: hostID → family → signal → confidence.
 	// The projected OS fields on each Host are recomputed from this on every add.
 	osg    map[int64]map[string]map[string]float64
@@ -136,6 +152,7 @@ func NewMemory() *Memory {
 		byKey:  map[string]*model.Host{},
 		byID:   map[int64]*model.Host{},
 		wanted: map[string]bool{},
+		facts:  map[NetFact]bool{},
 		osg:    map[int64]map[string]map[string]float64{},
 	}
 }
@@ -159,6 +176,33 @@ func (m *Memory) WantedNames() []string {
 		out = append(out, n)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// AddNetFact records a segment-level infrastructure fact.
+func (m *Memory) AddNetFact(kind, value string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if kind != "" && value != "" {
+		m.facts[NetFact{Kind: kind, Value: value}] = true
+	}
+	return nil
+}
+
+// NetFacts returns the infrastructure facts, sorted by kind then value.
+func (m *Memory) NetFacts() []NetFact {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]NetFact, 0, len(m.facts))
+	for f := range m.facts {
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		return out[i].Value < out[j].Value
+	})
 	return out
 }
 

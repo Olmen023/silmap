@@ -1,6 +1,8 @@
 package protocols
 
 import (
+	"net"
+
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
@@ -63,8 +65,31 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 		SrcMAC:    mac,
 		Hostname:  dhcpOpt(&d, layers.DHCPOptHostname),
 		OSHint:    dhcpOpt(&d, layers.DHCPOptClassID),
+		Routers:   dhcpIPs(&d, layers.DHCPOptRouter),
+		Resolvers: dhcpIPs(&d, layers.DHCPOptDNS),
+		NetDomain: dhcpOpt(&d, layers.DHCPOptDomainName),
 		Summary:   "dhcp " + dhcpMsgType(&d),
 	}, true
+}
+
+// dhcpIPs decodes a DHCP option whose value is a sequence of 4-byte IPv4
+// addresses (e.g. option 3 routers, option 6 DNS servers) into dotted strings.
+// A value whose length is not a multiple of 4 is ignored.
+func dhcpIPs(d *layers.DHCPv4, t layers.DHCPOpt) []string {
+	for _, o := range d.Options {
+		if o.Type != t {
+			continue
+		}
+		if len(o.Data) == 0 || len(o.Data)%4 != 0 {
+			return nil
+		}
+		var out []string
+		for i := 0; i+4 <= len(o.Data); i += 4 {
+			out = append(out, net.IP(o.Data[i:i+4]).String())
+		}
+		return out
+	}
+	return nil
 }
 
 func dhcpOpt(d *layers.DHCPv4, t layers.DHCPOpt) string {

@@ -154,6 +154,32 @@ func (s *SQLite) AddWantedName(name string) error {
 	return err
 }
 
+// AddNetFact records a segment-level infrastructure fact.
+func (s *SQLite) AddNetFact(kind, value string) error {
+	if kind == "" || value == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO net_facts(kind,value) VALUES(?,?)`, kind, value)
+	return err
+}
+
+// NetFacts returns the infrastructure facts, sorted by kind then value.
+func (s *SQLite) NetFacts() []NetFact {
+	rows, err := s.db.Query(`SELECT kind,value FROM net_facts ORDER BY kind, value`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []NetFact
+	for rows.Next() {
+		var f NetFact
+		if rows.Scan(&f.Kind, &f.Value) == nil {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // WantedNames returns the queried names, sorted.
 func (s *SQLite) WantedNames() []string {
 	rows, err := s.db.Query(`SELECT name FROM wanted_names ORDER BY name`)

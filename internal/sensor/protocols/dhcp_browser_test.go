@@ -56,6 +56,44 @@ func TestDHCPParse(t *testing.T) {
 	}
 }
 
+func TestDHCPInfrastructure(t *testing.T) {
+	clientMAC, _ := net.ParseMAC("de:ad:be:ef:00:71")
+	eth := &layers.Ethernet{SrcMAC: net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}, DstMAC: clientMAC, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 64, SrcIP: net.IP{10, 0, 0, 1}, DstIP: net.IP{10, 0, 0, 71}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 67, DstPort: 68}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	// Option 3 (two routers), option 6 (two DNS servers), option 15 (domain).
+	routers := append(net.IP{10, 0, 0, 1}.To4(), net.IP{10, 0, 0, 2}.To4()...)
+	dns := append(net.IP{10, 0, 0, 2}.To4(), net.IP{8, 8, 8, 8}.To4()...)
+	dhcp := &layers.DHCPv4{
+		Operation: layers.DHCPOpReply, HardwareType: layers.LinkTypeEthernet, HardwareLen: 6,
+		YourClientIP: net.IP{10, 0, 0, 71}.To4(), ClientHWAddr: clientMAC,
+		Options: layers.DHCPOptions{
+			layers.NewDHCPOption(layers.DHCPOptMessageType, []byte{byte(layers.DHCPMsgTypeAck)}),
+			layers.NewDHCPOption(layers.DHCPOptRouter, routers),
+			layers.NewDHCPOption(layers.DHCPOptDNS, dns),
+			layers.NewDHCPOption(layers.DHCPOptDomainName, []byte("corp.local")),
+		},
+	}
+	data := serialize(t, eth, ip, udp, dhcp)
+
+	ev, ok := DHCP{}.Parse(sensor.Frame{Iface: "eth0", Data: data})
+	if !ok {
+		t.Fatal("DHCP frame not parsed")
+	}
+	if len(ev.Routers) != 2 || ev.Routers[0] != "10.0.0.1" || ev.Routers[1] != "10.0.0.2" {
+		t.Errorf("Routers = %v, want [10.0.0.1 10.0.0.2]", ev.Routers)
+	}
+	if len(ev.Resolvers) != 2 || ev.Resolvers[0] != "10.0.0.2" || ev.Resolvers[1] != "8.8.8.8" {
+		t.Errorf("Resolvers = %v, want [10.0.0.2 8.8.8.8]", ev.Resolvers)
+	}
+	if ev.NetDomain != "corp.local" {
+		t.Errorf("NetDomain = %q, want corp.local", ev.NetDomain)
+	}
+}
+
 // buildBrowseDatagram assembles a UDP-138 payload: a NetBIOS datagram header,
 // the source NetBIOS name, a dummy dest name, and a mailslot HostAnnouncement
 // carrying the given ServerType flags.

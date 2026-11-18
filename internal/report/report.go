@@ -12,6 +12,7 @@ import (
 
 	"silmap/internal/fingerprint"
 	"silmap/internal/model"
+	"silmap/internal/store"
 )
 
 // Text writes a human-readable inventory to w: one line per host with its
@@ -66,7 +67,7 @@ func annotations(h model.Host) []string {
 // Summary writes a grouped, operator-focused view of the inventory: an OS
 // breakdown and the high-value groups a red-teamer prioritizes — domain
 // controllers, servers and virtual machines.
-func Summary(w io.Writer, hosts []model.Host, wanted []string) {
+func Summary(w io.Writer, hosts []model.Host, wanted []string, facts []store.NetFact) {
 	osCount := map[string]int{}
 	var dcs, servers, vms []model.Host
 	for _, h := range hosts {
@@ -90,6 +91,17 @@ func Summary(w io.Writer, hosts []model.Host, wanted []string) {
 	group(w, "Domain controllers", dcs)
 	group(w, "Servers", servers)
 	group(w, "Virtual machines", vms)
+
+	// Infrastructure leaked passively by DHCP: gateways, DNS servers, domain.
+	if gw := factValues(facts, "gateway"); len(gw) > 0 {
+		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(gw, ", "))
+	}
+	if dns := factValues(facts, "dns"); len(dns) > 0 {
+		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(dns, ", "))
+	}
+	if dom := factValues(facts, "domain"); len(dom) > 0 {
+		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(dom, ", "))
+	}
 
 	// Names hosts queried for but that we never saw announce: hosts the
 	// environment expects to exist — candidate targets.
@@ -116,6 +128,18 @@ func unresolvedNames(hosts []model.Host, wanted []string) []string {
 
 func normalizeName(n string) string {
 	return strings.ToLower(strings.TrimSuffix(n, ".local"))
+}
+
+// factValues returns the values of the facts of a given kind, in input order
+// (NetFacts arrives sorted by kind then value).
+func factValues(facts []store.NetFact, kind string) []string {
+	var out []string
+	for _, f := range facts {
+		if f.Kind == kind {
+			out = append(out, f.Value)
+		}
+	}
+	return out
 }
 
 func joinCounts(m map[string]int) string {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"silmap/internal/model"
+	"silmap/internal/store"
 )
 
 func TestCSV(t *testing.T) {
@@ -35,7 +36,12 @@ func TestSummary(t *testing.T) {
 		{IP: "10.0.0.70", OS: "Windows"},
 	}
 	var b bytes.Buffer
-	Summary(&b, hosts, []string{"BACKUP01", "FILESERV"})
+	facts := []store.NetFact{
+		{Kind: "gateway", Value: "10.0.0.1"},
+		{Kind: "dns", Value: "10.0.0.2"},
+		{Kind: "domain", Value: "corp.local"},
+	}
+	Summary(&b, hosts, []string{"BACKUP01", "FILESERV"}, facts)
 	out := b.String()
 
 	for _, want := range []string{
@@ -45,6 +51,9 @@ func TestSummary(t *testing.T) {
 		"Windows=1",
 		"Domain controllers: (none)",
 		"Queried but unseen names: BACKUP01", // FILESERV is known, so excluded
+		"Gateways: 10.0.0.1",
+		"DNS servers: 10.0.0.2",
+		"DHCP domain: corp.local",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary missing %q in:\n%s", want, out)

@@ -26,6 +26,17 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if err := c.store.SaveObservation(e); err != nil {
 			return err
 		}
+		// Segment-level infrastructure (DHCP opt 3/6/15) is network-wide and
+		// recorded even when the event carries no host identity of its own.
+		for _, r := range e.Routers {
+			_ = c.store.AddNetFact("gateway", r)
+		}
+		for _, r := range e.Resolvers {
+			_ = c.store.AddNetFact("dns", r)
+		}
+		if e.NetDomain != "" {
+			_ = c.store.AddNetFact("domain", e.NetDomain)
+		}
 		if e.SrcIP == "" && e.SrcMAC == "" {
 			continue
 		}
