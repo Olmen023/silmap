@@ -19,8 +19,8 @@ so the sensor stays below detection thresholds by construction.
 
 ## Features
 
-- Seven passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
-  SSDP/UPnP.
+- Eight passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+  SSDP/UPnP and WS-Discovery (printers, NAS, cameras, Windows hosts).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types and the initial
   IP TTL; independent signals that agree corroborate and raise confidence), and
@@ -65,6 +65,11 @@ the `PacketSource` seam:
   runs anywhere, including Windows without Npcap.
 - **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
   (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
+
+An eighth parser, **WS-Discovery** (UDP 3702), reads the SOAP announcements
+Windows Function Discovery, printers, NAS boxes and IP cameras multicast, and
+classifies the sender from the `<Types>` element (computer / printer / scanner
+/ camera).
 
 Parsers implemented: **ARP** (host IP+MAC), **mDNS** and **LLMNR** (hostnames),
 **NBT-NS** (NetBIOS names + service suffix), **DHCP** (hostname + vendor/OS hint
