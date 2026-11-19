@@ -179,6 +179,64 @@ func TestSweepProbesInScopeSkippingSelf(t *testing.T) {
 	}
 }
 
+// failingSender always reports a transmit error.
+type failingSender struct{}
+
+func (failingSender) Send([]byte) error { return errSend }
+func (failingSender) Close() error      { return nil }
+
+var errSend = errInUse("send failed")
+
+type errInUse string
+
+func (e errInUse) Error() string { return string(e) }
+
+// fakeAuditor records the sweep audit callbacks.
+type fakeAuditor struct {
+	startTargets  int
+	stopSent      int
+	starts, stops int
+}
+
+func (a *fakeAuditor) SweepStart(_ string, targets int) { a.starts++; a.startTargets = targets }
+func (a *fakeAuditor) SweepStop(sent int)               { a.stops++; a.stopSent = sent }
+
+func TestSweepAuditsSuccess(t *testing.T) {
+	r := roeForCIDRs(t, "10.0.0.0/30") // usable .1, .2
+	au := &fakeAuditor{}
+	sent, err := Sweep(context.Background(), r, &fakeSender{},
+		Options{SrcMAC: net.HardwareAddr{1, 2, 3, 4, 5, 6}, SrcIP: net.IP{10, 0, 0, 254}.To4(), Delay: 1}, au)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent != 2 || au.startTargets != 2 || au.stopSent != 2 || au.starts != 1 || au.stops != 1 {
+		t.Errorf("audit = start(%d targets=%d) stop(%d sent=%d), sent=%d; want 1/2, 1/2, 2",
+			au.starts, au.startTargets, au.stops, au.stopSent, sent)
+	}
+}
+
+func TestSweepStopsAndAuditsOnSendError(t *testing.T) {
+	r := roeForCIDRs(t, "10.0.0.0/30")
+	au := &fakeAuditor{}
+	sent, err := Sweep(context.Background(), r, failingSender{},
+		Options{SrcMAC: net.HardwareAddr{1, 2, 3, 4, 5, 6}, SrcIP: net.IP{10, 0, 0, 254}.To4(), Delay: 1}, au)
+	if err == nil {
+		t.Error("want the sender error propagated")
+	}
+	if sent != 0 {
+		t.Errorf("sent = %d, want 0 (first send failed)", sent)
+	}
+	if au.stops != 1 || au.stopSent != 0 {
+		t.Errorf("SweepStop = %d calls (sent %d), want 1 call recording 0", au.stops, au.stopSent)
+	}
+}
+
+func TestLocalIfaceUnknown(t *testing.T) {
+	if _, _, err := LocalIface("silmap-no-such-iface-xyz"); err == nil {
+		t.Error("LocalIface on a nonexistent interface should error")
+	}
+}
+
 func TestSweepCancel(t *testing.T) {
 	r := roeFor(t, "10.0.0.0/24")
 	fs := &fakeSender{}
