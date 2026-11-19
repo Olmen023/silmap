@@ -121,7 +121,7 @@ func Summary(w io.Writer, inv Inventory) {
 		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(inv.Domains, ", "))
 	}
 	if len(inv.VLANs) > 0 {
-		fmt.Fprintf(w, "  VLANs (CDP): %s\n", strings.Join(inv.VLANs, ", "))
+		fmt.Fprintf(w, "  VLANs: %s\n", strings.Join(inv.VLANs, ", "))
 	}
 
 	// IPs claimed by more than one MAC: a classic ARP-spoofing / impersonation
@@ -458,7 +458,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv.Hosts))
 		mdList(w, "DHCP servers", annotateIPs(inv.DHCPServers, inv.Hosts))
 		mdList(w, "DHCP domain", inv.Domains)
-		mdList(w, "VLANs (CDP)", inv.VLANs)
+		mdList(w, "VLANs", inv.VLANs)
 		p("\n")
 	}
 

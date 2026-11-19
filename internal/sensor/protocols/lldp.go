@@ -34,11 +34,16 @@ func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	}
 
 	var host, role, ip string
+	var vlan uint16
 	if l := pkt.Layer(layers.LayerTypeLinkLayerDiscoveryInfo); l != nil {
 		info := l.(*layers.LinkLayerDiscoveryInfo)
 		host = info.SysName
 		role = lldpRole(info.SysCapabilities)
 		ip = lldpMgmtIP(info.MgmtAddress)
+		// The port VLAN ID lives in the 802.1 organizationally-specific TLVs.
+		if i8021, err := info.Decode8021(); err == nil {
+			vlan = i8021.PVID
+		}
 	}
 	if mac == "" && ip == "" && host == "" {
 		return nil, false
@@ -51,6 +56,7 @@ func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
 		SrcMAC:    mac,
 		Hostname:  host,
 		Role:      role,
+		VLAN:      vlan,
 		Summary:   "lldp " + host,
 	}, true
 }

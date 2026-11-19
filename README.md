@@ -100,8 +100,8 @@ Twelve passive parsers feed the correlator:
 - **SSDP/UPnP** — media servers, routers (IGD), printers and generic UPnP.
 - **WS-Discovery** (UDP 3702) — SOAP announcements from Windows Function
   Discovery, printers, NAS boxes and IP cameras, classified by `<Types>`.
-- **LLDP** (EtherType 0x88cc) — switch/router/phone system name, management IP
-  and role from the advertised capabilities.
+- **LLDP** (EtherType 0x88cc) — switch/router/phone system name, management IP,
+  role from the advertised capabilities and the 802.1 port VLAN.
 - **CDP** (SNAP 0x2000) — the Cisco equivalent, plus the exact platform/model
   string (e.g. `cisco WS-C2960`) and the native VLAN.
 - **HSRP** (UDP 1985) / **VRRP** (IP proto 112) — the virtual gateway IP
@@ -190,7 +190,7 @@ Summary — 7 host(s)
   DNS servers: 10.0.0.2
   DHCP servers: 10.0.0.1
   DHCP domain: corp.local
-  VLANs (CDP): 1, 10, 20
+  VLANs: 1, 10, 20
   Poisoning candidate (queried, unseen): backup01 (asked by 10.0.0.70)
 ```
 

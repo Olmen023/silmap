@@ -259,7 +259,7 @@ func TestSummary(t *testing.T) {
 		"DNS servers: 10.0.0.2",
 		"DHCP servers: 10.0.0.2",
 		"DHCP domain: corp.local",
-		"VLANs (CDP): 2, 10, 20", // numeric sort, not lexical (2 before 10)
+		"VLANs: 2, 10, 20", // numeric sort, not lexical (2 before 10)
 		// 10.0.0.1 is a gateway, so the conflict is flagged as such.
 		"IP conflict (gateway!): 10.0.0.1 claimed by aa:aa:aa:aa:aa:aa, bb:bb:bb:bb:bb:bb",
 	} {

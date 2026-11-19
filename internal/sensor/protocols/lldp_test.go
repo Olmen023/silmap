@@ -33,10 +33,13 @@ func TestLLDPParse(t *testing.T) {
 	// Management address TLV: addr-str-len(=1+4), family(1=IPv4), 10.0.0.2,
 	// interface subtype(2), interface number(1), OID length(0).
 	mgmt := lldpTLV(8, []byte{0x05, 0x01, 10, 0, 0, 2, 0x02, 0, 0, 0, 1, 0x00})
+	// 802.1 organizationally-specific TLV (type 127): OUI 00:80:c2, subtype 1
+	// (Port VLAN ID), value = VLAN 10.
+	vlanTLV := lldpTLV(127, []byte{0x00, 0x80, 0xc2, 0x01, 0x00, 0x0a})
 	end := lldpTLV(0, nil)
 
 	var payload []byte
-	for _, tlv := range [][]byte{chassis, port, ttl, sysName, caps, mgmt, end} {
+	for _, tlv := range [][]byte{chassis, port, ttl, sysName, caps, mgmt, vlanTLV, end} {
 		payload = append(payload, tlv...)
 	}
 
@@ -62,6 +65,9 @@ func TestLLDPParse(t *testing.T) {
 	}
 	if ev.SrcIP != "10.0.0.2" {
 		t.Errorf("SrcIP = %q, want 10.0.0.2 (management address)", ev.SrcIP)
+	}
+	if ev.VLAN != 10 {
+		t.Errorf("VLAN = %d, want 10 (802.1 port VLAN ID)", ev.VLAN)
 	}
 }
 
