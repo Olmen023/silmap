@@ -3,7 +3,7 @@
 Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
-Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP and HSRP — and
+Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP and VRRP — and
 correlates it into a host graph, **without ever putting a packet on the wire**.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
@@ -24,11 +24,11 @@ so the sensor stays below detection thresholds by construction.
 
 ## Features
 
-- Eleven passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Twelve passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
-  CDP also carries the exact platform/model string), and HSRP (the virtual
-  gateway IP clients route through, plus the redundant routers).
+  CDP also carries the exact platform/model string), and HSRP + VRRP (the
+  virtual gateway IP clients route through, Cisco and open-standard).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
   IP TTL and the Windows version in a Browser announcement; independent signals
@@ -87,7 +87,7 @@ the `PacketSource` seam:
 - **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
   (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
 
-Eleven passive parsers feed the correlator:
+Twelve passive parsers feed the correlator:
 
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
@@ -104,7 +104,8 @@ Eleven passive parsers feed the correlator:
   and role from the advertised capabilities.
 - **CDP** (SNAP 0x2000) — the Cisco equivalent, plus the exact platform/model
   string (e.g. `cisco WS-C2960`) and the native VLAN.
-- **HSRP** (UDP 1985) — the virtual gateway IP clients route through.
+- **HSRP** (UDP 1985) / **VRRP** (IP proto 112) — the virtual gateway IP
+  clients route through, Cisco-proprietary and open-standard respectively.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across DHCP, mDNS, the Browser

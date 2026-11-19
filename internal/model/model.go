@@ -23,6 +23,7 @@ const (
 	ProtoLLDP    Protocol = "lldp"
 	ProtoCDP     Protocol = "cdp"
 	ProtoHSRP    Protocol = "hsrp"
+	ProtoVRRP    Protocol = "vrrp"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows
