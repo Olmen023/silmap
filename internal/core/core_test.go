@@ -1,12 +1,33 @@
 package core
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"silmap/internal/model"
 	"silmap/internal/store"
 )
+
+// failingStore embeds a real store but fails to persist observations, to check
+// the correlator propagates a store error instead of swallowing it.
+type failingStore struct {
+	*store.Memory
+}
+
+var errPersist = errors.New("disk full")
+
+func (failingStore) SaveObservation(model.Event) error { return errPersist }
+
+func TestCorrelatorPropagatesStoreError(t *testing.T) {
+	c := New(failingStore{store.NewMemory()})
+	ch := make(chan model.Event, 1)
+	ch <- model.Event{Protocol: model.ProtoARP, SrcIP: "10.0.0.5", SrcMAC: "aa:bb:cc:00:00:05", Timestamp: time.Now()}
+	close(ch)
+	if err := c.Consume(ch); !errors.Is(err, errPersist) {
+		t.Errorf("Consume error = %v, want %v (store error must propagate)", err, errPersist)
+	}
+}
 
 func findHost(hosts []model.Host, ip string) *model.Host {
 	for i := range hosts {
