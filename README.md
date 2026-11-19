@@ -127,10 +127,13 @@ path. The single exception is a deliberately separate module (`internal/
 activescan`) that, only when `-active-arp` is passed, sends a slow ARP sweep of
 the in-scope CIDRs. ARP stays on the local segment (layer 2, never routed) and
 has no port-scan signature, so a paced sweep is about the quietest way to
-confirm liveness for hosts that never broadcast. It is still gated by the ROE
-scope, capped (`-active-max`), paced (`-active-delay`, default 200ms), recorded
-in the audit log, and built only on linux + cgo (like `-live`). The elicited
-ARP replies flow back through the normal passive pipeline.
+confirm liveness for hosts that never broadcast. It stays fully gated by the
+ROE: it probes only in-scope CIDRs, refuses to transmit on an interface the ROE
+does not authorize, and is bound by the same `max_capture_minutes` time-box as
+the passive capture — so it cannot outlive the authorized window. It is also
+capped (`-active-max`), paced (`-active-delay`, default 200ms), recorded in the
+audit log, and built only on linux + cgo (like `-live`). The elicited ARP
+replies flow back through the normal passive pipeline.
 
 ```sh
 # passive capture + a gentle active ARP sweep (linux + cgo build)
