@@ -13,6 +13,10 @@ func TestOS(t *testing.T) {
 		{"android-dhcp-11", "Android", 0.9, false},
 		{"dhcpcd-9.4.1", "Linux", 0.7, false},
 		{"iPhone", "iOS", 0.8, false},
+		{"iPad", "iPadOS", 0.8, false},
+		{"Darwin/21.6.0", "macOS", 0.7, false},
+		{"MacBookAir", "macOS", 0.7, false},
+		{"udhcp 1.30", "Linux", 0.7, false},
 		{"", "", 0, false},
 		{"AcmeThermostat/2", "AcmeThermostat/2", 0.3, true},
 	}

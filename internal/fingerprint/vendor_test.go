@@ -17,3 +17,17 @@ func TestVendor(t *testing.T) {
 		}
 	}
 }
+
+func TestIsVirtualVendor(t *testing.T) {
+	virtual := []string{"VMware", "VirtualBox", "Microsoft Hyper-V", "Xen", "QEMU/KVM", "Parallels"}
+	for _, v := range virtual {
+		if !IsVirtualVendor(v) {
+			t.Errorf("IsVirtualVendor(%q) = false, want true", v)
+		}
+	}
+	for _, v := range []string{"Apple", "Dell", "Raspberry Pi", "", "VmWare"} { // real HW / wrong case
+		if IsVirtualVendor(v) {
+			t.Errorf("IsVirtualVendor(%q) = true, want false", v)
+		}
+	}
+}

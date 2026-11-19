@@ -14,6 +14,8 @@ func TestOSFromDevice(t *testing.T) {
 		{"iPhone13,2", "iOS", 0.8},
 		{"iPad13,4", "iPadOS", 0.8},
 		{"AppleTV11,1", "tvOS", 0.8},
+		{"Watch6,1", "watchOS", 0.8},
+		{"iPod9,1", "Apple", 0.8},
 		{"Chromecast", "", 0}, // non-Apple model: no claim
 	}
 	for _, c := range cases {
