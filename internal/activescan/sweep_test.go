@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/gopacket"
@@ -51,6 +52,65 @@ func TestTargetsCap(t *testing.T) {
 	r := roeFor(t, "10.0.0.0/16")
 	if got := Targets(r, 10); len(got) != 10 {
 		t.Errorf("cap not honored: got %d, want 10", len(got))
+	}
+}
+
+// roeForCIDRs loads a validated ROE scoped to several in-scope CIDRs.
+func roeForCIDRs(t *testing.T, cidrs ...string) *roe.ROE {
+	t.Helper()
+	quoted := make([]string, len(cidrs))
+	for i, c := range cidrs {
+		quoted[i] = `"` + c + `"`
+	}
+	p := filepath.Join(t.TempDir(), "roe.json")
+	content := `{"engagement":"E","operator":"t","interfaces":["eth0"],` +
+		`"in_scope_cidrs":[` + strings.Join(quoted, ",") + `],"max_capture_minutes":30,` +
+		`"expires_at":"2099-12-31T23:59:59Z"}`
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := roe.Load(p)
+	if err != nil {
+		t.Fatalf("roe load: %v", err)
+	}
+	return r
+}
+
+// TestTargetsSmallMasks covers the point-to-point and host-route edge cases:
+// a /31 has no network/broadcast to skip (both addresses are usable), and a
+// /32 is a single host.
+func TestTargetsSmallMasks(t *testing.T) {
+	p2p := Targets(roeForCIDRs(t, "10.0.0.0/31"), 1024)
+	if len(p2p) != 2 || p2p[0].String() != "10.0.0.0" || p2p[1].String() != "10.0.0.1" {
+		t.Errorf("/31 = %v, want both 10.0.0.0 and 10.0.0.1", p2p)
+	}
+	host := Targets(roeForCIDRs(t, "10.0.0.5/32"), 1024)
+	if len(host) != 1 || host[0].String() != "10.0.0.5" {
+		t.Errorf("/32 = %v, want [10.0.0.5]", host)
+	}
+	// A /30 still skips its network (.0) and broadcast (.3).
+	slash30 := Targets(roeForCIDRs(t, "10.0.0.0/30"), 1024)
+	if len(slash30) != 2 || slash30[0].String() != "10.0.0.1" || slash30[1].String() != "10.0.0.2" {
+		t.Errorf("/30 = %v, want [10.0.0.1 10.0.0.2]", slash30)
+	}
+}
+
+// TestTargetsDedupsOverlap checks that an address covered by two in-scope
+// CIDRs is enumerated once.
+func TestTargetsDedupsOverlap(t *testing.T) {
+	got := Targets(roeForCIDRs(t, "10.0.0.0/30", "10.0.0.0/29"), 1024)
+	seen := map[string]int{}
+	for _, ip := range got {
+		seen[ip.String()]++
+	}
+	for ip, n := range seen {
+		if n != 1 {
+			t.Errorf("%s enumerated %d times, want once", ip, n)
+		}
+	}
+	// /29 usable = .1..6 (6 hosts); the /30's .1/.2 are already in that set.
+	if len(got) != 6 {
+		t.Errorf("got %d unique targets, want 6: %v", len(got), got)
 	}
 }
 
