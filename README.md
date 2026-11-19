@@ -40,7 +40,8 @@ so the sensor stays below detection thresholds by construction.
 - Grouped targets summary (`-summary`): DCs, servers, network devices, phones,
   VMs, an OS breakdown,
   the segment infrastructure (gateways, DNS servers, the DHCP server itself and
-  the domain) leaked by DHCP,
+  the domain) leaked by DHCP — each cross-referenced against the host graph, so
+  an infrastructure IP that also announced itself is shown with its identity,
   and IP-conflict warnings (one IP on several MACs — possible ARP spoofing,
   flagged when the IP is a known gateway).
 - Output as text, JSON, Markdown or CSV, to stdout or a file. The Markdown

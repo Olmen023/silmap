@@ -78,6 +78,32 @@ func TestJSONInventory(t *testing.T) {
 	}
 }
 
+func TestSummaryAnnotatesInfra(t *testing.T) {
+	// 10.0.0.2 is both the DNS and DHCP server AND a discovered host (DC01),
+	// so those lines should carry its identity. 10.0.0.1 (gateway) never
+	// announced, so it stays a bare IP.
+	hosts := []model.Host{
+		{IP: "10.0.0.2", Hostnames: []string{"DC01"}, OS: "Windows"},
+	}
+	facts := []store.NetFact{
+		{Kind: "gateway", Value: "10.0.0.1"},
+		{Kind: "dns", Value: "10.0.0.2"},
+		{Kind: "dhcp-server", Value: "10.0.0.2"},
+	}
+	var b bytes.Buffer
+	Summary(&b, hosts, nil, facts, nil)
+	out := b.String()
+	for _, want := range []string{
+		"Gateways: 10.0.0.1\n",                   // unresolved → bare IP
+		"DNS servers: 10.0.0.2 (DC01, Windows)",  // resolved to the host
+		"DHCP servers: 10.0.0.2 (DC01, Windows)", // same host
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary missing %q in:\n%s", want, out)
+		}
+	}
+}
+
 func TestMarkdown(t *testing.T) {
 	hosts := []model.Host{
 		{IP: "10.0.0.50", MAC: "aa:bb:cc:00:00:50", Hostnames: []string{"nas.local"},

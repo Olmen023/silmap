@@ -100,14 +100,16 @@ func Summary(w io.Writer, hosts []model.Host, queriers map[string][]string, fact
 	group(w, "Virtual machines", vms)
 
 	// Infrastructure leaked passively by DHCP: gateways, DNS servers, domain.
+	// Each IP is cross-referenced against the host graph, so an infrastructure
+	// address that also announced itself is shown with its identity.
 	if gw := factValues(facts, "gateway"); len(gw) > 0 {
-		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(gw, ", "))
+		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(gw, hosts), ", "))
 	}
 	if dns := factValues(facts, "dns"); len(dns) > 0 {
-		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(dns, ", "))
+		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(dns, hosts), ", "))
 	}
 	if dhcp := factValues(facts, "dhcp-server"); len(dhcp) > 0 {
-		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(dhcp, ", "))
+		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(dhcp, hosts), ", "))
 	}
 	if dom := factValues(facts, "domain"); len(dom) > 0 {
 		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(dom, ", "))
@@ -172,6 +174,35 @@ func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenN
 
 func normalizeName(n string) string {
 	return strings.ToLower(strings.TrimSuffix(n, ".local"))
+}
+
+// annotateIPs renders each infrastructure IP, appending the identity of the
+// host that owns it (hostname and/or OS) when one announced itself — so a
+// gateway or DNS server that is also a discovered host is shown as such.
+func annotateIPs(ips []string, hosts []model.Host) []string {
+	byIP := make(map[string]model.Host, len(hosts))
+	for _, h := range hosts {
+		byIP[h.IP] = h
+	}
+	out := make([]string, len(ips))
+	for i, ip := range ips {
+		out[i] = ip
+		h, ok := byIP[ip]
+		if !ok {
+			continue
+		}
+		var parts []string
+		if len(h.Hostnames) > 0 {
+			parts = append(parts, h.Hostnames[0])
+		}
+		if h.OS != "" {
+			parts = append(parts, h.OS)
+		}
+		if len(parts) > 0 {
+			out[i] = ip + " (" + strings.Join(parts, ", ") + ")"
+		}
+	}
+	return out
 }
 
 // sortNumeric returns vals sorted by integer value (so "2" precedes "10"),
@@ -302,9 +333,9 @@ func Markdown(w io.Writer, inv Inventory) error {
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
 	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 {
 		p("## Infrastructure\n\n")
-		mdList(w, "Gateways", inv.Gateways)
-		mdList(w, "DNS servers", inv.DNSServers)
-		mdList(w, "DHCP servers", inv.DHCPServers)
+		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv.Hosts))
+		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv.Hosts))
+		mdList(w, "DHCP servers", annotateIPs(inv.DHCPServers, inv.Hosts))
 		mdList(w, "DHCP domain", inv.Domains)
 		mdList(w, "VLANs (CDP)", inv.VLANs)
 		p("\n")
