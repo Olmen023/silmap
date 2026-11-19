@@ -36,11 +36,16 @@ func Text(w io.Writer, hosts []model.Host) {
 func annotations(h model.Host) []string {
 	var tags []string
 	if h.OS != "" {
+		tag := "os=" + h.OS
 		if h.OSConfidence > 0 {
-			tags = append(tags, fmt.Sprintf("os=%s(%.0f%%)", h.OS, h.OSConfidence*100))
-		} else {
-			tags = append(tags, "os="+h.OS)
+			tag += fmt.Sprintf("(%.0f%%)", h.OSConfidence*100)
 		}
+		// More than one independent signal backing the family means the guess
+		// is corroborated; show the signals so the confidence is auditable.
+		if len(h.OSSignals) > 1 {
+			tag += "[" + strings.Join(h.OSSignals, "+") + "]"
+		}
+		tags = append(tags, tag)
 	}
 	if h.Device != "" {
 		tags = append(tags, "model="+h.Device)
@@ -388,10 +393,14 @@ func osCell(h model.Host) string {
 	if h.OS == "" {
 		return ""
 	}
+	s := h.OS
 	if h.OSConfidence > 0 {
-		return fmt.Sprintf("%s (%.0f%%)", h.OS, h.OSConfidence*100)
+		s += fmt.Sprintf(" (%.0f%%)", h.OSConfidence*100)
 	}
-	return h.OS
+	if len(h.OSSignals) > 1 {
+		s += " [" + strings.Join(h.OSSignals, "+") + "]"
+	}
+	return s
 }
 
 func roleCell(h model.Host) string {

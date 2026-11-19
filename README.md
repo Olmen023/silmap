@@ -161,7 +161,7 @@ Passive inventory — 7 host(s)
 10.0.0.40       aa:bb:cc:00:00:40 TESTPC  [svc=TESTPC<00>]
 10.0.0.50       aa:bb:cc:00:00:50 nas.local  [os=Apple(80%) model=Macmini8,1 svc=afp]
 10.0.0.60       aa:bb:cc:00:00:60 FILESERV  [role=server@WORKGROUP]
-10.0.0.70       de:ad:be:ef:00:70 laptop01  [os=Windows(90%)]
+10.0.0.70       de:ad:be:ef:00:70 laptop01  [os=Windows(95%)[dhcp+ttl:128]]
 
 Summary — 7 host(s)
   OS: Apple=1 Windows=1 unknown=5

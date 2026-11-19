@@ -10,6 +10,25 @@ import (
 	"silmap/internal/store"
 )
 
+func TestTextShowsOSCorroboration(t *testing.T) {
+	hosts := []model.Host{
+		// Two agreeing signals → corroborated: the signals are shown.
+		{IP: "10.0.0.70", MAC: "de:ad:be:ef:00:70", Hostnames: []string{"laptop01"},
+			OS: "Windows", OSConfidence: 0.95, OSSignals: []string{"dhcp", "ttl:128"}},
+		// A single signal → no corroboration brackets.
+		{IP: "10.0.0.50", MAC: "aa:bb:cc:00:00:50", OS: "Apple", OSConfidence: 0.6, OSSignals: []string{"mdns:afp"}},
+	}
+	var b bytes.Buffer
+	Text(&b, hosts)
+	out := b.String()
+	if !strings.Contains(out, "os=Windows(95%)[dhcp+ttl:128]") {
+		t.Errorf("corroborated host missing signals in:\n%s", out)
+	}
+	if !strings.Contains(out, "os=Apple(60%)") || strings.Contains(out, "os=Apple(60%)[") {
+		t.Errorf("single-signal host should have no corroboration brackets in:\n%s", out)
+	}
+}
+
 func TestCSV(t *testing.T) {
 	hosts := []model.Host{
 		{IP: "10.0.0.60", MAC: "aa:bb:cc:00:00:60", Hostnames: []string{"FILESERV"}, Role: "server", Domain: "WORKGROUP"},
