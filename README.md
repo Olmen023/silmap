@@ -10,6 +10,11 @@ ever putting a packet on the wire**.
 > Rules of Engagement file that pins it to specific interfaces and in-scope
 > networks. Every capture session is recorded in an append-only audit log.
 
+silmap is passive by default and by construction. An optional, opt-in active
+ARP sweep (`-active-arp`) exists as a separate, ROE-gated module for when an
+engagement authorizes light active discovery; it stays off unless you ask for
+it. See [Active sweep](#active-sweep-opt-in).
+
 ## Why passive
 
 Active discovery (ping sweeps, SYN scans, broad SMB/LDAP enumeration) is what
@@ -89,6 +94,23 @@ store is in-memory. Next:
 2. Initial-TTL hop correction for routed segments (today's mapping assumes the
    link-local, un-routed case).
 
+## Active sweep (opt-in)
+
+silmap's core is strictly passive: the `PacketSource` seam has no transmit
+path. The single exception is a deliberately separate module (`internal/
+activescan`) that, only when `-active-arp` is passed, sends a slow ARP sweep of
+the in-scope CIDRs. ARP stays on the local segment (layer 2, never routed) and
+has no port-scan signature, so a paced sweep is about the quietest way to
+confirm liveness for hosts that never broadcast. It is still gated by the ROE
+scope, capped (`-active-max`), paced (`-active-delay`, default 200ms), recorded
+in the audit log, and built only on linux + cgo (like `-live`). The elicited
+ARP replies flow back through the normal passive pipeline.
+
+```sh
+# passive capture + a gentle active ARP sweep (linux + cgo build)
+sudo ./silmap -roe configs/roe.json -live eth0 -active-arp -active-delay 300ms
+```
+
 ## Build & run
 
 ```sh
@@ -144,4 +166,7 @@ Summary — 6 host(s)
 | `-format` | `text` | Output format: `text`, `json` or `csv` |
 | `-o` | | Write the report to a file instead of stdout |
 | `-summary` | `false` | Print a grouped targets summary after a text report |
+| `-active-arp` | `false` | OPT-IN active ARP sweep of in-scope CIDRs (sends packets; needs `-live` and a linux+cgo build) |
+| `-active-delay` | `200ms` | Delay between active ARP probes |
+| `-active-max` | `1024` | Max active ARP probes to send |
 | `-version` | | Print version and exit |

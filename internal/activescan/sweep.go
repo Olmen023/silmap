@@ -1,0 +1,195 @@
+// Package activescan is silmap's optional, opt-in active layer. It is kept
+// deliberately apart from the passive sensor, whose PacketSource seam is
+// receive-only by construction: nothing here is reachable unless the operator
+// explicitly asks for an active sweep, and every probe is still gated by the
+// Rules of Engagement.
+//
+// The only technique implemented is a slow ARP sweep ("who-has") of the
+// in-scope CIDRs. ARP stays on the local segment (layer 2, never routed) and
+// carries no port-scan signature, so a paced sweep is about the quietest way
+// to confirm liveness for hosts that never broadcast on their own. The pacing
+// (Delay) and the hard target cap (MaxTargets) keep it gentle by default.
+package activescan
+
+import (
+	"context"
+	"net"
+	"time"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+
+	"silmap/internal/roe"
+)
+
+// Defaults keep the sweep gentle: a probe every 200ms and no more than 1024
+// targets unless the operator raises the cap.
+const (
+	DefaultDelay      = 200 * time.Millisecond
+	DefaultMaxTargets = 1024
+)
+
+// Sender transmits a raw link-layer frame. It is the active layer's transmit
+// seam — intentionally the only place in silmap that puts a packet on the
+// wire, and it has a real implementation only on a linux + cgo build.
+type Sender interface {
+	Send(frame []byte) error
+	Close() error
+}
+
+// Auditor records the sweep in the engagement's audit trail.
+type Auditor interface {
+	SweepStart(engagement string, targets int)
+	SweepStop(sent int)
+}
+
+// Options parameterizes a sweep. SrcMAC/SrcIP are the probing interface's own
+// address (used as the ARP sender fields); Delay paces the probes; MaxTargets
+// caps how many are sent.
+type Options struct {
+	SrcMAC     net.HardwareAddr
+	SrcIP      net.IP
+	Delay      time.Duration
+	MaxTargets int
+}
+
+// Targets enumerates the usable IPv4 host addresses inside the ROE's in-scope
+// CIDRs, de-duplicated and capped at max. The network and broadcast addresses
+// of each block (for masks shorter than /31) are skipped, and IPv6 CIDRs are
+// ignored because ARP is IPv4-only.
+func Targets(r *roe.ROE, max int) []net.IP {
+	if max <= 0 {
+		max = DefaultMaxTargets
+	}
+	seen := map[string]bool{}
+	var out []net.IP
+	for _, cidr := range r.InScopeCIDRs {
+		ip, n, err := net.ParseCIDR(cidr)
+		if err != nil || ip.To4() == nil {
+			continue // skip malformed or IPv6 blocks
+		}
+		ones, bits := n.Mask.Size()
+		skipEnds := bits-ones >= 2 // /31 and /32 have no network/broadcast to skip
+		network := n.IP.Mask(n.Mask).To4()
+		for cur := cloneIP(network); n.Contains(cur); incIP(cur) {
+			if skipEnds && (cur.Equal(network) || isBroadcast(cur, n)) {
+				continue
+			}
+			key := cur.String()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, cloneIP(cur))
+			if len(out) >= max {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+// BuildARPRequest builds a broadcast Ethernet frame carrying an ARP request
+// "who-has dstIP, tell srcIP".
+func BuildARPRequest(srcMAC net.HardwareAddr, srcIP, dstIP net.IP) ([]byte, error) {
+	eth := &layers.Ethernet{
+		SrcMAC:       srcMAC,
+		DstMAC:       net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+		EthernetType: layers.EthernetTypeARP,
+	}
+	arp := &layers.ARP{
+		AddrType:          layers.LinkTypeEthernet,
+		Protocol:          layers.EthernetTypeIPv4,
+		HwAddressSize:     6,
+		ProtAddressSize:   4,
+		Operation:         layers.ARPRequest,
+		SourceHwAddress:   []byte(srcMAC),
+		SourceProtAddress: srcIP.To4(),
+		DstHwAddress:      []byte{0, 0, 0, 0, 0, 0},
+		DstProtAddress:    dstIP.To4(),
+	}
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+	if err := gopacket.SerializeLayers(buf, opts, eth, arp); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// Sweep sends one ARP request per in-scope target, pausing Delay between
+// probes, until every target is done or ctx is cancelled. It never probes an
+// address outside the ROE (defense in depth: Targets already filters) nor the
+// source IP itself. It returns the number of probes actually sent.
+func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit Auditor) (int, error) {
+	if opts.Delay <= 0 {
+		opts.Delay = DefaultDelay
+	}
+	if opts.MaxTargets <= 0 {
+		opts.MaxTargets = DefaultMaxTargets
+	}
+	targets := Targets(r, opts.MaxTargets)
+	if audit != nil {
+		audit.SweepStart(r.Engagement, len(targets))
+	}
+	sent := 0
+	for _, t := range targets {
+		select {
+		case <-ctx.Done():
+			if audit != nil {
+				audit.SweepStop(sent)
+			}
+			return sent, ctx.Err()
+		default:
+		}
+		if !r.InScope(t) || t.Equal(opts.SrcIP) {
+			continue
+		}
+		frame, err := BuildARPRequest(opts.SrcMAC, opts.SrcIP, t)
+		if err != nil {
+			continue
+		}
+		if err := sender.Send(frame); err != nil {
+			if audit != nil {
+				audit.SweepStop(sent)
+			}
+			return sent, err
+		}
+		sent++
+		select {
+		case <-ctx.Done():
+			if audit != nil {
+				audit.SweepStop(sent)
+			}
+			return sent, ctx.Err()
+		case <-time.After(opts.Delay):
+		}
+	}
+	if audit != nil {
+		audit.SweepStop(sent)
+	}
+	return sent, nil
+}
+
+func cloneIP(ip net.IP) net.IP {
+	c := make(net.IP, len(ip))
+	copy(c, ip)
+	return c
+}
+
+func incIP(ip net.IP) {
+	for i := len(ip) - 1; i >= 0; i-- {
+		ip[i]++
+		if ip[i] != 0 {
+			break
+		}
+	}
+}
+
+func isBroadcast(ip net.IP, n *net.IPNet) bool {
+	bc := make(net.IP, len(n.IP.To4()))
+	base := n.IP.Mask(n.Mask).To4()
+	for i := range bc {
+		bc[i] = base[i] | ^n.Mask[i]
+	}
+	return ip.Equal(bc)
+}

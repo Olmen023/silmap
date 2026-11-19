@@ -48,6 +48,25 @@ func (a *AuditLog) SessionStart(r *roe.ROE) {
 	})
 }
 
+// SweepStart records the start of an active ARP sweep (opt-in) and how many
+// in-scope targets it will probe.
+func (a *AuditLog) SweepStart(engagement string, targets int) {
+	a.write(map[string]any{
+		"event":      "active_sweep_start",
+		"engagement": engagement,
+		"targets":    targets,
+	})
+}
+
+// SweepStop records the end of an active ARP sweep with the number of probes
+// actually sent.
+func (a *AuditLog) SweepStop(sent int) {
+	a.write(map[string]any{
+		"event": "active_sweep_stop",
+		"sent":  sent,
+	})
+}
+
 // SessionStop records the close of a capture session with its counters.
 func (a *AuditLog) SessionStop(frames, dropped, events uint64) {
 	a.write(map[string]any{

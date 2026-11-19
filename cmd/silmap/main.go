@@ -12,7 +12,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"time"
 
+	"silmap/internal/activescan"
 	"silmap/internal/core"
 	"silmap/internal/model"
 	"silmap/internal/report"
@@ -29,6 +31,9 @@ type options struct {
 	roePath, outDir, live, pcapPath, iface string
 	dbPath, format, outFile                string
 	summary                                bool
+	activeARP                              bool
+	activeDelay                            time.Duration
+	activeMax                              int
 }
 
 func main() {
@@ -42,6 +47,9 @@ func main() {
 	flag.StringVar(&o.format, "format", "text", "output format: text, json or csv")
 	flag.StringVar(&o.outFile, "o", "", "write the report to this file instead of stdout")
 	flag.BoolVar(&o.summary, "summary", false, "print a grouped targets summary after a text report")
+	flag.BoolVar(&o.activeARP, "active-arp", false, "OPT-IN active ARP sweep of in-scope CIDRs (sends packets; requires -live)")
+	flag.DurationVar(&o.activeDelay, "active-delay", activescan.DefaultDelay, "delay between active ARP probes")
+	flag.IntVar(&o.activeMax, "active-max", activescan.DefaultMaxTargets, "max active ARP probes to send")
 	asJSON := flag.Bool("json", false, "shortcut for -format json")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
@@ -97,6 +105,12 @@ func run(o options) error {
 	errc := make(chan error, 1)
 	go func() { errc <- corr.Consume(s.Events()) }()
 
+	if o.activeARP {
+		if err := startActiveSweep(ctx, r, o, audit); err != nil {
+			return err
+		}
+	}
+
 	if err := s.Run(ctx); err != nil {
 		return err
 	}
@@ -125,6 +139,37 @@ func buildSource(live, pcapPath, iface string) (sensor.PacketSource, error) {
 		fmt.Println("silmap: no source selected (stub); use -live <iface> or -pcap <file>")
 		return sensor.NewStubSource(), nil
 	}
+}
+
+// startActiveSweep launches the opt-in active ARP sweep in the background so
+// it overlaps passive capture (the elicited ARP replies flow back through the
+// sensor). It requires a live interface; the sweep is the only part of silmap
+// that transmits, and it stays gated by the ROE scope.
+func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.AuditLog) error {
+	if o.live == "" {
+		return fmt.Errorf("-active-arp requires live capture (-live <iface>)")
+	}
+	sender, err := activescan.NewPcapSender(o.live)
+	if err != nil {
+		return err
+	}
+	mac, srcIP, err := activescan.LocalIface(o.live)
+	if err != nil {
+		sender.Close()
+		return err
+	}
+	opts := activescan.Options{SrcMAC: mac, SrcIP: srcIP, Delay: o.activeDelay, MaxTargets: o.activeMax}
+	fmt.Printf("silmap: ACTIVE ARP sweep on %s (delay %s, up to %d targets) — this transmits\n",
+		o.live, o.activeDelay, o.activeMax)
+	go func() {
+		defer sender.Close()
+		n, err := activescan.Sweep(ctx, r, sender, opts, audit)
+		if err != nil && ctx.Err() == nil {
+			fmt.Fprintln(os.Stderr, "silmap: active sweep:", err)
+		}
+		fmt.Printf("silmap: active sweep sent %d probe(s)\n", n)
+	}()
+	return nil
 }
 
 func buildStore(dbPath string) (store.Store, error) {
