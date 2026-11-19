@@ -75,7 +75,7 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("silmap: engagement %q, operator %q, up to %d min on %v\n",
+	fmt.Fprintf(os.Stderr, "silmap: engagement %q, operator %q, up to %d min on %v\n",
 		r.Engagement, r.Operator, r.MaxCaptureMinutes, r.Interfaces)
 
 	src, err := buildSource(o.live, o.pcapPath, o.iface)
@@ -134,13 +134,13 @@ func buildSource(live, pcapPath, iface string) (sensor.PacketSource, error) {
 		if err != nil {
 			return nil, err
 		}
-		fmt.Printf("silmap: live capture on %s (filter: %s)\n", live, sensor.DefaultBPF)
+		fmt.Fprintf(os.Stderr, "silmap: live capture on %s (filter: %s)\n", live, sensor.DefaultBPF)
 		return ls, nil
 	case pcapPath != "":
-		fmt.Printf("silmap: offline analysis of %s (iface label %q)\n", pcapPath, iface)
+		fmt.Fprintf(os.Stderr, "silmap: offline analysis of %s (iface label %q)\n", pcapPath, iface)
 		return sensor.NewPcapFileSource(pcapPath, iface), nil
 	default:
-		fmt.Println("silmap: no source selected (stub); use -live <iface> or -pcap <file>")
+		fmt.Fprintln(os.Stderr, "silmap: no source selected (stub); use -live <iface> or -pcap <file>")
 		return sensor.NewStubSource(), nil
 	}
 }
@@ -163,7 +163,7 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 		return err
 	}
 	opts := activescan.Options{SrcMAC: mac, SrcIP: srcIP, Delay: o.activeDelay, MaxTargets: o.activeMax}
-	fmt.Printf("silmap: ACTIVE ARP sweep on %s (delay %s, up to %d targets) — this transmits\n",
+	fmt.Fprintf(os.Stderr, "silmap: ACTIVE ARP sweep on %s (delay %s, up to %d targets) — this transmits\n",
 		o.live, o.activeDelay, o.activeMax)
 	go func() {
 		defer sender.Close()
@@ -171,7 +171,7 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 		if err != nil && ctx.Err() == nil {
 			fmt.Fprintln(os.Stderr, "silmap: active sweep:", err)
 		}
-		fmt.Printf("silmap: active sweep sent %d probe(s)\n", n)
+		fmt.Fprintf(os.Stderr, "silmap: active sweep sent %d probe(s)\n", n)
 	}()
 	return nil
 }
@@ -184,7 +184,7 @@ func buildStore(dbPath string) (store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Printf("silmap: persisting inventory to %s\n", dbPath)
+	fmt.Fprintf(os.Stderr, "silmap: persisting inventory to %s\n", dbPath)
 	return sq, nil
 }
 
