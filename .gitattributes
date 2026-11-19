@@ -1,2 +1,13 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Normalize line endings: text files are stored with LF in the repo and checked
+# out with LF on every platform, so Go sources stay gofmt-clean and the CI
+# gofmt gate behaves the same on Windows and Linux.
+* text=auto eol=lf
+
+# Go toolchain files
+*.go    text eol=lf
+go.mod  text eol=lf
+go.sum  text eol=lf
+
+# Binary captures are never diffed or line-ending-converted.
+*.pcap  binary
+*.sqlite binary
