@@ -52,6 +52,13 @@ func writePcap(t *testing.T, frames ...[]byte) string {
 	return p
 }
 
+// lldpTLV encodes one LLDP TLV: a 7-bit type and 9-bit length, then the value.
+func lldpTLV(typ byte, val []byte) []byte {
+	n := len(val)
+	out := []byte{(typ << 1) | byte(n>>8&0x01), byte(n & 0xff)}
+	return append(out, val...)
+}
+
 func loadROE(t *testing.T) *roe.ROE {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "roe.json")
@@ -106,6 +113,27 @@ func TestOfflinePipeline(t *testing.T) {
 		ssdpIP, ssdpUDP, gopacket.Payload([]byte(ssdpBody)),
 	)
 
+	// LLDP from an in-scope core switch advertising its system name, a
+	// bridge+router capability and an IPv4 management address (10.0.0.3).
+	// Exercises the L2 LLDP parser end-to-end, including the role projection.
+	swMAC, _ := net.ParseMAC("aa:bb:cc:00:00:03")
+	var lldpPayload []byte
+	for _, tlv := range [][]byte{
+		lldpTLV(1, append([]byte{4}, swMAC...)), // chassis ID = MAC
+		lldpTLV(2, append([]byte{3}, swMAC...)), // port ID = MAC
+		lldpTLV(3, []byte{0x00, 0x78}),          // TTL 120s
+		lldpTLV(5, []byte("core-sw")),           // system name
+		lldpTLV(7, []byte{0x00, 0x14, 0x00, 0x14}), // bridge+router caps
+		lldpTLV(8, []byte{0x05, 0x01, 10, 0, 0, 3, 0x02, 0, 0, 0, 1, 0x00}), // mgmt 10.0.0.3
+		lldpTLV(0, nil), // end
+	} {
+		lldpPayload = append(lldpPayload, tlv...)
+	}
+	lldpFrame := serialize(t,
+		&layers.Ethernet{SrcMAC: swMAC, DstMAC: net.HardwareAddr{0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e}, EthernetType: layers.EthernetTypeLinkLayerDiscovery},
+		gopacket.Payload(lldpPayload),
+	)
+
 	// An out-of-scope ARP that must be dropped.
 	badMAC, _ := net.ParseMAC("de:ad:be:ef:00:99")
 	badFrame := serialize(t,
@@ -115,7 +143,7 @@ func TestOfflinePipeline(t *testing.T) {
 			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{192, 168, 1, 1}.To4()},
 	)
 
-	pcap := writePcap(t, arpFrame, mdnsFrame, ssdpFrame, badFrame)
+	pcap := writePcap(t, arpFrame, mdnsFrame, ssdpFrame, lldpFrame, badFrame)
 
 	r := loadROE(t)
 	audit, err := sensor.NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
@@ -129,6 +157,7 @@ func TestOfflinePipeline(t *testing.T) {
 	s := sensor.New(r, src, audit,
 		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
 		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
+		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{},
 	)
 
 	go func() { _ = s.Run(context.Background()) }()
@@ -138,12 +167,27 @@ func TestOfflinePipeline(t *testing.T) {
 	}
 
 	hosts := st.Hosts()
-	if len(hosts) != 2 {
-		t.Fatalf("got %d hosts, want 2 (out-of-scope dropped, same MAC merged): %+v", len(hosts), hosts)
+	if len(hosts) != 3 {
+		t.Fatalf("got %d hosts, want 3 (out-of-scope dropped, same MAC merged): %+v", len(hosts), hosts)
 	}
 
-	// hosts are sorted by IP: 10.0.0.5 (arp+mdns), then 10.0.0.90 (ssdp).
-	h := hosts[0]
+	// hosts are sorted by IP: 10.0.0.3 (lldp switch), 10.0.0.5 (arp+mdns),
+	// then 10.0.0.90 (ssdp).
+	sw := hosts[0]
+	if sw.IP != "10.0.0.3" {
+		t.Errorf("switch IP = %q, want 10.0.0.3", sw.IP)
+	}
+	if len(sw.Hostnames) != 1 || sw.Hostnames[0] != "core-sw" {
+		t.Errorf("switch hostnames = %v, want [core-sw]", sw.Hostnames)
+	}
+	if sw.Role != "network-device" {
+		t.Errorf("switch role = %q, want network-device", sw.Role)
+	}
+	if len(sw.Sources) != 1 || sw.Sources[0] != "lldp" {
+		t.Errorf("switch sources = %v, want [lldp]", sw.Sources)
+	}
+
+	h := hosts[1]
 	if h.IP != "10.0.0.5" {
 		t.Errorf("IP = %q, want 10.0.0.5", h.IP)
 	}
@@ -154,7 +198,7 @@ func TestOfflinePipeline(t *testing.T) {
 		t.Errorf("sources = %v, want arp+mdns", h.Sources)
 	}
 
-	ssdpHost := hosts[1]
+	ssdpHost := hosts[2]
 	if ssdpHost.IP != "10.0.0.90" {
 		t.Errorf("SSDP host IP = %q, want 10.0.0.90", ssdpHost.IP)
 	}
