@@ -68,6 +68,9 @@ func main() {
 }
 
 func run(o options) error {
+	if !report.ValidFormat(o.format) {
+		return fmt.Errorf("unknown output format %q (want text, json, md or csv)", o.format)
+	}
 	r, err := roe.Load(o.roePath)
 	if err != nil {
 		return err
@@ -195,18 +198,6 @@ func emit(o options, hosts []model.Host, queriers map[string][]string, facts []s
 		defer f.Close()
 		w = f
 	}
-	switch o.format {
-	case "json":
-		return report.JSON(w, report.BuildInventory(hosts, queriers, facts, conflicts))
-	case "md", "markdown":
-		return report.Markdown(w, report.BuildInventory(hosts, queriers, facts, conflicts))
-	case "csv":
-		return report.CSV(w, hosts)
-	default:
-		report.Text(w, hosts)
-		if o.summary {
-			report.Summary(w, hosts, queriers, facts, conflicts)
-		}
-		return nil
-	}
+	inv := report.BuildInventory(hosts, queriers, facts, conflicts)
+	return report.Render(w, o.format, inv, hosts, o.summary)
 }

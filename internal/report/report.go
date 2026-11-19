@@ -73,7 +73,8 @@ func annotations(h model.Host) []string {
 // Summary writes a grouped, operator-focused view of the inventory: an OS
 // breakdown and the high-value groups a red-teamer prioritizes — domain
 // controllers, servers and virtual machines.
-func Summary(w io.Writer, hosts []model.Host, queriers map[string][]string, facts []store.NetFact, conflicts []store.IPConflict) {
+func Summary(w io.Writer, inv Inventory) {
+	hosts := inv.Hosts
 	osCount := map[string]int{}
 	var dcs, servers, netDevices, phones, vms []model.Host
 	for _, h := range hosts {
@@ -104,32 +105,32 @@ func Summary(w io.Writer, hosts []model.Host, queriers map[string][]string, fact
 	groupIfAny(w, "Phones", phones)
 	group(w, "Virtual machines", vms)
 
-	// Infrastructure leaked passively by DHCP: gateways, DNS servers, domain.
-	// Each IP is cross-referenced against the host graph, so an infrastructure
-	// address that also announced itself is shown with its identity.
-	if gw := factValues(facts, "gateway"); len(gw) > 0 {
-		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(gw, hosts), ", "))
+	// Infrastructure leaked passively by DHCP. Each IP is cross-referenced
+	// against the host graph, so an infrastructure address that also announced
+	// itself is shown with its identity.
+	if len(inv.Gateways) > 0 {
+		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(inv.Gateways, hosts), ", "))
 	}
-	if dns := factValues(facts, "dns"); len(dns) > 0 {
-		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(dns, hosts), ", "))
+	if len(inv.DNSServers) > 0 {
+		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(inv.DNSServers, hosts), ", "))
 	}
-	if dhcp := factValues(facts, "dhcp-server"); len(dhcp) > 0 {
-		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(dhcp, hosts), ", "))
+	if len(inv.DHCPServers) > 0 {
+		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(inv.DHCPServers, hosts), ", "))
 	}
-	if dom := factValues(facts, "domain"); len(dom) > 0 {
-		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(dom, ", "))
+	if len(inv.Domains) > 0 {
+		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(inv.Domains, ", "))
 	}
-	if vlans := sortNumeric(factValues(facts, "vlan")); len(vlans) > 0 {
-		fmt.Fprintf(w, "  VLANs (CDP): %s\n", strings.Join(vlans, ", "))
+	if len(inv.VLANs) > 0 {
+		fmt.Fprintf(w, "  VLANs (CDP): %s\n", strings.Join(inv.VLANs, ", "))
 	}
 
 	// IPs claimed by more than one MAC: a classic ARP-spoofing / impersonation
 	// signal, flagged especially when the IP is a known gateway.
 	gws := map[string]bool{}
-	for _, g := range factValues(facts, "gateway") {
+	for _, g := range inv.Gateways {
 		gws[g] = true
 	}
-	for _, c := range conflicts {
+	for _, c := range inv.Conflicts {
 		warn := ""
 		if gws[c.IP] {
 			warn = " (gateway!)"
@@ -140,12 +141,44 @@ func Summary(w io.Writer, hosts []model.Host, queriers map[string][]string, fact
 	// Names hosts queried for but that we never saw announce: hosts the
 	// environment expects to exist — candidate targets. When we know which
 	// host asked, it is a concrete LLMNR/NBT-NS poisoning (Responder) target.
-	for _, u := range unresolvedNames(hosts, queriers) {
+	for _, u := range inv.QueriedUnseen {
 		line := u.Name
 		if len(u.Queriers) > 0 {
 			line += " (asked by " + strings.Join(u.Queriers, ", ") + ")"
 		}
 		fmt.Fprintf(w, "  Poisoning candidate (queried, unseen): %s\n", line)
+	}
+}
+
+// ValidFormat reports whether name is an output format Render understands, so
+// a mistyped -format can be rejected before a capture starts rather than after.
+func ValidFormat(name string) bool {
+	switch name {
+	case "text", "json", "md", "markdown", "csv":
+		return true
+	}
+	return false
+}
+
+// Render writes the inventory to w in the named format. For "text" it also
+// appends the grouped summary when summary is true. An unknown format is an
+// error rather than a silent fallback, so a mistyped -format is caught.
+func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summary bool) error {
+	switch format {
+	case "text":
+		Text(w, hosts)
+		if summary {
+			Summary(w, inv)
+		}
+		return nil
+	case "json":
+		return JSON(w, inv)
+	case "md", "markdown":
+		return Markdown(w, inv)
+	case "csv":
+		return CSV(w, hosts)
+	default:
+		return fmt.Errorf("unknown output format %q (want text, json, md or csv)", format)
 	}
 }
 

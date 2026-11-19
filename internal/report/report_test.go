@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 
@@ -110,7 +111,7 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 		{Kind: "dhcp-server", Value: "10.0.0.2"},
 	}
 	var b bytes.Buffer
-	Summary(&b, hosts, nil, facts, nil)
+	Summary(&b, BuildInventory(hosts, nil, facts, nil))
 	out := b.String()
 	for _, want := range []string{
 		"Gateways: 10.0.0.1\n",                   // unresolved → bare IP
@@ -120,6 +121,29 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary missing %q in:\n%s", want, out)
 		}
+	}
+}
+
+func TestRenderFormats(t *testing.T) {
+	inv := BuildInventory(
+		[]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}},
+		nil, nil, nil,
+	)
+	for _, f := range []string{"text", "json", "md", "markdown", "csv"} {
+		var b bytes.Buffer
+		if err := Render(&b, f, inv, inv.Hosts, false); err != nil {
+			t.Errorf("Render(%q) errored: %v", f, err)
+		}
+		if b.Len() == 0 {
+			t.Errorf("Render(%q) produced no output", f)
+		}
+	}
+	// An unknown format is an error, not a silent text fallback.
+	if err := Render(io.Discard, "xml", inv, inv.Hosts, false); err == nil {
+		t.Error("Render with an unknown format should return an error")
+	}
+	if ValidFormat("xml") || !ValidFormat("json") {
+		t.Error("ValidFormat disagrees with Render")
 	}
 }
 
@@ -188,7 +212,7 @@ func TestSummary(t *testing.T) {
 		{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}},
 	}
 	queriers := map[string][]string{"BACKUP01": {"10.0.0.70"}, "FILESERV": {"10.0.0.70"}}
-	Summary(&b, hosts, queriers, facts, conflicts)
+	Summary(&b, BuildInventory(hosts, queriers, facts, conflicts))
 	out := b.String()
 
 	for _, want := range []string{
