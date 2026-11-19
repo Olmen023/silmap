@@ -7,6 +7,7 @@ import (
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
+	"silmap/internal/model"
 	"silmap/internal/sensor"
 )
 
@@ -90,5 +91,46 @@ func TestNBTNSParse(t *testing.T) {
 	}
 	if ev.SrcIP != "10.0.0.40" {
 		t.Errorf("SrcIP = %q, want 10.0.0.40", ev.SrcIP)
+	}
+}
+
+// nbnsAnnounce builds an NBT-NS registration (opcode 5) payload for name+suffix.
+func nbnsAnnounce(name string, suffix byte) []byte {
+	p := []byte{0x00, 0x01, 0x28, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+	p = append(p, 0x20) // name length (32)
+	p = append(p, encodeNB(name, suffix)...)
+	p = append(p, 0x00)                   // scope terminator
+	p = append(p, 0x00, 0x20, 0x00, 0x01) // qtype NB, qclass IN
+	return p
+}
+
+func nbnsEvent(t *testing.T, name string, suffix byte, srcIP net.IP) *model.Event {
+	t.Helper()
+	srcMAC, _ := net.ParseMAC("33:44:55:66:77:99")
+	eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 128, SrcIP: srcIP, DstIP: net.IP{10, 0, 0, 255}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 137, DstPort: 137}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	data := serialize(t, eth, ip, udp, gopacket.Payload(nbnsAnnounce(name, suffix)))
+	ev, ok := NBTNS{}.Parse(sensor.Frame{Iface: "eth0", Data: data})
+	if !ok {
+		t.Fatal("NBT-NS frame not parsed")
+	}
+	return ev
+}
+
+// TestNBTNSSuffixRoles checks that the service suffix classifies a domain
+// controller (1c, name is the domain) and a file server (20, name is the host).
+func TestNBTNSSuffixRoles(t *testing.T) {
+	dc := nbnsEvent(t, "CORP", 0x1c, net.IP{10, 0, 0, 10})
+	if dc.Role != "dc" || dc.Domain != "CORP" || dc.Hostname != "" {
+		t.Errorf("1c announce = {role:%q domain:%q host:%q}, want {dc CORP \"\"}", dc.Role, dc.Domain, dc.Hostname)
+	}
+
+	srv := nbnsEvent(t, "FILESERV", 0x20, net.IP{10, 0, 0, 11})
+	if srv.Role != "server" || srv.Hostname != "FILESERV" {
+		t.Errorf("20 announce = {role:%q host:%q}, want {server FILESERV}", srv.Role, srv.Hostname)
 	}
 }

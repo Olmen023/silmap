@@ -59,11 +59,31 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 	}
 	switch {
 	case opcode == 5 || opcode == 8 || response:
-		// Registration (5), refresh (8) or a response: the host's own name and
-		// its service suffix.
-		ev.Hostname = name
-		ev.Service = label
-		ev.Summary = "nbt-ns announce " + label
+		// Registration (5), refresh (8) or a response. The service suffix says
+		// whether the name is the host's own name or a domain/workgroup, and
+		// what the announcing host is.
+		switch suffix {
+		case 0x1b, 0x1c:
+			// Domain master browser (1b) or domain-controllers group (1c): the
+			// name is the DOMAIN, and the announcing host is a domain controller.
+			ev.Domain = name
+			ev.Role = "dc"
+			ev.Summary = "nbt-ns announce " + label + " (dc)"
+		case 0x1d, 0x1e:
+			// Master browser (1d) / browser elections (1e): the name is the
+			// workgroup, not a host.
+			ev.Domain = name
+			ev.Summary = "nbt-ns announce " + label
+		default:
+			// A host service suffix (e.g. 00 workstation, 20 file server): the
+			// name is the host's own NetBIOS name.
+			ev.Hostname = name
+			ev.Service = label
+			if suffix == 0x20 { // file server service
+				ev.Role = "server"
+			}
+			ev.Summary = "nbt-ns announce " + label
+		}
 	default:
 		// Query: the name belongs to the host being looked for, not the source.
 		ev.Query = name

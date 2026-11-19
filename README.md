@@ -94,7 +94,8 @@ and additionally recovers the exact platform/model string (e.g. `cisco
 WS-C2960`).
 
 Parsers implemented: **ARP** (host IP+MAC), **mDNS** and **LLMNR** (hostnames),
-**NBT-NS** (NetBIOS names + service suffix), **DHCP** (hostname + vendor/OS hint
+**NBT-NS** (NetBIOS names + service suffix, classifying the suffix: 1b/1c → a
+domain controller announcing its domain, 20 → a file server), **DHCP** (hostname + vendor/OS hint
 + MAC→IP binding) and **Browser** (announcing host + dc/server/workstation
 role). The correlator projects hostnames, services, domain/role, a normalized
 OS family with a confidence score, and the NIC vendor from the MAC OUI
