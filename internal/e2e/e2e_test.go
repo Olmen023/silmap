@@ -149,6 +149,20 @@ func TestOfflinePipeline(t *testing.T) {
 		hsrpIP, hsrpUDP, gopacket.Payload(hsrpPDU),
 	)
 
+	// STP configuration BPDU from a switch, naming itself the root bridge. It
+	// carries no IP, so it adds a MAC-only network-device host and an stp-root
+	// fact — exercising both paths end-to-end.
+	swRootMAC, _ := net.ParseMAC("aa:bb:cc:00:00:04")
+	bpdu := []byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00}
+	bpdu = append(bpdu, swRootMAC...)                            // root bridge MAC
+	bpdu = append(bpdu, 0, 0, 0, 0, 0x80, 0x00)                  // cost + bridge priority
+	bpdu = append(bpdu, swRootMAC...)                            // bridge MAC (= root)
+	bpdu = append(bpdu, 0x80, 0x01, 0, 0, 0, 0x14, 0, 2, 0, 0xf) // port id + timers
+	stpFrame := serialize(t,
+		&layers.Ethernet{SrcMAC: swRootMAC, DstMAC: net.HardwareAddr{0x01, 0x80, 0xc2, 0x00, 0x00, 0x00}, EthernetType: layers.EthernetTypeLLC},
+		gopacket.Payload(append([]byte{0x42, 0x42, 0x03}, bpdu...)),
+	)
+
 	// An out-of-scope ARP that must be dropped.
 	badMAC, _ := net.ParseMAC("de:ad:be:ef:00:99")
 	badFrame := serialize(t,
@@ -158,7 +172,7 @@ func TestOfflinePipeline(t *testing.T) {
 			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{192, 168, 1, 1}.To4()},
 	)
 
-	pcap := writePcap(t, arpFrame, mdnsFrame, ssdpFrame, lldpFrame, hsrpFrame, badFrame)
+	pcap := writePcap(t, arpFrame, mdnsFrame, ssdpFrame, lldpFrame, hsrpFrame, stpFrame, badFrame)
 
 	r := loadROE(t)
 	audit, err := sensor.NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
@@ -172,7 +186,7 @@ func TestOfflinePipeline(t *testing.T) {
 	s := sensor.New(r, src, audit,
 		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
 		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
-		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{},
+		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.STP{},
 	)
 
 	go func() { _ = s.Run(context.Background()) }()
@@ -182,8 +196,8 @@ func TestOfflinePipeline(t *testing.T) {
 	}
 
 	hosts := st.Hosts()
-	if len(hosts) != 4 {
-		t.Fatalf("got %d hosts, want 4 (out-of-scope dropped, same MAC merged): %+v", len(hosts), hosts)
+	if len(hosts) != 5 {
+		t.Fatalf("got %d hosts, want 5 (out-of-scope dropped, same MAC merged): %+v", len(hosts), hosts)
 	}
 	byIP := func(ip string) model.Host {
 		for _, h := range hosts {
@@ -235,6 +249,16 @@ func TestOfflinePipeline(t *testing.T) {
 	}
 	if !gw {
 		t.Errorf("HSRP virtual IP 10.0.0.1 missing from net facts: %+v", st.NetFacts())
+	}
+	// The STP BPDU recorded the root bridge as a fact.
+	stpRoot := false
+	for _, f := range st.NetFacts() {
+		if f.Kind == "stp-root" && f.Value == "aa:bb:cc:00:00:04 (priority 32768)" {
+			stpRoot = true
+		}
+	}
+	if !stpRoot {
+		t.Errorf("STP root bridge missing from net facts: %+v", st.NetFacts())
 	}
 	// The SERVER header ("Linux") is a stronger OS signal than the initial TTL,
 	// so corroboration keeps Linux.
