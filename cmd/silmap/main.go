@@ -121,6 +121,10 @@ func run(o options) error {
 		return err
 	}
 
+	st2 := s.Stats()
+	fmt.Fprintf(os.Stderr, "silmap: %d frame(s) processed, %d dropped (out of scope / wrong iface), %d event(s)\n",
+		st2.Frames, st2.Dropped, st2.Events)
+
 	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC()}
 	return emit(o, meta, st.Hosts(), st.WantedQueriers(), st.NetFacts(), st.Conflicts())
 }

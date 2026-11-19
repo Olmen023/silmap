@@ -47,6 +47,14 @@ type Sensor struct {
 	parsers []Parser
 	audit   *AuditLog
 	out     chan model.Event
+	stats   Stats
+}
+
+// Stats are the capture counters a run produced, available after Run returns.
+type Stats struct {
+	Frames  uint64 // frames pulled off the source
+	Dropped uint64 // frames dropped (wrong interface or out-of-scope source)
+	Events  uint64 // normalized events emitted
 }
 
 // New builds a sensor. Parsers are registered here as they are implemented.
@@ -63,6 +71,9 @@ func New(r *roe.ROE, src PacketSource, audit *AuditLog, parsers ...Parser) *Sens
 // Events is the read-only stream of normalized observations.
 func (s *Sensor) Events() <-chan model.Event { return s.out }
 
+// Stats returns the capture counters. It is valid once Run has returned.
+func (s *Sensor) Stats() Stats { return s.stats }
+
 // Run captures until the context is cancelled or the ROE time-box elapses,
 // whichever comes first, then closes the event channel.
 func (s *Sensor) Run(ctx context.Context) error {
@@ -74,7 +85,10 @@ func (s *Sensor) Run(ctx context.Context) error {
 
 	var frames, dropped, events uint64
 	s.audit.SessionStart(s.roe)
-	defer func() { s.audit.SessionStop(frames, dropped, events) }()
+	defer func() {
+		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events}
+		s.audit.SessionStop(frames, dropped, events)
+	}()
 
 	for {
 		select {

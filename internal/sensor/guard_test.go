@@ -77,4 +77,8 @@ func TestSensorScopeGuard(t *testing.T) {
 	if got[0].SrcIP != "10.0.0.5" {
 		t.Errorf("kept SrcIP = %q, want 10.0.0.5", got[0].SrcIP)
 	}
+	// Stats are final once the event channel has closed.
+	if st := s.Stats(); st.Frames != 3 || st.Dropped != 2 || st.Events != 1 {
+		t.Errorf("stats = %+v, want frames=3 dropped=2 events=1", st)
+	}
 }
