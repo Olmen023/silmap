@@ -42,14 +42,15 @@ func (HSRP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false // no virtual IP → not useful
 	}
 
-	mac, ip, ttl := srcAddrs(pkt)
+	// Note: HSRP's IP TTL is protocol-fixed at 1 (link-local), not the sender's
+	// initial TTL, so it is deliberately NOT passed on as a TTL OS signal.
+	mac, ip, _ := srcAddrs(pkt)
 	return &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoHSRP,
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
-		TTL:       ttl,
 		Role:      "network-device", // the speaker is a router
 		Routers:   []string{vip.String()},
 		Summary:   "hsrp group announce, vip " + vip.String(),

@@ -41,6 +41,11 @@ func TestHSRPParse(t *testing.T) {
 	if ev.Role != "network-device" {
 		t.Errorf("Role = %q, want network-device", ev.Role)
 	}
+	// HSRP's TTL is protocol-fixed at 1, not an initial-TTL OS signal, so it
+	// must not be passed on.
+	if ev.TTL != 0 {
+		t.Errorf("TTL = %d, want 0 (HSRP TTL is not an OS signal)", ev.TTL)
+	}
 }
 
 // TestHSRPRejectsNonHSRP rejects a short/zero-VIP payload on the port.

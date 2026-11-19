@@ -1,0 +1,164 @@
+// Command gendemo writes a small, self-contained demo capture that exercises
+// silmap's main features offline: several hosts, an OS guess, a flagged VM, the
+// DHCP-leaked infrastructure, an HSRP virtual gateway, an IP conflict (possible
+// ARP spoofing) and an LLMNR poisoning candidate. It is a development/demo aid,
+// not part of the silmap binary.
+//
+//	go run ./cmd/gendemo testdata/demo.pcap
+package main
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"time"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+	"github.com/google/gopacket/pcapgo"
+)
+
+func main() {
+	out := "testdata/demo.pcap"
+	if len(os.Args) > 1 {
+		out = os.Args[1]
+	}
+	if err := write(out); err != nil {
+		fmt.Fprintln(os.Stderr, "gendemo:", err)
+		os.Exit(1)
+	}
+	fmt.Println("gendemo: wrote", out)
+}
+
+func write(path string) error {
+	if dir := dirOf(path); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	w := pcapgo.NewWriter(f)
+	if err := w.WriteFileHeader(65536, layers.LinkTypeEthernet); err != nil {
+		return err
+	}
+	for _, fr := range frames() {
+		ci := gopacket.CaptureInfo{Timestamp: time.Now(), CaptureLength: len(fr), Length: len(fr)}
+		if err := w.WritePacket(ci, fr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func dirOf(p string) string {
+	for i := len(p) - 1; i >= 0; i-- {
+		if p[i] == '/' || p[i] == '\\' {
+			return p[:i]
+		}
+	}
+	return ""
+}
+
+// frames builds the demo packet set.
+func frames() [][]byte {
+	var out [][]byte
+	mac := func(s string) net.HardwareAddr { m, _ := net.ParseMAC(s); return m }
+	bcast := net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+
+	// Three ARP replies: a real host, a VMware VM (OUI 00:0c:29) and a NAS.
+	out = append(out,
+		arpReply(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}),
+		arpReply(mac("00:0c:29:00:00:20"), net.IP{10, 0, 0, 20}),
+		arpReply(mac("aa:bb:cc:00:00:50"), net.IP{10, 0, 0, 50}),
+	)
+
+	// mDNS A record for the NAS, with a device-info/afp hint → Apple.
+	out = append(out, mdnsA(mac("aa:bb:cc:00:00:50"), net.IP{10, 0, 0, 50}, "nas.local", "_afpovertcp._tcp.local"))
+
+	// DHCP ack to the laptop: Windows vendor class + the segment infrastructure.
+	out = append(out, dhcpAck(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}))
+
+	// HSRP: the virtual gateway 10.0.0.1, announced by router 10.0.0.2.
+	out = append(out, hsrp(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 1}))
+
+	// IP conflict: a second MAC also claims the gateway 10.0.0.1 (ARP spoofing).
+	out = append(out,
+		arpReply(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 1}),
+		arpReply(mac("66:66:66:66:66:66"), net.IP{10, 0, 0, 1}),
+	)
+
+	// LLMNR query for a name that never answers → a poisoning candidate.
+	out = append(out, llmnrQuery(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}, "BACKUP01"))
+
+	_ = bcast
+	return out
+}
+
+func serialize(ls ...gopacket.SerializableLayer) []byte {
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+	_ = gopacket.SerializeLayers(buf, opts, ls...)
+	return buf.Bytes()
+}
+
+func arpReply(src net.HardwareAddr, ip net.IP) []byte {
+	return serialize(
+		&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeARP},
+		&layers.ARP{AddrType: layers.LinkTypeEthernet, Protocol: layers.EthernetTypeIPv4, HwAddressSize: 6, ProtAddressSize: 4,
+			Operation: layers.ARPReply, SourceHwAddress: []byte(src), SourceProtAddress: ip.To4(),
+			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{10, 0, 0, 1}.To4()},
+	)
+}
+
+func mdnsA(src net.HardwareAddr, ip net.IP, host, svc string) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 255, SrcIP: ip, DstIP: net.IP{224, 0, 0, 251}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 5353, DstPort: 5353}
+	_ = udp.SetNetworkLayerForChecksum(l3)
+	dns := &layers.DNS{QR: true, Answers: []layers.DNSResourceRecord{
+		{Name: []byte(host), Type: layers.DNSTypeA, Class: layers.DNSClassIN, TTL: 120, IP: ip.To4()},
+		{Name: []byte(svc), Type: layers.DNSTypePTR, Class: layers.DNSClassIN, TTL: 120, PTR: []byte(host)},
+	}}
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, dns)
+}
+
+func dhcpAck(client net.HardwareAddr, ip net.IP) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 64, SrcIP: net.IP{10, 0, 0, 2}, DstIP: ip, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 67, DstPort: 68}
+	_ = udp.SetNetworkLayerForChecksum(l3)
+	dhcp := &layers.DHCPv4{
+		Operation: layers.DHCPOpReply, HardwareType: layers.LinkTypeEthernet, HardwareLen: 6,
+		YourClientIP: ip.To4(), ClientHWAddr: client,
+		Options: layers.DHCPOptions{
+			layers.NewDHCPOption(layers.DHCPOptMessageType, []byte{byte(layers.DHCPMsgTypeAck)}),
+			layers.NewDHCPOption(layers.DHCPOptHostname, []byte("laptop01")),
+			layers.NewDHCPOption(layers.DHCPOptClassID, []byte("MSFT 5.0")),
+			layers.NewDHCPOption(layers.DHCPOptRouter, net.IP{10, 0, 0, 1}.To4()),
+			layers.NewDHCPOption(layers.DHCPOptDNS, net.IP{10, 0, 0, 2}.To4()),
+			layers.NewDHCPOption(layers.DHCPOptDomainName, []byte("corp.local")),
+			layers.NewDHCPOption(layers.DHCPOptServerID, net.IP{10, 0, 0, 2}.To4()),
+		},
+	}
+	return serialize(&layers.Ethernet{SrcMAC: net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}, DstMAC: client, EthernetType: layers.EthernetTypeIPv4}, l3, udp, dhcp)
+}
+
+func hsrp(src net.HardwareAddr, real, virtual net.IP) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 1, SrcIP: real, DstIP: net.IP{224, 0, 0, 2}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 1985, DstPort: 1985}
+	_ = udp.SetNetworkLayerForChecksum(l3)
+	pdu := append([]byte{0x00, 0x00, 0x10, 0x03, 0x0a, 0x78, 0x0a, 0x00}, []byte("cisco\x00\x00\x00")...)
+	pdu = append(pdu, virtual.To4()...)
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x02}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, gopacket.Payload(pdu))
+}
+
+func llmnrQuery(src net.HardwareAddr, ip net.IP, name string) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 255, SrcIP: ip, DstIP: net.IP{224, 0, 0, 252}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 50000, DstPort: 5355}
+	_ = udp.SetNetworkLayerForChecksum(l3)
+	dns := &layers.DNS{Questions: []layers.DNSQuestion{{Name: []byte(name), Type: layers.DNSTypeA, Class: layers.DNSClassIN}}}
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfc}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, dns)
+}

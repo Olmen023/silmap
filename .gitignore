@@ -9,5 +9,8 @@
 silmap-audit.jsonl
 configs/roe.json
 
+# Generated demo capture (reproduce with `make demo` / cmd/gendemo)
+/testdata/demo.pcap
+
 # Go
 /vendor/

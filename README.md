@@ -139,6 +139,9 @@ sudo ./silmap -roe configs/roe.json -live eth0 -active-arp -active-delay 300ms
 ## Build & run
 
 ```sh
+# see it work immediately on a synthetic capture (no wire access needed)
+make demo
+
 go build ./...
 cp configs/roe.example.json configs/roe.json     # edit for your engagement
 
