@@ -29,8 +29,9 @@ so the sensor stays below detection thresholds by construction.
   (switches, routers and VoIP phones: system name, management IP, capabilities;
   CDP also carries the exact platform/model string).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
-  confidence score (from DHCP vendor class, mDNS service types and the initial
-  IP TTL; independent signals that agree corroborate and raise confidence), and
+  confidence score (from DHCP vendor class, mDNS service types, the initial
+  IP TTL and the Windows version in a Browser announcement; independent signals
+  that agree corroborate and raise confidence), and
   NIC vendor from the MAC OUI (flags VMs).
 - Device model intel: exact hardware model from mDNS device-info TXT records
   (e.g. `Macmini8,1`), which also corroborates the OS family.

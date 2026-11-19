@@ -155,4 +155,9 @@ func TestBrowserParse(t *testing.T) {
 	if ev.SrcIP != "10.0.0.60" {
 		t.Errorf("SrcIP = %q, want 10.0.0.60", ev.SrcIP)
 	}
+	// The datagram advertises OS version 5.2 → Windows Server 2003; this makes
+	// Browser a corroborating OS=Windows signal.
+	if ev.OSHint != "Windows Server 2003" {
+		t.Errorf("OSHint = %q, want Windows Server 2003 (osver 5.2)", ev.OSHint)
+	}
 }

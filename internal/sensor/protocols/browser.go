@@ -2,6 +2,7 @@ package protocols
 
 import (
 	"encoding/binary"
+	"fmt"
 	"strings"
 
 	"github.com/google/gopacket"
@@ -55,7 +56,7 @@ func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
 	}
 
 	mac, ip, ttl := srcAddrs(pkt)
-	role, op := browseRole(p)
+	role, op, osHint := browseRole(p)
 	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoBrowser,
@@ -66,35 +67,64 @@ func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
 		Hostname:  name,
 		Domain:    domain,
 		Role:      role,
+		OSHint:    osHint,
 		Summary:   strings.TrimSpace("browser " + op + " " + role),
 	}
 	return ev, true
 }
 
 // browseRole locates the mailslot browse payload and, for announcement
-// opcodes, decodes the ServerType flags into a role. Returns empty strings
-// when the payload cannot be interpreted.
-func browseRole(p []byte) (role, op string) {
+// opcodes, decodes the ServerType flags into a role and the announced OS
+// major/minor version into an OS hint. A host announcing over the Windows
+// Browser protocol is by definition Windows, so the hint corroborates the OS
+// family. Returns empty strings when the payload cannot be interpreted.
+func browseRole(p []byte) (role, op, osHint string) {
 	i := indexCI(p, "\\MAILSLOT\\BROWSE")
 	if i < 0 {
-		return "", ""
+		return "", "", ""
 	}
 	j := i + len("\\MAILSLOT\\BROWSE")
 	for j < len(p) && p[j] == 0x00 { // skip null terminator + padding
 		j++
 	}
 	if j >= len(p) {
-		return "", ""
+		return "", "", ""
 	}
 	op = browseOp(p[j])
 	switch p[j] {
 	case 0x01, 0x0c, 0x0f: // host / domain / local-master announcement
-		st := j + 24 // opcode(1)+update(1)+period(4)+servername(16)+osver(2)
-		if st+4 <= len(p) {
+		// opcode(1)+update(1)+period(4)+servername(16) → osver(2) → servertype(4)
+		if j+24 <= len(p) {
+			osHint = browseOSVersion(p[j+22], p[j+23])
+		}
+		if st := j + 24; st+4 <= len(p) {
 			role = serverTypeRole(binary.LittleEndian.Uint32(p[st : st+4]))
 		}
 	}
-	return role, op
+	return role, op, osHint
+}
+
+// browseOSVersion renders the Windows version an announcement carries as an OS
+// hint (always a Windows family) with the marketing name when known. major 0
+// means the field was absent.
+func browseOSVersion(major, minor byte) string {
+	if major == 0 {
+		return ""
+	}
+	name := map[[2]byte]string{
+		{5, 0}:  "Windows 2000",
+		{5, 1}:  "Windows XP",
+		{5, 2}:  "Windows Server 2003",
+		{6, 0}:  "Windows Vista / Server 2008",
+		{6, 1}:  "Windows 7 / Server 2008 R2",
+		{6, 2}:  "Windows 8 / Server 2012",
+		{6, 3}:  "Windows 8.1 / Server 2012 R2",
+		{10, 0}: "Windows 10/11 / Server 2016+",
+	}[[2]byte{major, minor}]
+	if name == "" {
+		return fmt.Sprintf("Windows %d.%d", major, minor)
+	}
+	return name
 }
 
 func browseOp(c byte) string {
