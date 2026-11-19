@@ -24,10 +24,11 @@ so the sensor stays below detection thresholds by construction.
 
 ## Features
 
-- Ten passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Eleven passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
-  CDP also carries the exact platform/model string).
+  CDP also carries the exact platform/model string), and HSRP (the virtual
+  gateway IP clients route through, plus the redundant routers).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
   IP TTL and the Windows version in a Browser announcement; independent signals

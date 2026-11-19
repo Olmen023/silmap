@@ -15,6 +15,7 @@ const DefaultSnaplen int32 = 65536
 //	udp 67 / 68             DHCP
 //	udp 1900                SSDP / UPnP
 //	udp 3702                WS-Discovery
+//	udp 1985                HSRP (virtual gateway discovery)
 //	ether proto 0x88cc      LLDP (switches / routers / VoIP phones)
 //	ether dst 0100.0ccc.cccc CDP and other Cisco L2 discovery (SNAP 0x2000)
-const DefaultBPF = "arp or ether proto 0x88cc or ether dst 01:00:0c:cc:cc:cc or (udp and (port 5353 or port 5355 or port 137 or port 138 or port 67 or port 68 or port 1900 or port 3702))"
+const DefaultBPF = "arp or ether proto 0x88cc or ether dst 01:00:0c:cc:cc:cc or (udp and (port 5353 or port 5355 or port 137 or port 138 or port 67 or port 68 or port 1900 or port 3702 or port 1985))"

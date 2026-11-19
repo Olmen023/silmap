@@ -22,6 +22,7 @@ const (
 	ProtoWSD     Protocol = "wsd"
 	ProtoLLDP    Protocol = "lldp"
 	ProtoCDP     Protocol = "cdp"
+	ProtoHSRP    Protocol = "hsrp"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows
@@ -44,9 +45,9 @@ type Event struct {
 	TTL     uint8  // observed IP TTL / IPv6 hop limit (0 when not an IP packet)
 	Query   string // a name the source host is querying for (LLMNR / NBT-NS)
 	VLAN    uint16 // native VLAN advertised by a switch (CDP); 0 when none
-	// Segment-level infrastructure leaked by a DHCP offer/ack (network-wide,
-	// not tied to the source host): default gateways (opt 3), DNS servers
-	// (opt 6) and the DHCP domain name (opt 15).
+	// Segment-level infrastructure (network-wide, not tied to the source host):
+	// default gateways — DHCP routers (opt 3) or an HSRP virtual IP — plus DNS
+	// servers (DHCP opt 6) and the DHCP domain name (opt 15).
 	Routers   []string
 	Resolvers []string
 	NetDomain string
