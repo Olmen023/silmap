@@ -1,27 +1,29 @@
 package store
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 )
 
-// TestMemoryMergesByMAC checks that a MAC-only sighting and a later IP+MAC
-// sighting of the same machine collapse into one host, with the IP filled in.
-func TestMemoryMergesByMAC(t *testing.T) {
-	m := NewMemory()
+// mergeByMAC checks that a MAC-only sighting (e.g. a DHCP discover, or an STP
+// BPDU) and a later IP+MAC sighting of the same machine collapse into one host,
+// with the IP filled in. Run against both backends for parity.
+func mergeByMAC(t *testing.T, s Store) {
+	t.Helper()
 	now := time.Now()
 
-	// DHCP discover: MAC known, IP not yet assigned.
-	id1, err := m.UpsertHost("", "aa:bb:cc:dd:ee:ff", "eth0", now)
+	// MAC known, IP not yet assigned.
+	id1, err := s.UpsertHost("", "aa:bb:cc:dd:ee:ff", "eth0", now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.AddHostname(id1, "laptop"); err != nil {
+	if err := s.AddHostname(id1, "laptop"); err != nil {
 		t.Fatal(err)
 	}
 
 	// Later ARP: same MAC, now carrying an IP.
-	id2, err := m.UpsertHost("10.0.0.5", "aa:bb:cc:dd:ee:ff", "eth0", now)
+	id2, err := s.UpsertHost("10.0.0.5", "aa:bb:cc:dd:ee:ff", "eth0", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +31,7 @@ func TestMemoryMergesByMAC(t *testing.T) {
 		t.Fatalf("expected the same host id, got %d then %d", id1, id2)
 	}
 
-	hs := m.Hosts()
+	hs := s.Hosts()
 	if len(hs) != 1 {
 		t.Fatalf("expected 1 host after merge, got %d", len(hs))
 	}
@@ -39,4 +41,15 @@ func TestMemoryMergesByMAC(t *testing.T) {
 	if len(hs[0].Hostnames) != 1 || hs[0].Hostnames[0] != "laptop" {
 		t.Errorf("Hostnames = %v, want [laptop]", hs[0].Hostnames)
 	}
+}
+
+func TestMemoryMergesByMAC(t *testing.T) { mergeByMAC(t, NewMemory()) }
+
+func TestSQLiteMergesByMAC(t *testing.T) {
+	db, err := OpenSQLite(filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mergeByMAC(t, db)
 }
