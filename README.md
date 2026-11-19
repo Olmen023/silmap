@@ -172,7 +172,8 @@ sudo ./silmap -roe configs/roe.json -live eth0
 
 Requires Go 1.26+ (the pinned `modernc.org/sqlite` sets the floor). Live
 capture additionally requires libpcap and a cgo build.
-A `Makefile` wraps the common targets (`make build`, `make test`, `make live`).
+A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
+`make demo` (the one-command showcase above) and `make fuzz` (fuzz the parsers).
 
 ## Example output
 
@@ -198,6 +199,7 @@ Summary — 7 host(s)
   DHCP servers: 10.0.0.1
   DHCP domain: corp.local
   VLANs: 1, 10, 20
+  STP root bridge: 00:11:22:00:00:03 (priority 32768)
   Poisoning candidate (queried, unseen): backup01 (asked by 10.0.0.70)
 ```
 
