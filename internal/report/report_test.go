@@ -169,6 +169,10 @@ func TestMarkdown(t *testing.T) {
 	out := b.String()
 	for _, want := range []string{
 		"# Passive network inventory",
+		"## Priority targets",
+		"- 10.0.0.1 — gateway",            // gateway with no host → bare IP
+		"- 10.0.0.2 — DNS server",         // DNS server, no host
+		"- 10.0.0.60 (FILESERV) — server", // server host, annotated
 		"| IP | MAC | Hostname | OS | Model | Vendor | Role | Services |",
 		"| 10.0.0.50 | aa:bb:cc:00:00:50 | nas.local | Apple (80%) | Macmini8,1 | — | — | afp |",
 		"| 10.0.0.60 | aa:bb:cc:00:00:60 | FILESERV | — | — | — | server@WORKGROUP | — |",

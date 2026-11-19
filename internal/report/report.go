@@ -259,6 +259,58 @@ func sortNumeric(vals []string) []string {
 	return out
 }
 
+// priorityTargets builds the operator's ranked shortlist from the inventory:
+// domain controllers first, then gateways, DHCP and DNS servers, then other
+// network devices and servers. Each IP appears once, carrying every reason it
+// is interesting plus its host identity when known.
+func priorityTargets(inv Inventory) []string {
+	reasons := map[string][]string{}
+	var order []string
+	add := func(ip, why string) {
+		if ip == "" {
+			return
+		}
+		if _, seen := reasons[ip]; !seen {
+			order = append(order, ip)
+		}
+		for _, r := range reasons[ip] {
+			if r == why {
+				return // de-dupe repeated reasons
+			}
+		}
+		reasons[ip] = append(reasons[ip], why)
+	}
+
+	for _, h := range inv.Hosts {
+		if h.Role == "dc" {
+			add(h.IP, "domain controller")
+		}
+	}
+	for _, ip := range inv.Gateways {
+		add(ip, "gateway")
+	}
+	for _, ip := range inv.DHCPServers {
+		add(ip, "DHCP server")
+	}
+	for _, ip := range inv.DNSServers {
+		add(ip, "DNS server")
+	}
+	for _, h := range inv.Hosts {
+		switch h.Role {
+		case "network-device", "wifi-ap":
+			add(h.IP, "network device")
+		case "server":
+			add(h.IP, "server")
+		}
+	}
+
+	out := make([]string, 0, len(order))
+	for _, ip := range order {
+		out = append(out, annotateIPs([]string{ip}, inv.Hosts)[0]+" — "+strings.Join(reasons[ip], ", "))
+	}
+	return out
+}
+
 // factValues returns the values of the facts of a given kind, in input order
 // (NetFacts arrives sorted by kind then value).
 func factValues(facts []store.NetFact, kind string) []string {
@@ -356,6 +408,16 @@ func Markdown(w io.Writer, inv Inventory) error {
 
 	p("# Passive network inventory\n\n")
 	p("%d host(s) observed, without transmitting.\n\n", len(inv.Hosts))
+
+	// Priority targets first: the operator's shortlist, ranked, with the reason
+	// each address matters, so the report leads with where to start.
+	if pt := priorityTargets(inv); len(pt) > 0 {
+		p("## Priority targets\n\n")
+		for _, t := range pt {
+			p("- %s\n", t)
+		}
+		p("\n")
+	}
 
 	p("## Hosts\n\n")
 	p("| IP | MAC | Hostname | OS | Model | Vendor | Role | Services |\n")

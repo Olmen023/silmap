@@ -46,7 +46,9 @@ so the sensor stays below detection thresholds by construction.
   and IP-conflict warnings (one IP on several MACs — possible ARP spoofing,
   flagged when the IP is a known gateway).
 - Output as text, JSON, Markdown or CSV, to stdout or a file. The Markdown
-  report is engagement-ready (host table + infrastructure + conflicts).
+  report is engagement-ready: it leads with a ranked "Priority targets"
+  shortlist (DCs, gateways, DHCP/DNS servers, network devices, servers), then
+  the host table, infrastructure and conflicts.
 - SQLite persistence, one database per engagement.
 - ROE enforcement (interfaces, in-scope CIDRs, time-box, expiry) and an
   append-only audit log of every capture session.
