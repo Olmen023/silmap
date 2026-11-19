@@ -24,8 +24,9 @@ so the sensor stays below detection thresholds by construction.
 
 ## Features
 
-- Eight passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
-  SSDP/UPnP and WS-Discovery (printers, NAS, cameras, Windows hosts).
+- Nine passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+  SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts) and LLDP
+  (switches, routers and VoIP phones: system name, management IP, capabilities).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types and the initial
   IP TTL; independent signals that agree corroborate and raise confidence), and
@@ -79,7 +80,10 @@ the `PacketSource` seam:
 An eighth parser, **WS-Discovery** (UDP 3702), reads the SOAP announcements
 Windows Function Discovery, printers, NAS boxes and IP cameras multicast, and
 classifies the sender from the `<Types>` element (computer / printer / scanner
-/ camera).
+/ camera). A ninth, **LLDP** (EtherType 0x88cc), reads the Link Layer Discovery
+frames switches, routers and VoIP phones multicast at L2 — recovering the
+device's system name, its management IP and its role (network-device / phone /
+workstation) from the advertised capabilities.
 
 Parsers implemented: **ARP** (host IP+MAC), **mDNS** and **LLMNR** (hostnames),
 **NBT-NS** (NetBIOS names + service suffix), **DHCP** (hostname + vendor/OS hint

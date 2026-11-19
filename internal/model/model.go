@@ -20,6 +20,7 @@ const (
 	ProtoBrowser Protocol = "browser"
 	ProtoSSDP    Protocol = "ssdp"
 	ProtoWSD     Protocol = "wsd"
+	ProtoLLDP    Protocol = "lldp"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows

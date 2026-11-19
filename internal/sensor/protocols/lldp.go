@@ -1,0 +1,100 @@
+package protocols
+
+import (
+	"net"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+
+	"silmap/internal/model"
+	"silmap/internal/sensor"
+)
+
+// LLDP parses Link Layer Discovery Protocol frames (IEEE 802.1AB, EtherType
+// 0x88cc). Switches, routers and VoIP phones multicast LLDP unprompted, so it
+// is a fully passive source of infrastructure intel: the device's system name,
+// its management IP and what the device is (a bridge/router vs a phone vs a
+// station) from the advertised capabilities. silmap never sends an LLDP frame;
+// it only reads the ones the segment already emits.
+type LLDP struct{}
+
+// Protocol implements sensor.Parser.
+func (LLDP) Protocol() model.Protocol { return model.ProtoLLDP }
+
+// Parse implements sensor.Parser.
+func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	if pkt.Layer(layers.LayerTypeLinkLayerDiscovery) == nil {
+		return nil, false
+	}
+
+	mac := ""
+	if l := pkt.Layer(layers.LayerTypeEthernet); l != nil {
+		mac = l.(*layers.Ethernet).SrcMAC.String()
+	}
+
+	var host, role, ip string
+	if l := pkt.Layer(layers.LayerTypeLinkLayerDiscoveryInfo); l != nil {
+		info := l.(*layers.LinkLayerDiscoveryInfo)
+		host = info.SysName
+		role = lldpRole(info.SysCapabilities)
+		ip = lldpMgmtIP(info.MgmtAddress)
+	}
+	if mac == "" && ip == "" && host == "" {
+		return nil, false
+	}
+	return &model.Event{
+		Timestamp: f.Time,
+		Protocol:  model.ProtoLLDP,
+		Iface:     f.Iface,
+		SrcIP:     ip,
+		SrcMAC:    mac,
+		Hostname:  host,
+		Role:      role,
+		Summary:   "lldp " + host,
+	}, true
+}
+
+// lldpRole maps the advertised LLDP system capabilities to a coarse device
+// role. Enabled capabilities are preferred; the advertised (system) set is the
+// fallback. A router/bridge is network infrastructure, which is the most
+// valuable LLDP find — it marks the segment's switches and routers.
+func lldpRole(c layers.LLDPSysCapabilities) string {
+	caps := c.EnabledCap
+	if !anyCap(caps) {
+		caps = c.SystemCap
+	}
+	switch {
+	case caps.Router || caps.Bridge:
+		return "network-device"
+	case caps.WLANAP:
+		return "wifi-ap"
+	case caps.Phone:
+		return "phone"
+	case caps.StationOnly:
+		return "workstation"
+	}
+	return ""
+}
+
+func anyCap(c layers.LLDPCapabilities) bool {
+	return c.Other || c.Repeater || c.Bridge || c.WLANAP || c.Router ||
+		c.Phone || c.DocSis || c.StationOnly || c.CVLAN || c.SVLAN || c.TMPR
+}
+
+// lldpMgmtIP returns the dotted management address when LLDP advertises an
+// IPv4 or IPv6 one, else "". LLDP is link-local L2, but the management-address
+// TLV still carries the device's own IP.
+func lldpMgmtIP(m layers.LLDPMgmtAddress) string {
+	switch m.Subtype {
+	case layers.IANAAddressFamilyIPV4:
+		if len(m.Address) == 4 {
+			return net.IP(m.Address).String()
+		}
+	case layers.IANAAddressFamilyIPV6:
+		if len(m.Address) == 16 {
+			return net.IP(m.Address).String()
+		}
+	}
+	return ""
+}
