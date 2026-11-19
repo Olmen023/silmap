@@ -17,6 +17,44 @@ func findHost(hosts []model.Host, ip string) *model.Host {
 	return nil
 }
 
+// TestCorrelatorCorroboratesOS feeds three independent OS signals for one host
+// — a DHCP vendor class, a Windows Browser announcement and the initial TTL —
+// and checks they corroborate into a single high-confidence Windows guess.
+func TestCorrelatorCorroboratesOS(t *testing.T) {
+	st := store.NewMemory()
+	c := New(st)
+
+	now := time.Now()
+	mac := "de:ad:be:ef:00:70"
+	ch := make(chan model.Event, 4)
+	ch <- model.Event{Protocol: model.ProtoARP, Iface: "eth0", SrcIP: "10.0.0.70", SrcMAC: mac, Timestamp: now}
+	// DHCP vendor class "MSFT 5.0" (Windows 0.9) AND initial TTL 128 (Windows 0.5).
+	ch <- model.Event{Protocol: model.ProtoDHCP, Iface: "eth0", SrcIP: "10.0.0.70", SrcMAC: mac, OSHint: "MSFT 5.0", TTL: 128, Timestamp: now}
+	// Browser announcement carrying a Windows version (Windows 0.9).
+	ch <- model.Event{Protocol: model.ProtoBrowser, Iface: "eth0", SrcIP: "10.0.0.70", SrcMAC: mac, OSHint: "Windows 7 / Server 2008 R2", Timestamp: now}
+	close(ch)
+
+	if err := c.Consume(ch); err != nil {
+		t.Fatal(err)
+	}
+
+	h := findHost(st.Hosts(), "10.0.0.70")
+	if h == nil {
+		t.Fatal("host 10.0.0.70 not found")
+	}
+	if h.OS != "Windows" {
+		t.Errorf("OS = %q, want Windows", h.OS)
+	}
+	// Three distinct signals back the family: dhcp, browser and ttl:128.
+	if len(h.OSSignals) != 3 {
+		t.Errorf("OS signals = %v, want 3 (dhcp, browser, ttl:128)", h.OSSignals)
+	}
+	// Noisy-OR of agreeing signals must exceed any single one (0.9).
+	if h.OSConfidence <= 0.9 {
+		t.Errorf("OS confidence = %.3f, want > 0.9 after corroboration", h.OSConfidence)
+	}
+}
+
 // TestCorrelatorProjects feeds a stream of events through the correlator and
 // checks that hostnames, services, sources and queried names land on the
 // right places in the host graph.
