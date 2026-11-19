@@ -86,6 +86,12 @@ func frames() [][]byte {
 	// HSRP: the virtual gateway 10.0.0.1, announced by router 10.0.0.2.
 	out = append(out, hsrp(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 1}))
 
+	// LLDP: a core switch (10.0.0.3) advertising its name, capabilities and VLAN.
+	out = append(out, lldp(mac("aa:bb:cc:00:00:03"), net.IP{10, 0, 0, 3}, "core-sw", 10))
+
+	// STP: the switch announcing itself as the spanning-tree root bridge.
+	out = append(out, stp(mac("aa:bb:cc:00:00:03")))
+
 	// IP conflict: a second MAC also claims the gateway 10.0.0.1 (ARP spoofing).
 	out = append(out,
 		arpReply(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 1}),
@@ -153,6 +159,39 @@ func hsrp(src net.HardwareAddr, real, virtual net.IP) []byte {
 	pdu := append([]byte{0x00, 0x00, 0x10, 0x03, 0x0a, 0x78, 0x0a, 0x00}, []byte("cisco\x00\x00\x00")...)
 	pdu = append(pdu, virtual.To4()...)
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x02}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, gopacket.Payload(pdu))
+}
+
+// lldpTLV encodes one LLDP TLV (7-bit type, 9-bit length, value).
+func lldpTLV(typ byte, val []byte) []byte {
+	n := len(val)
+	return append([]byte{(typ << 1) | byte(n>>8&0x01), byte(n & 0xff)}, val...)
+}
+
+func lldp(src net.HardwareAddr, mgmt net.IP, name string, vlan uint16) []byte {
+	v4 := mgmt.To4()
+	var p []byte
+	for _, tlv := range [][]byte{
+		lldpTLV(1, append([]byte{4}, src...)),      // chassis = MAC
+		lldpTLV(2, append([]byte{3}, src...)),      // port = MAC
+		lldpTLV(3, []byte{0x00, 0x78}),             // TTL 120s
+		lldpTLV(5, []byte(name)),                   // system name
+		lldpTLV(7, []byte{0x00, 0x14, 0x00, 0x14}), // bridge+router caps
+		lldpTLV(8, []byte{0x05, 0x01, v4[0], v4[1], v4[2], v4[3], 0x02, 0, 0, 0, 1, 0x00}), // mgmt IPv4
+		lldpTLV(127, []byte{0x00, 0x80, 0xc2, 0x01, byte(vlan >> 8), byte(vlan)}),          // 802.1 port VLAN
+		lldpTLV(0, nil),
+	} {
+		p = append(p, tlv...)
+	}
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e}, EthernetType: layers.EthernetTypeLinkLayerDiscovery}, gopacket.Payload(p))
+}
+
+func stp(src net.HardwareAddr) []byte {
+	bpdu := []byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00}
+	bpdu = append(bpdu, src...)                 // root bridge = this switch
+	bpdu = append(bpdu, 0, 0, 0, 0, 0x80, 0x00) // cost + bridge priority
+	bpdu = append(bpdu, src...)                 // bridge MAC
+	bpdu = append(bpdu, 0x80, 0x01, 0, 0, 0, 0x14, 0, 2, 0, 0xf)
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x80, 0xc2, 0x00, 0x00, 0x00}, EthernetType: layers.EthernetTypeLLC}, gopacket.Payload(append([]byte{0x42, 0x42, 0x03}, bpdu...)))
 }
 
 func llmnrQuery(src net.HardwareAddr, ip net.IP, name string) []byte {
