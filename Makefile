@@ -1,10 +1,15 @@
 BIN := silmap
 
+# Stamp the binary with the git version (tag/commit, -dirty if uncommitted), so
+# `silmap -version` and the report metadata identify the exact build.
+VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -X main.version=$(VERSION)
+
 .PHONY: build test vet fmt live demo clean
 
 # Default build: pure Go, offline analysis only. Works anywhere, no cgo.
 build:
-	go build -o $(BIN) ./cmd/silmap
+	go build -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/silmap
 
 test:
 	go test ./...
@@ -18,7 +23,7 @@ fmt:
 # Live-capture build. Linux only: requires libpcap and a cgo toolchain. On
 # Linux with CGO enabled the live_linux.go backend is compiled in.
 live:
-	CGO_ENABLED=1 go build -o $(BIN) ./cmd/silmap
+	CGO_ENABLED=1 go build -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/silmap
 
 # Generate a synthetic demo capture and show the full inventory + summary.
 # Nothing touches the wire; the capture is reproduced on the fly, never stored.

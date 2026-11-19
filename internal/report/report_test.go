@@ -128,13 +128,13 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 func TestReportMetadata(t *testing.T) {
 	gen := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil)
-	inv.Meta = &Meta{Engagement: "ACME-2026", Operator: "hugo", Generated: gen}
+	inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "ACME-2026", Operator: "hugo", Generated: gen}
 
 	var md bytes.Buffer
 	if err := Markdown(&md, inv); err != nil {
 		t.Fatal(err)
 	}
-	if want := "_Engagement ACME-2026 · operator hugo · generated 2026-11-19T10:00:00Z_"; !strings.Contains(md.String(), want) {
+	if want := "_silmap v1.2.3 · engagement ACME-2026 · operator hugo · generated 2026-11-19T10:00:00Z_"; !strings.Contains(md.String(), want) {
 		t.Errorf("markdown missing metadata header %q in:\n%s", want, md.String())
 	}
 

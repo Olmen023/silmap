@@ -388,6 +388,7 @@ type Inventory struct {
 // Meta records which engagement produced a report and when, so the exported
 // deliverable is self-documenting.
 type Meta struct {
+	Tool       string    `json:"tool,omitempty"`
 	Engagement string    `json:"engagement,omitempty"`
 	Operator   string    `json:"operator,omitempty"`
 	Generated  time.Time `json:"generated_at,omitempty"`
@@ -423,9 +424,9 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
 
 	p("# Passive network inventory\n\n")
-	if m := inv.Meta; m != nil && (m.Engagement != "" || m.Operator != "" || !m.Generated.IsZero()) {
-		p("_Engagement %s · operator %s · generated %s_\n\n",
-			dashIfEmpty(m.Engagement), dashIfEmpty(m.Operator), m.Generated.UTC().Format(time.RFC3339))
+	if m := inv.Meta; m != nil && (m.Engagement != "" || m.Operator != "" || m.Tool != "" || !m.Generated.IsZero()) {
+		p("_%s · engagement %s · operator %s · generated %s_\n\n",
+			dashIfEmpty(m.Tool), dashIfEmpty(m.Engagement), dashIfEmpty(m.Operator), m.Generated.UTC().Format(time.RFC3339))
 	}
 	p("%d host(s) observed, without transmitting.\n\n", len(inv.Hosts))
 

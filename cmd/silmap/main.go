@@ -121,7 +121,7 @@ func run(o options) error {
 		return err
 	}
 
-	meta := report.Meta{Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC()}
+	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC()}
 	return emit(o, meta, st.Hosts(), st.WantedQueriers(), st.NetFacts(), st.Conflicts())
 }
 
