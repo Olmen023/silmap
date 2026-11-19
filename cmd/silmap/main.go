@@ -162,6 +162,11 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 	if o.live == "" {
 		return fmt.Errorf("-active-arp requires live capture (-live <iface>)")
 	}
+	// Fail closed: never transmit on an interface the ROE does not authorize,
+	// even though passive capture would silently drop its frames.
+	if !r.InterfaceAllowed(o.live) {
+		return fmt.Errorf("-active-arp refused: interface %q is not in the ROE's authorized interfaces %v", o.live, r.Interfaces)
+	}
 	sender, err := activescan.NewPcapSender(o.live)
 	if err != nil {
 		return err
