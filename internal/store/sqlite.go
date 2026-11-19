@@ -180,6 +180,28 @@ func (s *SQLite) NetFacts() []NetFact {
 	return out
 }
 
+// Conflicts reports IPs bound to more than one MAC across the observation log.
+func (s *SQLite) Conflicts() []IPConflict {
+	rows, err := s.db.Query(
+		`SELECT DISTINCT src_ip, src_mac FROM observations
+		 WHERE src_ip != '' AND src_mac != ''`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	bindings := map[string]map[string]bool{}
+	for rows.Next() {
+		var ip, mac string
+		if rows.Scan(&ip, &mac) == nil {
+			if bindings[ip] == nil {
+				bindings[ip] = map[string]bool{}
+			}
+			bindings[ip][mac] = true
+		}
+	}
+	return conflictsFrom(bindings)
+}
+
 // WantedNames returns the queried names, sorted.
 func (s *SQLite) WantedNames() []string {
 	rows, err := s.db.Query(`SELECT name FROM wanted_names ORDER BY name`)

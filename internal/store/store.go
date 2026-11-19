@@ -119,6 +119,9 @@ type Store interface {
 	// "gateway", "dns" or "domain"); like wanted names, these are network-wide.
 	AddNetFact(kind, value string) error
 	NetFacts() []NetFact
+	// Conflicts reports IPs seen bound to more than one MAC across the capture
+	// (possible ARP spoofing / IP conflict), derived from the observation log.
+	Conflicts() []IPConflict
 	Hosts() []model.Host
 	Close() error
 }
@@ -128,6 +131,33 @@ type Store interface {
 type NetFact struct {
 	Kind  string
 	Value string
+}
+
+// IPConflict is an IP address observed bound to more than one MAC, a classic
+// sign of ARP spoofing / gateway impersonation (or a stale lease reassigned).
+type IPConflict struct {
+	IP   string
+	MACs []string
+}
+
+// conflictsFrom builds the IP-conflict list from a set of (ip → macs) seen
+// bindings: the IPs with more than one distinct MAC, sorted, each with its
+// MACs sorted. Shared by both store backends.
+func conflictsFrom(bindings map[string]map[string]bool) []IPConflict {
+	var out []IPConflict
+	for ip, macs := range bindings {
+		if len(macs) < 2 {
+			continue
+		}
+		ms := make([]string, 0, len(macs))
+		for m := range macs {
+			ms = append(ms, m)
+		}
+		sort.Strings(ms)
+		out = append(out, IPConflict{IP: ip, MACs: ms})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
+	return out
 }
 
 // Memory is an in-memory Store, used when no engagement DB file is given.
@@ -337,6 +367,23 @@ func (m *Memory) AddSource(hostID int64, proto string) error {
 		h.Sources = addUnique(h.Sources, proto)
 	}
 	return nil
+}
+
+// Conflicts reports IPs bound to more than one MAC across the observation log.
+func (m *Memory) Conflicts() []IPConflict {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bindings := map[string]map[string]bool{}
+	for _, e := range m.obs {
+		if e.SrcIP == "" || e.SrcMAC == "" {
+			continue
+		}
+		if bindings[e.SrcIP] == nil {
+			bindings[e.SrcIP] = map[string]bool{}
+		}
+		bindings[e.SrcIP][e.SrcMAC] = true
+	}
+	return conflictsFrom(bindings)
 }
 
 // Hosts returns a snapshot of discovered hosts, sorted by IP.

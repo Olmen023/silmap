@@ -28,8 +28,10 @@ so the sensor stays below detection thresholds by construction.
 - Device model intel: exact hardware model from mDNS device-info TXT records
   (e.g. `Macmini8,1`), which also corroborates the OS family.
 - Queried-name intel: names hosts look up (LLMNR/NBT-NS) that never announce.
-- Grouped targets summary (`-summary`): DCs, servers, VMs, an OS breakdown and
-  the segment infrastructure (gateways, DNS servers, domain) leaked by DHCP.
+- Grouped targets summary (`-summary`): DCs, servers, VMs, an OS breakdown,
+  the segment infrastructure (gateways, DNS servers, domain) leaked by DHCP,
+  and IP-conflict warnings (one IP on several MACs — possible ARP spoofing,
+  flagged when the IP is a known gateway).
 - Output as text, JSON or CSV, to stdout or a file.
 - SQLite persistence, one database per engagement.
 - ROE enforcement (interfaces, in-scope CIDRs, time-box, expiry) and an

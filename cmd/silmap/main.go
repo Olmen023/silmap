@@ -104,7 +104,7 @@ func run(o options) error {
 		return err
 	}
 
-	return emit(o, st.Hosts(), st.WantedNames(), st.NetFacts())
+	return emit(o, st.Hosts(), st.WantedNames(), st.NetFacts(), st.Conflicts())
 }
 
 // buildSource selects the capture backend: live (linux+cgo), an offline pcap
@@ -140,7 +140,7 @@ func buildStore(dbPath string) (store.Store, error) {
 }
 
 // emit writes the inventory in the requested format, to a file or stdout.
-func emit(o options, hosts []model.Host, wanted []string, facts []store.NetFact) error {
+func emit(o options, hosts []model.Host, wanted []string, facts []store.NetFact, conflicts []store.IPConflict) error {
 	w := io.Writer(os.Stdout)
 	if o.outFile != "" {
 		f, err := os.Create(o.outFile)
@@ -158,7 +158,7 @@ func emit(o options, hosts []model.Host, wanted []string, facts []store.NetFact)
 	default:
 		report.Text(w, hosts)
 		if o.summary {
-			report.Summary(w, hosts, wanted, facts)
+			report.Summary(w, hosts, wanted, facts, conflicts)
 		}
 		return nil
 	}

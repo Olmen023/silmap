@@ -67,7 +67,7 @@ func annotations(h model.Host) []string {
 // Summary writes a grouped, operator-focused view of the inventory: an OS
 // breakdown and the high-value groups a red-teamer prioritizes — domain
 // controllers, servers and virtual machines.
-func Summary(w io.Writer, hosts []model.Host, wanted []string, facts []store.NetFact) {
+func Summary(w io.Writer, hosts []model.Host, wanted []string, facts []store.NetFact, conflicts []store.IPConflict) {
 	osCount := map[string]int{}
 	var dcs, servers, vms []model.Host
 	for _, h := range hosts {
@@ -101,6 +101,20 @@ func Summary(w io.Writer, hosts []model.Host, wanted []string, facts []store.Net
 	}
 	if dom := factValues(facts, "domain"); len(dom) > 0 {
 		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(dom, ", "))
+	}
+
+	// IPs claimed by more than one MAC: a classic ARP-spoofing / impersonation
+	// signal, flagged especially when the IP is a known gateway.
+	gws := map[string]bool{}
+	for _, g := range factValues(facts, "gateway") {
+		gws[g] = true
+	}
+	for _, c := range conflicts {
+		warn := ""
+		if gws[c.IP] {
+			warn = " (gateway!)"
+		}
+		fmt.Fprintf(w, "  IP conflict%s: %s claimed by %s\n", warn, c.IP, strings.Join(c.MACs, ", "))
 	}
 
 	// Names hosts queried for but that we never saw announce: hosts the

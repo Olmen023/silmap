@@ -41,7 +41,10 @@ func TestSummary(t *testing.T) {
 		{Kind: "dns", Value: "10.0.0.2"},
 		{Kind: "domain", Value: "corp.local"},
 	}
-	Summary(&b, hosts, []string{"BACKUP01", "FILESERV"}, facts)
+	conflicts := []store.IPConflict{
+		{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}},
+	}
+	Summary(&b, hosts, []string{"BACKUP01", "FILESERV"}, facts, conflicts)
 	out := b.String()
 
 	for _, want := range []string{
@@ -54,6 +57,8 @@ func TestSummary(t *testing.T) {
 		"Gateways: 10.0.0.1",
 		"DNS servers: 10.0.0.2",
 		"DHCP domain: corp.local",
+		// 10.0.0.1 is a gateway, so the conflict is flagged as such.
+		"IP conflict (gateway!): 10.0.0.1 claimed by aa:aa:aa:aa:aa:aa, bb:bb:bb:bb:bb:bb",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary missing %q in:\n%s", want, out)
