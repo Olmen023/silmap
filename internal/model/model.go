@@ -62,25 +62,25 @@ type Event struct {
 // (Hostnames, Services, OS, Domain, Role) are assembled from the observation
 // stream by the correlator.
 type Host struct {
-	ID           int64
-	IP           string
-	MAC          string
-	Hostnames    []string
-	Services     []string
-	Sources      []string
-	OS           string
-	OSConfidence float64
+	ID           int64    `json:"-"` // internal store id, not part of the report
+	IP           string   `json:"ip"`
+	MAC          string   `json:"mac"`
+	Hostnames    []string `json:"hostnames,omitempty"`
+	Services     []string `json:"services,omitempty"`
+	Sources      []string `json:"sources,omitempty"`
+	OS           string   `json:"os,omitempty"`
+	OSConfidence float64  `json:"os_confidence,omitempty"`
 	// OSSignals are the distinct signals backing the winning OS family (e.g.
 	// "dhcp", "ttl:120"); more than one means independent corroboration.
-	OSSignals []string
+	OSSignals []string `json:"os_signals,omitempty"`
 	// Device is the hardware model advertised over mDNS (e.g. "Macmini8,1").
-	Device    string
-	Vendor    string
-	Domain    string
-	Role      string
-	Iface     string
-	FirstSeen time.Time
-	LastSeen  time.Time
+	Device    string    `json:"device,omitempty"`
+	Vendor    string    `json:"vendor,omitempty"`
+	Domain    string    `json:"domain,omitempty"`
+	Role      string    `json:"role,omitempty"`
+	Iface     string    `json:"iface,omitempty"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
 }
 
 // Service is a passively observed service on a host.
