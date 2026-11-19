@@ -82,6 +82,10 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
+	// Always release the source, including on an early error return (e.g. the
+	// active-sweep guard) before s.Run would otherwise close it. Close is
+	// idempotent, so the later explicit close and s.Run's own close are fine.
+	defer src.Close()
 
 	audit, err := sensor.NewAuditLog(filepath.Join(o.outDir, "silmap-audit.jsonl"))
 	if err != nil {

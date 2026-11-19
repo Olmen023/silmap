@@ -1,0 +1,99 @@
+package main
+
+import (
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+	"github.com/google/gopacket/pcapgo"
+)
+
+// writeDemoPcap writes a one-frame (ARP reply from 10.0.0.5) capture.
+func writeDemoPcap(t *testing.T) string {
+	t.Helper()
+	srcMAC, _ := net.ParseMAC("aa:bb:cc:00:00:05")
+	buf := gopacket.NewSerializeBuffer()
+	_ = gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true},
+		&layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeARP},
+		&layers.ARP{AddrType: layers.LinkTypeEthernet, Protocol: layers.EthernetTypeIPv4, HwAddressSize: 6, ProtAddressSize: 4,
+			Operation: layers.ARPReply, SourceHwAddress: []byte(srcMAC), SourceProtAddress: net.IP{10, 0, 0, 5}.To4(),
+			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{10, 0, 0, 1}.To4()})
+
+	path := filepath.Join(t.TempDir(), "cap.pcap")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	w := pcapgo.NewWriter(f)
+	if err := w.WriteFileHeader(65536, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	frame := buf.Bytes()
+	_ = w.WritePacket(gopacket.CaptureInfo{Timestamp: time.Now(), CaptureLength: len(frame), Length: len(frame)}, frame)
+	return path
+}
+
+func writeROE(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "roe.json")
+	const content = `{"engagement":"CMD-TEST","operator":"t","interfaces":["eth0"],` +
+		`"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,` +
+		`"expires_at":"2099-12-31T23:59:59Z"}`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestRunOfflineJSON drives run() end-to-end: offline pcap -> JSON report file,
+// exercising the orchestration (source, store, correlate, emit, metadata).
+func TestRunOfflineJSON(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "out.json")
+	o := options{
+		roePath: writeROE(t), pcapPath: writeDemoPcap(t), iface: "eth0",
+		format: "json", outFile: outFile, outDir: t.TempDir(),
+	}
+	if err := run(o); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	b, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv struct {
+		Meta  struct{ Engagement string } `json:"meta"`
+		Hosts []struct{ IP string }       `json:"hosts"`
+	}
+	if err := json.Unmarshal(b, &inv); err != nil {
+		t.Fatalf("output is not valid JSON: %v\n%s", err, b)
+	}
+	if inv.Meta.Engagement != "CMD-TEST" {
+		t.Errorf("meta.engagement = %q, want CMD-TEST", inv.Meta.Engagement)
+	}
+	if len(inv.Hosts) != 1 || inv.Hosts[0].IP != "10.0.0.5" {
+		t.Errorf("hosts = %+v, want one host 10.0.0.5", inv.Hosts)
+	}
+}
+
+func TestRunErrors(t *testing.T) {
+	roe, pcap := writeROE(t), writeDemoPcap(t)
+
+	// Unknown format fails before capture.
+	if err := run(options{roePath: roe, pcapPath: pcap, iface: "eth0", format: "xml", outDir: t.TempDir()}); err == nil {
+		t.Error("an unknown format should error")
+	}
+	// Missing ROE file.
+	if err := run(options{roePath: filepath.Join(t.TempDir(), "nope.json"), pcapPath: pcap, iface: "eth0", format: "json", outDir: t.TempDir()}); err == nil {
+		t.Error("a missing ROE should error")
+	}
+	// -active-arp without -live.
+	if err := run(options{roePath: roe, pcapPath: pcap, iface: "eth0", format: "json", activeARP: true, outDir: t.TempDir()}); err == nil {
+		t.Error("-active-arp without -live should error")
+	}
+}
