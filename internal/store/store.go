@@ -86,7 +86,8 @@ CREATE TABLE IF NOT EXISTS domain_rels (
     UNIQUE(host_id, domain, role)
 );
 CREATE TABLE IF NOT EXISTS wanted_names (
-    name TEXT NOT NULL UNIQUE
+    querier TEXT NOT NULL DEFAULT '', name TEXT NOT NULL,
+    UNIQUE(querier, name)
 );
 CREATE TABLE IF NOT EXISTS net_facts (
     kind TEXT NOT NULL, value TEXT NOT NULL,
@@ -111,10 +112,15 @@ type Store interface {
 	SetDevice(hostID int64, device string) error
 	// AddSource records that a protocol observed this host (corroboration).
 	AddSource(hostID int64, proto string) error
-	// AddWantedName records a name a host queried for (LLMNR/NBT-NS); these
-	// are network-wide intel, not tied to a single host.
-	AddWantedName(name string) error
+	// AddWantedName records that querier asked for name (LLMNR/NBT-NS). The
+	// name is network-wide intel; the querier is the host that asked, which —
+	// when the name never resolves — is a concrete LLMNR/NBT-NS poisoning
+	// (Responder) candidate. querier may be "" if the source IP is unknown.
+	AddWantedName(querier, name string) error
 	WantedNames() []string
+	// WantedQueriers maps every queried name to the sorted list of hosts that
+	// asked for it; the list is empty when no source IP was known.
+	WantedQueriers() map[string][]string
 	// AddNetFact records a segment-level infrastructure fact (kind is e.g.
 	// "gateway", "dns" or "domain"); like wanted names, these are network-wide.
 	AddNetFact(kind, value string) error
@@ -166,7 +172,7 @@ type Memory struct {
 	obs    []model.Event
 	byKey  map[string]*model.Host
 	byID   map[int64]*model.Host
-	wanted map[string]bool
+	wanted map[string]map[string]bool // queried name → set of querier IPs
 	facts  map[NetFact]bool
 	// osg accumulates OS guesses per host: hostID → family → signal → confidence.
 	// The projected OS fields on each Host are recomputed from this on every add.
@@ -181,18 +187,24 @@ func NewMemory() *Memory {
 	return &Memory{
 		byKey:  map[string]*model.Host{},
 		byID:   map[int64]*model.Host{},
-		wanted: map[string]bool{},
+		wanted: map[string]map[string]bool{},
 		facts:  map[NetFact]bool{},
 		osg:    map[int64]map[string]map[string]float64{},
 	}
 }
 
-// AddWantedName records a queried name.
-func (m *Memory) AddWantedName(name string) error {
+// AddWantedName records that querier asked for name.
+func (m *Memory) AddWantedName(querier, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if name != "" {
-		m.wanted[name] = true
+	if name == "" {
+		return nil
+	}
+	if m.wanted[name] == nil {
+		m.wanted[name] = map[string]bool{}
+	}
+	if querier != "" {
+		m.wanted[name][querier] = true
 	}
 	return nil
 }
@@ -206,6 +218,23 @@ func (m *Memory) WantedNames() []string {
 		out = append(out, n)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// WantedQueriers maps every queried name to the sorted querier IPs (empty
+// when no source IP was known).
+func (m *Memory) WantedQueriers() map[string][]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string][]string, len(m.wanted))
+	for name, qs := range m.wanted {
+		list := make([]string, 0, len(qs))
+		for q := range qs {
+			list = append(list, q)
+		}
+		sort.Strings(list)
+		out[name] = list
+	}
 	return out
 }
 

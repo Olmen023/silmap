@@ -75,7 +75,7 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 			_ = c.store.SetVendor(id, v)
 		}
 		if e.Query != "" {
-			_ = c.store.AddWantedName(e.Query)
+			_ = c.store.AddWantedName(e.SrcIP, e.Query)
 		}
 	}
 	return nil

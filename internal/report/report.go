@@ -67,7 +67,7 @@ func annotations(h model.Host) []string {
 // Summary writes a grouped, operator-focused view of the inventory: an OS
 // breakdown and the high-value groups a red-teamer prioritizes — domain
 // controllers, servers and virtual machines.
-func Summary(w io.Writer, hosts []model.Host, wanted []string, facts []store.NetFact, conflicts []store.IPConflict) {
+func Summary(w io.Writer, hosts []model.Host, queriers map[string][]string, facts []store.NetFact, conflicts []store.IPConflict) {
 	osCount := map[string]int{}
 	var dcs, servers, vms []model.Host
 	for _, h := range hosts {
@@ -118,25 +118,42 @@ func Summary(w io.Writer, hosts []model.Host, wanted []string, facts []store.Net
 	}
 
 	// Names hosts queried for but that we never saw announce: hosts the
-	// environment expects to exist — candidate targets.
-	if unseen := unresolvedNames(hosts, wanted); len(unseen) > 0 {
-		fmt.Fprintf(w, "  Queried but unseen names: %s\n", strings.Join(unseen, ", "))
+	// environment expects to exist — candidate targets. When we know which
+	// host asked, it is a concrete LLMNR/NBT-NS poisoning (Responder) target.
+	for _, u := range unresolvedNames(hosts, queriers) {
+		line := u.Name
+		if len(u.Queriers) > 0 {
+			line += " (asked by " + strings.Join(u.Queriers, ", ") + ")"
+		}
+		fmt.Fprintf(w, "  Poisoning candidate (queried, unseen): %s\n", line)
 	}
 }
 
-func unresolvedNames(hosts []model.Host, wanted []string) []string {
+// UnseenName is a name a host queried for over LLMNR/NBT-NS that never
+// announced on the segment, together with the hosts that asked for it — a
+// concrete poisoning (Responder) target when a querier is known.
+type UnseenName struct {
+	Name     string   `json:"name"`
+	Queriers []string `json:"queriers,omitempty"`
+}
+
+// unresolvedNames returns the queried names that no observed host announced,
+// sorted by name, each annotated with the hosts that asked for it.
+func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenName {
 	known := map[string]bool{}
 	for _, h := range hosts {
 		for _, n := range h.Hostnames {
 			known[normalizeName(n)] = true
 		}
 	}
-	var out []string
-	for _, q := range wanted {
-		if !known[normalizeName(q)] {
-			out = append(out, q)
+	var out []UnseenName
+	for name, qs := range queriers {
+		if known[normalizeName(name)] {
+			continue
 		}
+		out = append(out, UnseenName{Name: name, Queriers: qs})
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
@@ -196,18 +213,19 @@ type Inventory struct {
 	Gateways      []string           `json:"gateways,omitempty"`
 	DNSServers    []string           `json:"dns_servers,omitempty"`
 	Domains       []string           `json:"domains,omitempty"`
-	QueriedUnseen []string           `json:"queried_unseen,omitempty"`
+	QueriedUnseen []UnseenName       `json:"queried_unseen,omitempty"`
 	Conflicts     []store.IPConflict `json:"conflicts,omitempty"`
 }
 
-// BuildInventory assembles an Inventory from a store snapshot.
-func BuildInventory(hosts []model.Host, wanted []string, facts []store.NetFact, conflicts []store.IPConflict) Inventory {
+// BuildInventory assembles an Inventory from a store snapshot. queriers maps
+// each queried name to the hosts that asked for it (store.WantedQueriers).
+func BuildInventory(hosts []model.Host, queriers map[string][]string, facts []store.NetFact, conflicts []store.IPConflict) Inventory {
 	return Inventory{
 		Hosts:         hosts,
 		Gateways:      factValues(facts, "gateway"),
 		DNSServers:    factValues(facts, "dns"),
 		Domains:       factValues(facts, "domain"),
-		QueriedUnseen: unresolvedNames(hosts, wanted),
+		QueriedUnseen: unresolvedNames(hosts, queriers),
 		Conflicts:     conflicts,
 	}
 }
@@ -268,10 +286,15 @@ func Markdown(w io.Writer, inv Inventory) error {
 	}
 
 	if len(inv.QueriedUnseen) > 0 {
-		p("## Queried but unseen names\n\n")
-		p("Names hosts looked up that never announced — candidate targets:\n\n")
-		for _, n := range inv.QueriedUnseen {
-			p("- %s\n", n)
+		p("## Queried but unseen names (poisoning candidates)\n\n")
+		p("Names hosts looked up over LLMNR/NBT-NS that never announced. Where a\n")
+		p("querier is known, it is a concrete Responder / poisoning target:\n\n")
+		for _, u := range inv.QueriedUnseen {
+			if len(u.Queriers) > 0 {
+				p("- `%s` — asked by %s\n", u.Name, strings.Join(u.Queriers, ", "))
+			} else {
+				p("- `%s`\n", u.Name)
+			}
 		}
 		p("\n")
 	}

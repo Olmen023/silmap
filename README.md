@@ -32,7 +32,9 @@ so the sensor stays below detection thresholds by construction.
   NIC vendor from the MAC OUI (flags VMs).
 - Device model intel: exact hardware model from mDNS device-info TXT records
   (e.g. `Macmini8,1`), which also corroborates the OS family.
-- Queried-name intel: names hosts look up (LLMNR/NBT-NS) that never announce.
+- Poisoning candidates: names hosts look up over LLMNR/NBT-NS that never
+  announce, each annotated with the hosts that asked — concrete Responder /
+  poisoning targets, not just a list of missing names.
 - Grouped targets summary (`-summary`): DCs, servers, VMs, an OS breakdown,
   the segment infrastructure (gateways, DNS servers, domain) leaked by DHCP,
   and IP-conflict warnings (one IP on several MACs — possible ARP spoofing,
@@ -155,7 +157,7 @@ Summary — 6 host(s)
   Gateways: 10.0.0.1
   DNS servers: 10.0.0.2
   DHCP domain: corp.local
-  Queried but unseen names: backup01
+  Poisoning candidate (queried, unseen): backup01 (asked by 10.0.0.70)
 ```
 
 ## Flags

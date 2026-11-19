@@ -145,12 +145,12 @@ func (s *SQLite) AddSource(hostID int64, proto string) error {
 	return err
 }
 
-// AddWantedName records a queried name.
-func (s *SQLite) AddWantedName(name string) error {
+// AddWantedName records that querier asked for name.
+func (s *SQLite) AddWantedName(querier, name string) error {
 	if name == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO wanted_names(name) VALUES(?)`, name)
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO wanted_names(querier,name) VALUES(?,?)`, querier, name)
 	return err
 }
 
@@ -202,9 +202,9 @@ func (s *SQLite) Conflicts() []IPConflict {
 	return conflictsFrom(bindings)
 }
 
-// WantedNames returns the queried names, sorted.
+// WantedNames returns the distinct queried names, sorted.
 func (s *SQLite) WantedNames() []string {
-	rows, err := s.db.Query(`SELECT name FROM wanted_names ORDER BY name`)
+	rows, err := s.db.Query(`SELECT DISTINCT name FROM wanted_names ORDER BY name`)
 	if err != nil {
 		return nil
 	}
@@ -214,6 +214,31 @@ func (s *SQLite) WantedNames() []string {
 		var n string
 		if rows.Scan(&n) == nil {
 			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// WantedQueriers maps every queried name to the sorted querier IPs that asked
+// for it (empty when only an unknown-source query was seen).
+func (s *SQLite) WantedQueriers() map[string][]string {
+	rows, err := s.db.Query(
+		`SELECT name, querier FROM wanted_names ORDER BY name, querier`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var name, q string
+		if rows.Scan(&name, &q) != nil {
+			continue
+		}
+		if _, ok := out[name]; !ok {
+			out[name] = nil
+		}
+		if q != "" {
+			out[name] = append(out[name], q)
 		}
 	}
 	return out

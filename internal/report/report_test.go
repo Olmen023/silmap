@@ -38,7 +38,8 @@ func TestJSONInventory(t *testing.T) {
 		{Kind: "domain", Value: "corp.local"},
 	}
 	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
-	inv := BuildInventory(hosts, []string{"BACKUP01", "host"}, facts, conflicts)
+	queriers := map[string][]string{"BACKUP01": {"10.0.0.9"}, "host": {"10.0.0.9"}}
+	inv := BuildInventory(hosts, queriers, facts, conflicts)
 
 	var b bytes.Buffer
 	if err := JSON(&b, inv); err != nil {
@@ -60,9 +61,13 @@ func TestJSONInventory(t *testing.T) {
 	if len(got.Domains) != 1 || got.Domains[0] != "corp.local" {
 		t.Errorf("domains = %v, want [corp.local]", got.Domains)
 	}
-	// "host" is known (host.local), "BACKUP01" is not → only BACKUP01 unseen.
-	if len(got.QueriedUnseen) != 1 || got.QueriedUnseen[0] != "BACKUP01" {
-		t.Errorf("queried_unseen = %v, want [BACKUP01]", got.QueriedUnseen)
+	// "host" is known (host.local), "BACKUP01" is not → only BACKUP01 unseen,
+	// annotated with the host that queried it.
+	if len(got.QueriedUnseen) != 1 || got.QueriedUnseen[0].Name != "BACKUP01" {
+		t.Fatalf("queried_unseen = %+v, want [BACKUP01]", got.QueriedUnseen)
+	}
+	if len(got.QueriedUnseen[0].Queriers) != 1 || got.QueriedUnseen[0].Queriers[0] != "10.0.0.9" {
+		t.Errorf("queriers = %v, want [10.0.0.9]", got.QueriedUnseen[0].Queriers)
 	}
 	if len(got.Conflicts) != 1 || got.Conflicts[0].IP != "10.0.0.1" || len(got.Conflicts[0].MACs) != 2 {
 		t.Errorf("conflicts = %+v, want one on 10.0.0.1 with 2 MACs", got.Conflicts)
@@ -81,7 +86,8 @@ func TestMarkdown(t *testing.T) {
 		{Kind: "domain", Value: "corp.local"},
 	}
 	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
-	inv := BuildInventory(hosts, []string{"BACKUP01", "nas"}, facts, conflicts)
+	queriers := map[string][]string{"BACKUP01": {"10.0.0.70"}, "nas": {"10.0.0.70"}}
+	inv := BuildInventory(hosts, queriers, facts, conflicts)
 
 	var b bytes.Buffer
 	if err := Markdown(&b, inv); err != nil {
@@ -99,14 +105,14 @@ func TestMarkdown(t *testing.T) {
 		"- **DHCP domain:** corp.local",
 		"## IP conflicts (possible ARP spoofing)",
 		"- `10.0.0.1` **(gateway!)** claimed by aa:aa:aa:aa:aa:aa, bb:bb:bb:bb:bb:bb",
-		"## Queried but unseen names",
-		"- BACKUP01", // nas is known (nas.local), so excluded
+		"## Queried but unseen names (poisoning candidates)",
+		"- `BACKUP01` — asked by 10.0.0.70", // nas is known (nas.local), so excluded
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("markdown missing %q in:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "- nas\n") {
+	if strings.Contains(out, "`nas`") {
 		t.Error("nas should be resolved (nas.local), not listed as unseen")
 	}
 }
@@ -126,7 +132,8 @@ func TestSummary(t *testing.T) {
 	conflicts := []store.IPConflict{
 		{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}},
 	}
-	Summary(&b, hosts, []string{"BACKUP01", "FILESERV"}, facts, conflicts)
+	queriers := map[string][]string{"BACKUP01": {"10.0.0.70"}, "FILESERV": {"10.0.0.70"}}
+	Summary(&b, hosts, queriers, facts, conflicts)
 	out := b.String()
 
 	for _, want := range []string{
@@ -135,7 +142,7 @@ func TestSummary(t *testing.T) {
 		"Servers: 10.0.0.60 FILESERV",
 		"Windows=1",
 		"Domain controllers: (none)",
-		"Queried but unseen names: BACKUP01", // FILESERV is known, so excluded
+		"Poisoning candidate (queried, unseen): BACKUP01 (asked by 10.0.0.70)", // FILESERV is known, so excluded
 		"Gateways: 10.0.0.1",
 		"DNS servers: 10.0.0.2",
 		"DHCP domain: corp.local",
