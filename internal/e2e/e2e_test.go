@@ -120,11 +120,11 @@ func TestOfflinePipeline(t *testing.T) {
 	swMAC, _ := net.ParseMAC("aa:bb:cc:00:00:03")
 	var lldpPayload []byte
 	for _, tlv := range [][]byte{
-		lldpTLV(1, append([]byte{4}, swMAC...)), // chassis ID = MAC
-		lldpTLV(2, append([]byte{3}, swMAC...)), // port ID = MAC
-		lldpTLV(3, []byte{0x00, 0x78}),          // TTL 120s
-		lldpTLV(5, []byte("core-sw")),           // system name
-		lldpTLV(7, []byte{0x00, 0x14, 0x00, 0x14}), // bridge+router caps
+		lldpTLV(1, append([]byte{4}, swMAC...)),                             // chassis ID = MAC
+		lldpTLV(2, append([]byte{3}, swMAC...)),                             // port ID = MAC
+		lldpTLV(3, []byte{0x00, 0x78}),                                      // TTL 120s
+		lldpTLV(5, []byte("core-sw")),                                       // system name
+		lldpTLV(7, []byte{0x00, 0x14, 0x00, 0x14}),                          // bridge+router caps
 		lldpTLV(8, []byte{0x05, 0x01, 10, 0, 0, 3, 0x02, 0, 0, 0, 1, 0x00}), // mgmt 10.0.0.3
 		lldpTLV(0, nil), // end
 	} {

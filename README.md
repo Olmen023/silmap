@@ -162,7 +162,8 @@ CGO_ENABLED=1 go build -o silmap ./cmd/silmap
 sudo ./silmap -roe configs/roe.json -live eth0
 ```
 
-Requires Go 1.22+. Live capture additionally requires libpcap and a cgo build.
+Requires Go 1.26+ (the pinned `modernc.org/sqlite` sets the floor). Live
+capture additionally requires libpcap and a cgo build.
 A `Makefile` wraps the common targets (`make build`, `make test`, `make live`).
 
 ## Example output
