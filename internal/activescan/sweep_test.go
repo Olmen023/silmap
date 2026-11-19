@@ -237,6 +237,39 @@ func TestLocalIfaceUnknown(t *testing.T) {
 	}
 }
 
+// TestLocalIfaceSuccess resolves a real interface that has an IPv4 address,
+// covering the success path. It skips when the host has no such interface.
+func TestLocalIfaceSuccess(t *testing.T) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Skipf("cannot list interfaces: %v", err)
+	}
+	for _, ifi := range ifaces {
+		addrs, err := ifi.Addrs()
+		if err != nil {
+			continue
+		}
+		hasV4 := false
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok && ipn.IP.To4() != nil {
+				hasV4 = true
+			}
+		}
+		if !hasV4 {
+			continue
+		}
+		_, ip, err := LocalIface(ifi.Name)
+		if err != nil {
+			t.Fatalf("LocalIface(%q): %v", ifi.Name, err)
+		}
+		if ip == nil || ip.To4() == nil {
+			t.Errorf("LocalIface(%q) returned no IPv4 address", ifi.Name)
+		}
+		return // one is enough
+	}
+	t.Skip("no interface with an IPv4 address to exercise the success path")
+}
+
 func TestSweepCancel(t *testing.T) {
 	r := roeFor(t, "10.0.0.0/24")
 	fs := &fakeSender{}
