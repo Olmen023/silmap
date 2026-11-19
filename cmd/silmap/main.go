@@ -103,6 +103,11 @@ func run(o options) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	// Bind the ROE capture time-box here so it applies to the active sweep too,
+	// not only to the passive capture loop: the sweep transmits, so it must not
+	// outlive the authorized window.
+	ctx, cancel := context.WithTimeout(ctx, r.MaxCaptureDuration())
+	defer cancel()
 
 	corr := core.New(st)
 	errc := make(chan error, 1)
