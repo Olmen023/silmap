@@ -122,6 +122,8 @@ func TestSummary(t *testing.T) {
 		{IP: "10.0.0.20", Vendor: "VMware"},
 		{IP: "10.0.0.60", Hostnames: []string{"FILESERV"}, Role: "server"},
 		{IP: "10.0.0.70", OS: "Windows"},
+		{IP: "10.0.0.2", Hostnames: []string{"switch01"}, Role: "network-device"},
+		{IP: "10.0.0.30", Hostnames: []string{"deskphone"}, Role: "phone"},
 	}
 	var b bytes.Buffer
 	facts := []store.NetFact{
@@ -137,9 +139,11 @@ func TestSummary(t *testing.T) {
 	out := b.String()
 
 	for _, want := range []string{
-		"3 host(s)",
+		"5 host(s)",
 		"Virtual machines: 10.0.0.20 (VMware)",
 		"Servers: 10.0.0.60 FILESERV",
+		"Network devices: 10.0.0.2 switch01",
+		"Phones: 10.0.0.30 deskphone",
 		"Windows=1",
 		"Domain controllers: (none)",
 		"Poisoning candidate (queried, unseen): BACKUP01 (asked by 10.0.0.70)", // FILESERV is known, so excluded

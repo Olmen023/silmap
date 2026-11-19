@@ -36,7 +36,8 @@ so the sensor stays below detection thresholds by construction.
 - Poisoning candidates: names hosts look up over LLMNR/NBT-NS that never
   announce, each annotated with the hosts that asked — concrete Responder /
   poisoning targets, not just a list of missing names.
-- Grouped targets summary (`-summary`): DCs, servers, VMs, an OS breakdown,
+- Grouped targets summary (`-summary`): DCs, servers, network devices, phones,
+  VMs, an OS breakdown,
   the segment infrastructure (gateways, DNS servers, domain) leaked by DHCP,
   and IP-conflict warnings (one IP on several MACs — possible ARP spoofing,
   flagged when the IP is a known gateway).
@@ -147,16 +148,21 @@ A `Makefile` wraps the common targets (`make build`, `make test`, `make live`).
 ## Example output
 
 ```
-Passive inventory — 6 host(s)
+Passive inventory — 7 host(s)
+10.0.0.3        00:11:22:00:00:03 switch01  [role=network-device]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
+10.0.0.30       00:11:22:00:00:30 deskphone  [role=phone]
 10.0.0.40       aa:bb:cc:00:00:40 TESTPC  [svc=TESTPC<00>]
 10.0.0.50       aa:bb:cc:00:00:50 nas.local  [os=Apple(80%) model=Macmini8,1 svc=afp]
 10.0.0.60       aa:bb:cc:00:00:60 FILESERV  [role=server@WORKGROUP]
 10.0.0.70       de:ad:be:ef:00:70 laptop01  [os=Windows(90%)]
 
-Summary — 6 host(s)
-  OS: Apple=1 Windows=1 unknown=4
+Summary — 7 host(s)
+  OS: Apple=1 Windows=1 unknown=5
+  Domain controllers: (none)
   Servers: 10.0.0.60 FILESERV
+  Network devices: 10.0.0.3 switch01
+  Phones: 10.0.0.30 deskphone
   Virtual machines: 10.0.0.20 (VMware)
   Gateways: 10.0.0.1
   DNS servers: 10.0.0.2

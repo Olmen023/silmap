@@ -69,7 +69,7 @@ func annotations(h model.Host) []string {
 // controllers, servers and virtual machines.
 func Summary(w io.Writer, hosts []model.Host, queriers map[string][]string, facts []store.NetFact, conflicts []store.IPConflict) {
 	osCount := map[string]int{}
-	var dcs, servers, vms []model.Host
+	var dcs, servers, netDevices, phones, vms []model.Host
 	for _, h := range hosts {
 		os := h.OS
 		if os == "" {
@@ -81,6 +81,10 @@ func Summary(w io.Writer, hosts []model.Host, queriers map[string][]string, fact
 			dcs = append(dcs, h)
 		case "server":
 			servers = append(servers, h)
+		case "network-device", "wifi-ap":
+			netDevices = append(netDevices, h)
+		case "phone":
+			phones = append(phones, h)
 		}
 		if fingerprint.IsVirtualVendor(h.Vendor) {
 			vms = append(vms, h)
@@ -90,6 +94,8 @@ func Summary(w io.Writer, hosts []model.Host, queriers map[string][]string, fact
 	fmt.Fprintf(w, "  OS: %s\n", joinCounts(osCount))
 	group(w, "Domain controllers", dcs)
 	group(w, "Servers", servers)
+	groupIfAny(w, "Network devices", netDevices)
+	groupIfAny(w, "Phones", phones)
 	group(w, "Virtual machines", vms)
 
 	// Infrastructure leaked passively by DHCP: gateways, DNS servers, domain.
@@ -184,6 +190,14 @@ func joinCounts(m map[string]int) string {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, m[k]))
 	}
 	return strings.Join(parts, " ")
+}
+
+// groupIfAny prints a group line only when it has members, for categories
+// that are often absent (network gear, phones) and would otherwise be noise.
+func groupIfAny(w io.Writer, title string, hs []model.Host) {
+	if len(hs) > 0 {
+		group(w, title, hs)
+	}
 }
 
 func group(w io.Writer, title string, hs []model.Host) {
