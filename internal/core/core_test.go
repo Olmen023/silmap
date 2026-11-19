@@ -55,6 +55,54 @@ func TestCorrelatorCorroboratesOS(t *testing.T) {
 	}
 }
 
+// TestCorrelatorInfraAndDevice covers the network-wide infrastructure fact
+// loops (gateways, DNS, domain, DHCP server, VLAN) and the device-model
+// projection (which also seeds an OS guess).
+func TestCorrelatorInfraAndDevice(t *testing.T) {
+	st := store.NewMemory()
+	c := New(st)
+	now := time.Now()
+
+	ch := make(chan model.Event, 4)
+	// DHCP ack leaking the segment infrastructure.
+	ch <- model.Event{Protocol: model.ProtoDHCP, Iface: "eth0", SrcIP: "10.0.0.70", SrcMAC: "de:ad:be:ef:00:70",
+		Routers: []string{"10.0.0.1"}, Resolvers: []string{"10.0.0.2"}, NetDomain: "corp.local",
+		DHCPServer: "10.0.0.3", Timestamp: now}
+	// CDP from a switch carrying the native VLAN and the exact platform model.
+	ch <- model.Event{Protocol: model.ProtoCDP, Iface: "eth0", SrcIP: "10.0.0.5", SrcMAC: "00:11:22:33:44:55",
+		Device: "cisco WS-C2960", Role: "network-device", VLAN: 10, Timestamp: now}
+	// mDNS device-info whose model maps to an OS family (iPhone -> iOS).
+	ch <- model.Event{Protocol: model.ProtoMDNS, Iface: "eth0", SrcIP: "10.0.0.80", SrcMAC: "aa:bb:cc:00:00:80",
+		Device: "iPhone12,1", Timestamp: now}
+	close(ch)
+
+	if err := c.Consume(ch); err != nil {
+		t.Fatal(err)
+	}
+
+	facts := map[string]string{}
+	for _, f := range st.NetFacts() {
+		facts[f.Kind] = f.Value
+	}
+	for kind, want := range map[string]string{
+		"gateway": "10.0.0.1", "dns": "10.0.0.2", "domain": "corp.local",
+		"dhcp-server": "10.0.0.3", "vlan": "10",
+	} {
+		if facts[kind] != want {
+			t.Errorf("net fact %q = %q, want %q", kind, facts[kind], want)
+		}
+	}
+
+	sw := findHost(st.Hosts(), "10.0.0.5")
+	if sw == nil || sw.Device != "cisco WS-C2960" || sw.Role != "network-device" {
+		t.Errorf("switch = %+v, want device=cisco WS-C2960 role=network-device", sw)
+	}
+	phone := findHost(st.Hosts(), "10.0.0.80")
+	if phone == nil || phone.Device != "iPhone12,1" || phone.OS != "iOS" {
+		t.Errorf("phone = %+v, want device=iPhone12,1 OS=iOS", phone)
+	}
+}
+
 // TestCorrelatorProjects feeds a stream of events through the correlator and
 // checks that hostnames, services, sources and queried names land on the
 // right places in the host graph.
