@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +79,38 @@ func TestRunOfflineJSON(t *testing.T) {
 	}
 	if len(inv.Hosts) != 1 || inv.Hosts[0].IP != "10.0.0.5" {
 		t.Errorf("hosts = %+v, want one host 10.0.0.5", inv.Hosts)
+	}
+}
+
+// TestRunMoreFormats covers the text (+summary), CSV and Markdown emit paths
+// and the SQLite persistence path, all end-to-end through run().
+func TestRunMoreFormats(t *testing.T) {
+	roe, pcap := writeROE(t), writeDemoPcap(t)
+	for _, format := range []string{"text", "csv", "md"} {
+		out := filepath.Join(t.TempDir(), "out")
+		o := options{roePath: roe, pcapPath: pcap, iface: "eth0", format: format, outFile: out, summary: true, outDir: t.TempDir()}
+		if err := run(o); err != nil {
+			t.Errorf("run(%s): %v", format, err)
+			continue
+		}
+		b, err := os.ReadFile(out)
+		if err != nil {
+			t.Errorf("run(%s): %v", format, err)
+			continue
+		}
+		if !strings.Contains(string(b), "10.0.0.5") {
+			t.Errorf("run(%s) output missing the host:\n%s", format, b)
+		}
+	}
+
+	// SQLite persistence path (buildStore with a db file).
+	db := filepath.Join(t.TempDir(), "engagement.sqlite")
+	o := options{roePath: roe, pcapPath: pcap, iface: "eth0", format: "json", outFile: filepath.Join(t.TempDir(), "o.json"), dbPath: db, outDir: t.TempDir()}
+	if err := run(o); err != nil {
+		t.Fatalf("run with -db: %v", err)
+	}
+	if _, err := os.Stat(db); err != nil {
+		t.Errorf("SQLite db not created: %v", err)
 	}
 }
 
