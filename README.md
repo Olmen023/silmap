@@ -37,7 +37,8 @@ so the sensor stays below detection thresholds by construction.
   the segment infrastructure (gateways, DNS servers, domain) leaked by DHCP,
   and IP-conflict warnings (one IP on several MACs — possible ARP spoofing,
   flagged when the IP is a known gateway).
-- Output as text, JSON or CSV, to stdout or a file.
+- Output as text, JSON, Markdown or CSV, to stdout or a file. The Markdown
+  report is engagement-ready (host table + infrastructure + conflicts).
 - SQLite persistence, one database per engagement.
 - ROE enforcement (interfaces, in-scope CIDRs, time-box, expiry) and an
   append-only audit log of every capture session.
@@ -123,8 +124,11 @@ cp configs/roe.example.json configs/roe.json     # edit for your engagement
 # grouped targets summary (DCs, servers, VMs, OS breakdown)
 ./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -summary
 
-# export the inventory (text | json | csv) to a file
+# export the inventory (text | json | md | csv) to a file
 ./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -format csv -o inventory.csv
+
+# engagement-ready Markdown report (host table + infrastructure + conflicts)
+./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -format md -o inventory.md
 
 # live capture (linux + cgo build)
 CGO_ENABLED=1 go build -o silmap ./cmd/silmap
@@ -163,7 +167,7 @@ Summary — 6 host(s)
 | `-live` | | Capture live on an interface (linux + cgo build) |
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
 | `-db` | | SQLite file to persist the inventory (default: in-memory) |
-| `-format` | `text` | Output format: `text`, `json` or `csv` |
+| `-format` | `text` | Output format: `text`, `json`, `md` or `csv` |
 | `-o` | | Write the report to a file instead of stdout |
 | `-summary` | `false` | Print a grouped targets summary after a text report |
 | `-active-arp` | `false` | OPT-IN active ARP sweep of in-scope CIDRs (sends packets; needs `-live` and a linux+cgo build) |

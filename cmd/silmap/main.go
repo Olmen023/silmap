@@ -44,7 +44,7 @@ func main() {
 	flag.StringVar(&o.pcapPath, "pcap", "", "pcap file to analyze offline")
 	flag.StringVar(&o.iface, "iface", "eth0", "interface label for offline frames (must match an ROE interface)")
 	flag.StringVar(&o.dbPath, "db", "", "SQLite file to persist the inventory (default: in-memory)")
-	flag.StringVar(&o.format, "format", "text", "output format: text, json or csv")
+	flag.StringVar(&o.format, "format", "text", "output format: text, json, md or csv")
 	flag.StringVar(&o.outFile, "o", "", "write the report to this file instead of stdout")
 	flag.BoolVar(&o.summary, "summary", false, "print a grouped targets summary after a text report")
 	flag.BoolVar(&o.activeARP, "active-arp", false, "OPT-IN active ARP sweep of in-scope CIDRs (sends packets; requires -live)")
@@ -198,6 +198,8 @@ func emit(o options, hosts []model.Host, wanted []string, facts []store.NetFact,
 	switch o.format {
 	case "json":
 		return report.JSON(w, report.BuildInventory(hosts, wanted, facts, conflicts))
+	case "md", "markdown":
+		return report.Markdown(w, report.BuildInventory(hosts, wanted, facts, conflicts))
 	case "csv":
 		return report.CSV(w, hosts)
 	default:

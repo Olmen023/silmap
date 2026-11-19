@@ -219,6 +219,102 @@ func JSON(w io.Writer, inv Inventory) error {
 	return enc.Encode(inv)
 }
 
+// Markdown writes the full inventory as a report-ready Markdown document: a
+// host table, the segment infrastructure, IP-conflict warnings and the
+// queried-but-unseen names. It is meant to drop straight into an engagement
+// write-up, so it leads with the network-wide findings an operator reports on.
+func Markdown(w io.Writer, inv Inventory) error {
+	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
+
+	p("# Passive network inventory\n\n")
+	p("%d host(s) observed, without transmitting.\n\n", len(inv.Hosts))
+
+	p("## Hosts\n\n")
+	p("| IP | MAC | Hostname | OS | Model | Vendor | Role | Services |\n")
+	p("|----|-----|----------|----|-------|--------|------|----------|\n")
+	for _, h := range inv.Hosts {
+		p("| %s | %s | %s | %s | %s | %s | %s | %s |\n",
+			cell(h.IP), cell(h.MAC), cell(strings.Join(h.Hostnames, ", ")),
+			cell(osCell(h)), cell(h.Device), cell(h.Vendor),
+			cell(roleCell(h)), cell(strings.Join(h.Services, ", ")))
+	}
+	p("\n")
+
+	// Infrastructure the segment leaked passively (DHCP), reported up front.
+	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.Domains) > 0 {
+		p("## Infrastructure\n\n")
+		mdList(w, "Gateways", inv.Gateways)
+		mdList(w, "DNS servers", inv.DNSServers)
+		mdList(w, "DHCP domain", inv.Domains)
+		p("\n")
+	}
+
+	// IPs claimed by more than one MAC: possible ARP spoofing. Flag the ones
+	// that collide with a known gateway, the highest-value impersonation.
+	if len(inv.Conflicts) > 0 {
+		gws := map[string]bool{}
+		for _, g := range inv.Gateways {
+			gws[g] = true
+		}
+		p("## IP conflicts (possible ARP spoofing)\n\n")
+		for _, c := range inv.Conflicts {
+			warn := ""
+			if gws[c.IP] {
+				warn = " **(gateway!)**"
+			}
+			p("- `%s`%s claimed by %s\n", c.IP, warn, strings.Join(c.MACs, ", "))
+		}
+		p("\n")
+	}
+
+	if len(inv.QueriedUnseen) > 0 {
+		p("## Queried but unseen names\n\n")
+		p("Names hosts looked up that never announced — candidate targets:\n\n")
+		for _, n := range inv.QueriedUnseen {
+			p("- %s\n", n)
+		}
+		p("\n")
+	}
+	return nil
+}
+
+// cell renders a table cell: a dash for empties, pipes escaped so they do not
+// break the Markdown table.
+func cell(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return strings.ReplaceAll(s, "|", "\\|")
+}
+
+func osCell(h model.Host) string {
+	if h.OS == "" {
+		return ""
+	}
+	if h.OSConfidence > 0 {
+		return fmt.Sprintf("%s (%.0f%%)", h.OS, h.OSConfidence*100)
+	}
+	return h.OS
+}
+
+func roleCell(h model.Host) string {
+	switch {
+	case h.Role != "" && h.Domain != "":
+		return h.Role + "@" + h.Domain
+	case h.Role != "":
+		return h.Role
+	case h.Domain != "":
+		return h.Domain
+	}
+	return ""
+}
+
+func mdList(w io.Writer, label string, vals []string) {
+	if len(vals) > 0 {
+		fmt.Fprintf(w, "- **%s:** %s\n", label, strings.Join(vals, ", "))
+	}
+}
+
 // CSV writes the inventory as CSV to w, one row per host. List fields are
 // joined with "|" so the file stays one row per host.
 func CSV(w io.Writer, hosts []model.Host) error {

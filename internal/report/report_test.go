@@ -69,6 +69,48 @@ func TestJSONInventory(t *testing.T) {
 	}
 }
 
+func TestMarkdown(t *testing.T) {
+	hosts := []model.Host{
+		{IP: "10.0.0.50", MAC: "aa:bb:cc:00:00:50", Hostnames: []string{"nas.local"},
+			OS: "Apple", OSConfidence: 0.8, Device: "Macmini8,1", Services: []string{"afp"}},
+		{IP: "10.0.0.60", MAC: "aa:bb:cc:00:00:60", Hostnames: []string{"FILESERV"}, Role: "server", Domain: "WORKGROUP"},
+	}
+	facts := []store.NetFact{
+		{Kind: "gateway", Value: "10.0.0.1"},
+		{Kind: "dns", Value: "10.0.0.2"},
+		{Kind: "domain", Value: "corp.local"},
+	}
+	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
+	inv := BuildInventory(hosts, []string{"BACKUP01", "nas"}, facts, conflicts)
+
+	var b bytes.Buffer
+	if err := Markdown(&b, inv); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		"# Passive network inventory",
+		"| IP | MAC | Hostname | OS | Model | Vendor | Role | Services |",
+		"| 10.0.0.50 | aa:bb:cc:00:00:50 | nas.local | Apple (80%) | Macmini8,1 | — | — | afp |",
+		"| 10.0.0.60 | aa:bb:cc:00:00:60 | FILESERV | — | — | — | server@WORKGROUP | — |",
+		"## Infrastructure",
+		"- **Gateways:** 10.0.0.1",
+		"- **DNS servers:** 10.0.0.2",
+		"- **DHCP domain:** corp.local",
+		"## IP conflicts (possible ARP spoofing)",
+		"- `10.0.0.1` **(gateway!)** claimed by aa:aa:aa:aa:aa:aa, bb:bb:bb:bb:bb:bb",
+		"## Queried but unseen names",
+		"- BACKUP01", // nas is known (nas.local), so excluded
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("markdown missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "- nas\n") {
+		t.Error("nas should be resolved (nas.local), not listed as unseen")
+	}
+}
+
 func TestSummary(t *testing.T) {
 	hosts := []model.Host{
 		{IP: "10.0.0.20", Vendor: "VMware"},
