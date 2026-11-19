@@ -212,7 +212,9 @@ Summary — 7 host(s)
 | `-live` | | Capture live on an interface (linux + cgo build) |
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
 | `-db` | | SQLite file to persist the inventory (default: in-memory) |
+| `-out` | `.` | Directory for the SQLite store and the audit log |
 | `-format` | `text` | Output format: `text`, `json`, `md` or `csv` |
+| `-json` | `false` | Shortcut for `-format json` |
 | `-o` | | Write the report to a file instead of stdout |
 | `-summary` | `false` | Print a grouped targets summary after a text report |
 | `-active-arp` | `false` | OPT-IN active ARP sweep of in-scope CIDRs (sends packets; needs `-live` and a linux+cgo build) |
