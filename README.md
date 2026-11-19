@@ -48,7 +48,9 @@ so the sensor stays below detection thresholds by construction.
 - Output as text, JSON, Markdown or CSV, to stdout or a file. The Markdown
   report is engagement-ready: it leads with a ranked "Priority targets"
   shortlist (DCs, gateways, DHCP/DNS servers, network devices, servers), then
-  the host table, infrastructure and conflicts.
+  the host table, infrastructure and conflicts. Exports are self-documenting:
+  the engagement, operator and generation time are stamped into the Markdown
+  header and the JSON `meta` object.
 - SQLite persistence, one database per engagement.
 - ROE enforcement (interfaces, in-scope CIDRs, time-box, expiry) and an
   append-only audit log of every capture session.

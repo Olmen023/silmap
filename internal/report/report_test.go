@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"silmap/internal/model"
 	"silmap/internal/store"
@@ -121,6 +122,32 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary missing %q in:\n%s", want, out)
 		}
+	}
+}
+
+func TestReportMetadata(t *testing.T) {
+	gen := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
+	inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil)
+	inv.Meta = &Meta{Engagement: "ACME-2026", Operator: "hugo", Generated: gen}
+
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if want := "_Engagement ACME-2026 · operator hugo · generated 2026-11-19T10:00:00Z_"; !strings.Contains(md.String(), want) {
+		t.Errorf("markdown missing metadata header %q in:\n%s", want, md.String())
+	}
+
+	var js bytes.Buffer
+	if err := JSON(&js, inv); err != nil {
+		t.Fatal(err)
+	}
+	var got Inventory
+	if err := json.Unmarshal(js.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Meta == nil || got.Meta.Engagement != "ACME-2026" || got.Meta.Operator != "hugo" {
+		t.Errorf("json meta = %+v, want engagement ACME-2026 / operator hugo", got.Meta)
 	}
 }
 

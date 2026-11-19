@@ -121,7 +121,8 @@ func run(o options) error {
 		return err
 	}
 
-	return emit(o, st.Hosts(), st.WantedQueriers(), st.NetFacts(), st.Conflicts())
+	meta := report.Meta{Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC()}
+	return emit(o, meta, st.Hosts(), st.WantedQueriers(), st.NetFacts(), st.Conflicts())
 }
 
 // buildSource selects the capture backend: live (linux+cgo), an offline pcap
@@ -188,7 +189,7 @@ func buildStore(dbPath string) (store.Store, error) {
 }
 
 // emit writes the inventory in the requested format, to a file or stdout.
-func emit(o options, hosts []model.Host, queriers map[string][]string, facts []store.NetFact, conflicts []store.IPConflict) error {
+func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][]string, facts []store.NetFact, conflicts []store.IPConflict) error {
 	w := io.Writer(os.Stdout)
 	if o.outFile != "" {
 		f, err := os.Create(o.outFile)
@@ -199,5 +200,6 @@ func emit(o options, hosts []model.Host, queriers map[string][]string, facts []s
 		w = f
 	}
 	inv := report.BuildInventory(hosts, queriers, facts, conflicts)
+	inv.Meta = &meta
 	return report.Render(w, o.format, inv, hosts, o.summary)
 }

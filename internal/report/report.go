@@ -214,6 +214,13 @@ func normalizeName(n string) string {
 	return strings.ToLower(strings.TrimSuffix(n, ".local"))
 }
 
+func dashIfEmpty(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}
+
 // annotateIPs renders each infrastructure IP, appending the identity of the
 // host that owns it (hostname and/or OS) when one announced itself — so a
 // gateway or DNS server that is also a discovered host is shown as such.
@@ -367,6 +374,7 @@ func group(w io.Writer, title string, hs []model.Host) {
 // (JSON) report: the host graph plus the network-wide intel that the text
 // summary surfaces — infrastructure, queried-but-unseen names and IP conflicts.
 type Inventory struct {
+	Meta          *Meta              `json:"meta,omitempty"`
 	Hosts         []model.Host       `json:"hosts"`
 	Gateways      []string           `json:"gateways,omitempty"`
 	DNSServers    []string           `json:"dns_servers,omitempty"`
@@ -375,6 +383,14 @@ type Inventory struct {
 	VLANs         []string           `json:"vlans,omitempty"`
 	QueriedUnseen []UnseenName       `json:"queried_unseen,omitempty"`
 	Conflicts     []store.IPConflict `json:"conflicts,omitempty"`
+}
+
+// Meta records which engagement produced a report and when, so the exported
+// deliverable is self-documenting.
+type Meta struct {
+	Engagement string    `json:"engagement,omitempty"`
+	Operator   string    `json:"operator,omitempty"`
+	Generated  time.Time `json:"generated_at,omitempty"`
 }
 
 // BuildInventory assembles an Inventory from a store snapshot. queriers maps
@@ -407,6 +423,10 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
 
 	p("# Passive network inventory\n\n")
+	if m := inv.Meta; m != nil && (m.Engagement != "" || m.Operator != "" || !m.Generated.IsZero()) {
+		p("_Engagement %s · operator %s · generated %s_\n\n",
+			dashIfEmpty(m.Engagement), dashIfEmpty(m.Operator), m.Generated.UTC().Format(time.RFC3339))
+	}
 	p("%d host(s) observed, without transmitting.\n\n", len(inv.Hosts))
 
 	// Priority targets first: the operator's shortlist, ranked, with the reason
