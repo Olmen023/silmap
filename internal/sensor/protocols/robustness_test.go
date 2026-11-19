@@ -8,7 +8,7 @@ import (
 )
 
 func allParsers() []sensor.Parser {
-	return []sensor.Parser{ARP{}, MDNS{}, LLMNR{}, NBTNS{}, DHCP{}, Browser{}, SSDP{}, WSD{}, LLDP{}, CDP{}, HSRP{}, VRRP{}}
+	return []sensor.Parser{ARP{}, MDNS{}, LLMNR{}, NBTNS{}, DHCP{}, Browser{}, SSDP{}, WSD{}, LLDP{}, CDP{}, HSRP{}, VRRP{}, STP{}}
 }
 
 // TestParsersDoNotPanicOnMalformedInput feeds truncated and garbage frames to

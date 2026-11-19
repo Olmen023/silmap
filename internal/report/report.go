@@ -123,6 +123,9 @@ func Summary(w io.Writer, inv Inventory) {
 	if len(inv.VLANs) > 0 {
 		fmt.Fprintf(w, "  VLANs: %s\n", strings.Join(inv.VLANs, ", "))
 	}
+	if len(inv.STPRoots) > 0 {
+		fmt.Fprintf(w, "  STP root bridge: %s\n", strings.Join(inv.STPRoots, ", "))
+	}
 
 	// IPs claimed by more than one MAC: a classic ARP-spoofing / impersonation
 	// signal, flagged especially when the IP is a known gateway.
@@ -381,6 +384,7 @@ type Inventory struct {
 	DHCPServers   []string           `json:"dhcp_servers,omitempty"`
 	Domains       []string           `json:"domains,omitempty"`
 	VLANs         []string           `json:"vlans,omitempty"`
+	STPRoots      []string           `json:"stp_roots,omitempty"`
 	QueriedUnseen []UnseenName       `json:"queried_unseen,omitempty"`
 	Conflicts     []store.IPConflict `json:"conflicts,omitempty"`
 }
@@ -404,6 +408,7 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, facts []st
 		DHCPServers:   factValues(facts, "dhcp-server"),
 		Domains:       factValues(facts, "domain"),
 		VLANs:         sortNumeric(factValues(facts, "vlan")),
+		STPRoots:      factValues(facts, "stp-root"),
 		QueriedUnseen: unresolvedNames(hosts, queriers),
 		Conflicts:     conflicts,
 	}
@@ -452,13 +457,14 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("\n")
 
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
-	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 {
+	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.STPRoots) > 0 {
 		p("## Infrastructure\n\n")
 		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv.Hosts))
 		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv.Hosts))
 		mdList(w, "DHCP servers", annotateIPs(inv.DHCPServers, inv.Hosts))
 		mdList(w, "DHCP domain", inv.Domains)
 		mdList(w, "VLANs", inv.VLANs)
+		mdList(w, "STP root bridge", inv.STPRoots)
 		p("\n")
 	}
 

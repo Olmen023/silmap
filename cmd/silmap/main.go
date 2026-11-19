@@ -99,6 +99,7 @@ func run(o options) error {
 		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
 		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
 		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.VRRP{},
+		protocols.STP{},
 	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

@@ -24,6 +24,7 @@ const (
 	ProtoCDP     Protocol = "cdp"
 	ProtoHSRP    Protocol = "hsrp"
 	ProtoVRRP    Protocol = "vrrp"
+	ProtoSTP     Protocol = "stp"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows
@@ -55,6 +56,9 @@ type Event struct {
 	// DHCPServer is the DHCP server's own IP (option 54), a high-value target
 	// (often the domain controller) distinct from the gateway it hands out.
 	DHCPServer string
+	// STPRoot is the spanning-tree root bridge ("mac (priority N)") a BPDU
+	// names: the logical center of the switched segment.
+	STPRoot string
 	// Summary is a one-line description, never full packet contents.
 	Summary string
 }

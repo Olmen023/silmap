@@ -43,6 +43,9 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if e.VLAN != 0 {
 			_ = c.store.AddNetFact("vlan", strconv.Itoa(int(e.VLAN)))
 		}
+		if e.STPRoot != "" {
+			_ = c.store.AddNetFact("stp-root", e.STPRoot)
+		}
 		if e.SrcIP == "" && e.SrcMAC == "" {
 			continue
 		}
