@@ -123,6 +123,43 @@ func TestSSDPDeviceLabel(t *testing.T) {
 	}
 }
 
+// TestParserProtocols checks every parser reports a non-empty, distinct
+// protocol name — covering the Protocol() methods and guarding the registry
+// against a duplicate or empty identifier.
+func TestParserProtocols(t *testing.T) {
+	seen := map[string]bool{}
+	for _, p := range allParsers() {
+		proto := string(p.Protocol())
+		if proto == "" {
+			t.Errorf("%T reports an empty protocol", p)
+		}
+		if seen[proto] {
+			t.Errorf("duplicate protocol identifier %q", proto)
+		}
+		seen[proto] = true
+	}
+	if len(seen) != len(allParsers()) {
+		t.Errorf("got %d distinct protocols for %d parsers", len(seen), len(allParsers()))
+	}
+}
+
+func TestBrowseOp(t *testing.T) {
+	cases := map[byte]string{
+		0x01: "host-announce",
+		0x02: "announce-request",
+		0x08: "election",
+		0x0c: "domain-announce",
+		0x0d: "master-announce",
+		0x0f: "local-master-announce",
+		0x55: "announce", // unknown opcode → generic
+	}
+	for op, want := range cases {
+		if got := browseOp(op); got != want {
+			t.Errorf("browseOp(%#x) = %q, want %q", op, got, want)
+		}
+	}
+}
+
 func TestBrowseOSVersionAndRole(t *testing.T) {
 	versions := map[[2]byte]string{
 		{5, 1}:  "Windows XP",
