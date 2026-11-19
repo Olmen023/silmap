@@ -47,3 +47,30 @@ func TestPcapFileSource(t *testing.T) {
 		t.Fatalf("read %d frames, want 3", n)
 	}
 }
+
+// TestPcapFileSourceErrors checks graceful handling of bad capture files: a
+// missing file and a file with no valid pcap header both yield no frames and
+// surface the error via Close(), rather than hanging or panicking.
+func TestPcapFileSourceErrors(t *testing.T) {
+	// Missing file.
+	miss := NewPcapFileSource(filepath.Join(t.TempDir(), "nope.pcap"), "eth0")
+	for range miss.Frames() {
+		t.Error("missing file should yield no frames")
+	}
+	if miss.Close() == nil {
+		t.Error("missing file should surface an error via Close()")
+	}
+
+	// A file that exists but is not a pcap (bad magic / truncated header).
+	bad := filepath.Join(t.TempDir(), "bad.pcap")
+	if err := os.WriteFile(bad, []byte("not a pcap file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := NewPcapFileSource(bad, "eth0")
+	for range src.Frames() {
+		t.Error("a non-pcap file should yield no frames")
+	}
+	if src.Close() == nil {
+		t.Error("a non-pcap file should surface an error via Close()")
+	}
+}
