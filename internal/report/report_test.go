@@ -135,6 +135,9 @@ func TestSummary(t *testing.T) {
 		{Kind: "dns", Value: "10.0.0.2"},
 		{Kind: "dhcp-server", Value: "10.0.0.2"},
 		{Kind: "domain", Value: "corp.local"},
+		{Kind: "vlan", Value: "20"},
+		{Kind: "vlan", Value: "2"},
+		{Kind: "vlan", Value: "10"},
 	}
 	conflicts := []store.IPConflict{
 		{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}},
@@ -156,6 +159,7 @@ func TestSummary(t *testing.T) {
 		"DNS servers: 10.0.0.2",
 		"DHCP servers: 10.0.0.2",
 		"DHCP domain: corp.local",
+		"VLANs (CDP): 2, 10, 20", // numeric sort, not lexical (2 before 10)
 		// 10.0.0.1 is a gateway, so the conflict is flagged as such.
 		"IP conflict (gateway!): 10.0.0.1 claimed by aa:aa:aa:aa:aa:aa, bb:bb:bb:bb:bb:bb",
 	} {

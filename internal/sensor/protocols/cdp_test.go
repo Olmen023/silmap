@@ -32,9 +32,10 @@ func TestCDPParse(t *testing.T) {
 	addresses := cdpTLV(0x0002, addrVal)
 	capabilities := cdpTLV(0x0004, []byte{0x00, 0x00, 0x00, 0x08}) // L2 switch
 	platform := cdpTLV(0x0006, []byte("cisco WS-C2960"))
+	nativeVLAN := cdpTLV(0x000a, []byte{0x00, 0x0a}) // native VLAN 10
 
 	cdp := []byte{0x02, 0xB4, 0x00, 0x00} // version 2, TTL 180, checksum 0
-	for _, tlv := range [][]byte{deviceID, addresses, capabilities, platform} {
+	for _, tlv := range [][]byte{deviceID, addresses, capabilities, platform, nativeVLAN} {
 		cdp = append(cdp, tlv...)
 	}
 	// LLC/SNAP header: AA AA 03 (SNAP) + OUI 00:00:0c + protocol 0x2000 (CDP).
@@ -68,6 +69,9 @@ func TestCDPParse(t *testing.T) {
 	}
 	if ev.Device != "cisco WS-C2960" {
 		t.Errorf("Device = %q, want cisco WS-C2960 (platform)", ev.Device)
+	}
+	if ev.VLAN != 10 {
+		t.Errorf("VLAN = %d, want 10 (native VLAN)", ev.VLAN)
 	}
 }
 

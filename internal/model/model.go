@@ -43,6 +43,7 @@ type Event struct {
 	OSHint  string // OS fingerprint hint (e.g. DHCP vendor class)
 	TTL     uint8  // observed IP TTL / IPv6 hop limit (0 when not an IP packet)
 	Query   string // a name the source host is querying for (LLMNR / NBT-NS)
+	VLAN    uint16 // native VLAN advertised by a switch (CDP); 0 when none
 	// Segment-level infrastructure leaked by a DHCP offer/ack (network-wide,
 	// not tied to the source host): default gateways (opt 3), DNS servers
 	// (opt 6) and the DHCP domain name (opt 15).

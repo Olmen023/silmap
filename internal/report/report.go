@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -111,6 +112,9 @@ func Summary(w io.Writer, hosts []model.Host, queriers map[string][]string, fact
 	if dom := factValues(facts, "domain"); len(dom) > 0 {
 		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(dom, ", "))
 	}
+	if vlans := sortNumeric(factValues(facts, "vlan")); len(vlans) > 0 {
+		fmt.Fprintf(w, "  VLANs (CDP): %s\n", strings.Join(vlans, ", "))
+	}
 
 	// IPs claimed by more than one MAC: a classic ARP-spoofing / impersonation
 	// signal, flagged especially when the IP is a known gateway.
@@ -168,6 +172,22 @@ func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenN
 
 func normalizeName(n string) string {
 	return strings.ToLower(strings.TrimSuffix(n, ".local"))
+}
+
+// sortNumeric returns vals sorted by integer value (so "2" precedes "10"),
+// falling back to string order for any non-numeric entry. The input is not
+// modified.
+func sortNumeric(vals []string) []string {
+	out := append([]string(nil), vals...)
+	sort.Slice(out, func(i, j int) bool {
+		ni, ei := strconv.Atoi(out[i])
+		nj, ej := strconv.Atoi(out[j])
+		if ei == nil && ej == nil {
+			return ni < nj
+		}
+		return out[i] < out[j]
+	})
+	return out
 }
 
 // factValues returns the values of the facts of a given kind, in input order
@@ -231,6 +251,7 @@ type Inventory struct {
 	DNSServers    []string           `json:"dns_servers,omitempty"`
 	DHCPServers   []string           `json:"dhcp_servers,omitempty"`
 	Domains       []string           `json:"domains,omitempty"`
+	VLANs         []string           `json:"vlans,omitempty"`
 	QueriedUnseen []UnseenName       `json:"queried_unseen,omitempty"`
 	Conflicts     []store.IPConflict `json:"conflicts,omitempty"`
 }
@@ -244,6 +265,7 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, facts []st
 		DNSServers:    factValues(facts, "dns"),
 		DHCPServers:   factValues(facts, "dhcp-server"),
 		Domains:       factValues(facts, "domain"),
+		VLANs:         sortNumeric(factValues(facts, "vlan")),
 		QueriedUnseen: unresolvedNames(hosts, queriers),
 		Conflicts:     conflicts,
 	}
@@ -278,12 +300,13 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("\n")
 
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
-	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 {
+	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 {
 		p("## Infrastructure\n\n")
 		mdList(w, "Gateways", inv.Gateways)
 		mdList(w, "DNS servers", inv.DNSServers)
 		mdList(w, "DHCP servers", inv.DHCPServers)
 		mdList(w, "DHCP domain", inv.Domains)
+		mdList(w, "VLANs (CDP)", inv.VLANs)
 		p("\n")
 	}
 

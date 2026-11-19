@@ -173,6 +173,7 @@ Summary — 7 host(s)
   DNS servers: 10.0.0.2
   DHCP servers: 10.0.0.1
   DHCP domain: corp.local
+  VLANs (CDP): 1, 10, 20
   Poisoning candidate (queried, unseen): backup01 (asked by 10.0.0.70)
 ```
 

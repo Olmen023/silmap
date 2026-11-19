@@ -51,6 +51,7 @@ func (CDP) Parse(f sensor.Frame) (*model.Event, bool) {
 		Hostname:  host,
 		Device:    strings.TrimSpace(info.Platform),
 		Role:      cdpRole(info.Capabilities),
+		VLAN:      info.NativeVLAN,
 		Summary:   "cdp " + host,
 	}, true
 }
