@@ -12,6 +12,49 @@ import (
 	"silmap/internal/store"
 )
 
+func TestReportBranches(t *testing.T) {
+	hosts := []model.Host{
+		// device + vendor + role-only + several services + corroborating sources
+		{IP: "10.0.0.8", MAC: "aa:bb:cc:00:00:08", Device: "Macmini8,1", Vendor: "Apple",
+			Role: "server", Services: []string{"afp", "smb"}, Sources: []string{"mdns", "arp"}},
+		// domain without a role → the "domain=" annotation / roleCell branch
+		{IP: "10.0.0.9", MAC: "aa:bb:cc:00:00:09", Domain: "CORP"},
+		// a domain controller whose IP is also a gateway → priorityTargets dedup
+		{IP: "10.0.0.1", MAC: "aa:bb:cc:00:00:01", Hostnames: []string{"DC01"}, Role: "dc"},
+		// a wifi AP → the wifi-ap priority/role branch
+		{IP: "10.0.0.7", MAC: "aa:bb:cc:00:00:07", Role: "wifi-ap"},
+	}
+	facts := []store.NetFact{{Kind: "gateway", Value: "10.0.0.1"}}
+	inv := BuildInventory(hosts, nil, facts, nil)
+
+	var text bytes.Buffer
+	Text(&text, hosts)
+	for _, want := range []string{"model=Macmini8,1", "vendor=Apple", "role=server", "svc=afp,smb", "via=2", "domain=CORP"} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("text missing %q in:\n%s", want, text.String())
+		}
+	}
+
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	// priorityTargets: the DC/gateway IP appears once carrying both reasons.
+	if want := "10.0.0.1 (DC01) — domain controller, gateway"; !strings.Contains(md.String(), want) {
+		t.Errorf("markdown priority targets missing %q in:\n%s", want, md.String())
+	}
+
+	// dashIfEmpty: a metadata header with an empty tool renders a dash.
+	inv.Meta = &Meta{Engagement: "E"}
+	md.Reset()
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(md.String(), "_— · engagement E · operator —") {
+		t.Errorf("empty metadata fields should render as dashes in:\n%s", md.String())
+	}
+}
+
 func TestTextShowsOSCorroboration(t *testing.T) {
 	hosts := []model.Host{
 		// Two agreeing signals → corroborated: the signals are shown.
