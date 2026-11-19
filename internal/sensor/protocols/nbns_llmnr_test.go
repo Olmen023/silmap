@@ -43,6 +43,31 @@ func TestLLMNRParse(t *testing.T) {
 	}
 }
 
+// TestLLMNRQuery checks that an LLMNR query records the queried name as a
+// signal (a poisoning candidate), not as the source host's own hostname.
+func TestLLMNRQuery(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("22:33:44:55:66:88")
+	eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfc}, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 255, SrcIP: net.IP{10, 0, 0, 31}, DstIP: net.IP{224, 0, 0, 252}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 50001, DstPort: 5355}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	dns := &layers.DNS{Questions: []layers.DNSQuestion{{Name: []byte("WPAD"), Type: layers.DNSTypeA, Class: layers.DNSClassIN}}}
+	data := serialize(t, eth, ip, udp, dns)
+
+	ev, ok := LLMNR{}.Parse(sensor.Frame{Iface: "eth0", Data: data})
+	if !ok {
+		t.Fatal("LLMNR query not parsed")
+	}
+	if ev.Query != "WPAD" {
+		t.Errorf("Query = %q, want WPAD (the looked-up name)", ev.Query)
+	}
+	if ev.Hostname != "" {
+		t.Errorf("Hostname = %q, want empty (a query is not the source's own name)", ev.Hostname)
+	}
+}
+
 // encodeNB produces a first-level-encoded 32-byte NetBIOS name field body
 // (without the leading length byte) for a 15-char name plus a suffix.
 func encodeNB(name string, suffix byte) []byte {
