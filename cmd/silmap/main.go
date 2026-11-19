@@ -130,6 +130,12 @@ func run(o options) error {
 	st2 := s.Stats()
 	fmt.Fprintf(os.Stderr, "silmap: %d frame(s) processed, %d dropped (out of scope / wrong iface), %d event(s)\n",
 		st2.Frames, st2.Dropped, st2.Events)
+	// Surface a capture read error (e.g. a truncated or corrupt pcap) as a
+	// warning: the results so far still stand, but the operator should know the
+	// capture was incomplete rather than mistake it for an empty segment.
+	if cerr := src.Close(); cerr != nil {
+		fmt.Fprintf(os.Stderr, "silmap: warning: capture source error (results may be incomplete): %v\n", cerr)
+	}
 
 	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC()}
 	return emit(o, meta, st.Hosts(), st.WantedQueriers(), st.NetFacts(), st.Conflicts())
