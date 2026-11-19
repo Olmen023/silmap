@@ -188,11 +188,35 @@ func group(w io.Writer, title string, hs []model.Host) {
 	fmt.Fprintf(w, "  %s: %s\n", title, strings.Join(labels, ", "))
 }
 
-// JSON writes the inventory as indented JSON to w.
-func JSON(w io.Writer, hosts []model.Host) error {
+// Inventory is the full passive picture of a segment, used for the structured
+// (JSON) report: the host graph plus the network-wide intel that the text
+// summary surfaces — infrastructure, queried-but-unseen names and IP conflicts.
+type Inventory struct {
+	Hosts         []model.Host       `json:"hosts"`
+	Gateways      []string           `json:"gateways,omitempty"`
+	DNSServers    []string           `json:"dns_servers,omitempty"`
+	Domains       []string           `json:"domains,omitempty"`
+	QueriedUnseen []string           `json:"queried_unseen,omitempty"`
+	Conflicts     []store.IPConflict `json:"conflicts,omitempty"`
+}
+
+// BuildInventory assembles an Inventory from a store snapshot.
+func BuildInventory(hosts []model.Host, wanted []string, facts []store.NetFact, conflicts []store.IPConflict) Inventory {
+	return Inventory{
+		Hosts:         hosts,
+		Gateways:      factValues(facts, "gateway"),
+		DNSServers:    factValues(facts, "dns"),
+		Domains:       factValues(facts, "domain"),
+		QueriedUnseen: unresolvedNames(hosts, wanted),
+		Conflicts:     conflicts,
+	}
+}
+
+// JSON writes the full inventory as indented JSON to w.
+func JSON(w io.Writer, inv Inventory) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	return enc.Encode(hosts)
+	return enc.Encode(inv)
 }
 
 // CSV writes the inventory as CSV to w, one row per host. List fields are

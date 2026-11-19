@@ -129,15 +129,15 @@ type Store interface {
 // NetFact is a network-wide infrastructure fact learned passively, e.g.
 // {"gateway", "10.0.0.1"} or {"dns", "10.0.0.2"} from a DHCP offer.
 type NetFact struct {
-	Kind  string
-	Value string
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
 }
 
 // IPConflict is an IP address observed bound to more than one MAC, a classic
 // sign of ARP spoofing / gateway impersonation (or a stale lease reassigned).
 type IPConflict struct {
-	IP   string
-	MACs []string
+	IP   string   `json:"ip"`
+	MACs []string `json:"macs"`
 }
 
 // conflictsFrom builds the IP-conflict list from a set of (ip → macs) seen

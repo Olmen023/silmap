@@ -152,7 +152,7 @@ func emit(o options, hosts []model.Host, wanted []string, facts []store.NetFact,
 	}
 	switch o.format {
 	case "json":
-		return report.JSON(w, hosts)
+		return report.JSON(w, report.BuildInventory(hosts, wanted, facts, conflicts))
 	case "csv":
 		return report.CSV(w, hosts)
 	default:

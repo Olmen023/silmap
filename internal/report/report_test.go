@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -26,6 +27,45 @@ func TestCSV(t *testing.T) {
 	}
 	if !strings.Contains(out, ",server,") {
 		t.Errorf("missing role column:\n%s", out)
+	}
+}
+
+func TestJSONInventory(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05", Hostnames: []string{"host.local"}}}
+	facts := []store.NetFact{
+		{Kind: "gateway", Value: "10.0.0.1"},
+		{Kind: "dns", Value: "10.0.0.2"},
+		{Kind: "domain", Value: "corp.local"},
+	}
+	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
+	inv := BuildInventory(hosts, []string{"BACKUP01", "host"}, facts, conflicts)
+
+	var b bytes.Buffer
+	if err := JSON(&b, inv); err != nil {
+		t.Fatal(err)
+	}
+	var got Inventory
+	if err := json.Unmarshal(b.Bytes(), &got); err != nil {
+		t.Fatalf("output is not valid JSON: %v\n%s", err, b.String())
+	}
+	if len(got.Hosts) != 1 || got.Hosts[0].IP != "10.0.0.5" {
+		t.Errorf("hosts = %+v, want one host 10.0.0.5", got.Hosts)
+	}
+	if len(got.Gateways) != 1 || got.Gateways[0] != "10.0.0.1" {
+		t.Errorf("gateways = %v, want [10.0.0.1]", got.Gateways)
+	}
+	if len(got.DNSServers) != 1 || got.DNSServers[0] != "10.0.0.2" {
+		t.Errorf("dns_servers = %v, want [10.0.0.2]", got.DNSServers)
+	}
+	if len(got.Domains) != 1 || got.Domains[0] != "corp.local" {
+		t.Errorf("domains = %v, want [corp.local]", got.Domains)
+	}
+	// "host" is known (host.local), "BACKUP01" is not → only BACKUP01 unseen.
+	if len(got.QueriedUnseen) != 1 || got.QueriedUnseen[0] != "BACKUP01" {
+		t.Errorf("queried_unseen = %v, want [BACKUP01]", got.QueriedUnseen)
+	}
+	if len(got.Conflicts) != 1 || got.Conflicts[0].IP != "10.0.0.1" || len(got.Conflicts[0].MACs) != 2 {
+		t.Errorf("conflicts = %+v, want one on 10.0.0.1 with 2 MACs", got.Conflicts)
 	}
 }
 
