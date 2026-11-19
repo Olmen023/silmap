@@ -35,6 +35,7 @@ func TestJSONInventory(t *testing.T) {
 	facts := []store.NetFact{
 		{Kind: "gateway", Value: "10.0.0.1"},
 		{Kind: "dns", Value: "10.0.0.2"},
+		{Kind: "dhcp-server", Value: "10.0.0.2"},
 		{Kind: "domain", Value: "corp.local"},
 	}
 	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
@@ -57,6 +58,9 @@ func TestJSONInventory(t *testing.T) {
 	}
 	if len(got.DNSServers) != 1 || got.DNSServers[0] != "10.0.0.2" {
 		t.Errorf("dns_servers = %v, want [10.0.0.2]", got.DNSServers)
+	}
+	if len(got.DHCPServers) != 1 || got.DHCPServers[0] != "10.0.0.2" {
+		t.Errorf("dhcp_servers = %v, want [10.0.0.2]", got.DHCPServers)
 	}
 	if len(got.Domains) != 1 || got.Domains[0] != "corp.local" {
 		t.Errorf("domains = %v, want [corp.local]", got.Domains)
@@ -129,6 +133,7 @@ func TestSummary(t *testing.T) {
 	facts := []store.NetFact{
 		{Kind: "gateway", Value: "10.0.0.1"},
 		{Kind: "dns", Value: "10.0.0.2"},
+		{Kind: "dhcp-server", Value: "10.0.0.2"},
 		{Kind: "domain", Value: "corp.local"},
 	}
 	conflicts := []store.IPConflict{
@@ -149,6 +154,7 @@ func TestSummary(t *testing.T) {
 		"Poisoning candidate (queried, unseen): BACKUP01 (asked by 10.0.0.70)", // FILESERV is known, so excluded
 		"Gateways: 10.0.0.1",
 		"DNS servers: 10.0.0.2",
+		"DHCP servers: 10.0.0.2",
 		"DHCP domain: corp.local",
 		// 10.0.0.1 is a gateway, so the conflict is flagged as such.
 		"IP conflict (gateway!): 10.0.0.1 claimed by aa:aa:aa:aa:aa:aa, bb:bb:bb:bb:bb:bb",

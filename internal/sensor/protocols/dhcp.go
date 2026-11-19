@@ -58,17 +58,18 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 	return &model.Event{
-		Timestamp: f.Time,
-		Protocol:  model.ProtoDHCP,
-		Iface:     f.Iface,
-		SrcIP:     ip,
-		SrcMAC:    mac,
-		Hostname:  dhcpOpt(&d, layers.DHCPOptHostname),
-		OSHint:    dhcpOpt(&d, layers.DHCPOptClassID),
-		Routers:   dhcpIPs(&d, layers.DHCPOptRouter),
-		Resolvers: dhcpIPs(&d, layers.DHCPOptDNS),
-		NetDomain: dhcpOpt(&d, layers.DHCPOptDomainName),
-		Summary:   "dhcp " + dhcpMsgType(&d),
+		Timestamp:  f.Time,
+		Protocol:   model.ProtoDHCP,
+		Iface:      f.Iface,
+		SrcIP:      ip,
+		SrcMAC:     mac,
+		Hostname:   dhcpOpt(&d, layers.DHCPOptHostname),
+		OSHint:     dhcpOpt(&d, layers.DHCPOptClassID),
+		Routers:    dhcpIPs(&d, layers.DHCPOptRouter),
+		Resolvers:  dhcpIPs(&d, layers.DHCPOptDNS),
+		NetDomain:  dhcpOpt(&d, layers.DHCPOptDomainName),
+		DHCPServer: first(dhcpIPs(&d, layers.DHCPOptServerID)),
+		Summary:    "dhcp " + dhcpMsgType(&d),
 	}, true
 }
 
@@ -90,6 +91,14 @@ func dhcpIPs(d *layers.DHCPv4, t layers.DHCPOpt) []string {
 		return out
 	}
 	return nil
+}
+
+// first returns the first element of s, or "" when s is empty.
+func first(s []string) string {
+	if len(s) > 0 {
+		return s[0]
+	}
+	return ""
 }
 
 func dhcpOpt(d *layers.DHCPv4, t layers.DHCPOpt) string {

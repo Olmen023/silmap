@@ -49,6 +49,9 @@ type Event struct {
 	Routers   []string
 	Resolvers []string
 	NetDomain string
+	// DHCPServer is the DHCP server's own IP (option 54), a high-value target
+	// (often the domain controller) distinct from the gateway it hands out.
+	DHCPServer string
 	// Summary is a one-line description, never full packet contents.
 	Summary string
 }

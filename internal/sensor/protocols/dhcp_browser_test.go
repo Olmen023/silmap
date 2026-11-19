@@ -75,6 +75,7 @@ func TestDHCPInfrastructure(t *testing.T) {
 			layers.NewDHCPOption(layers.DHCPOptRouter, routers),
 			layers.NewDHCPOption(layers.DHCPOptDNS, dns),
 			layers.NewDHCPOption(layers.DHCPOptDomainName, []byte("corp.local")),
+			layers.NewDHCPOption(layers.DHCPOptServerID, net.IP{10, 0, 0, 1}.To4()),
 		},
 	}
 	data := serialize(t, eth, ip, udp, dhcp)
@@ -91,6 +92,9 @@ func TestDHCPInfrastructure(t *testing.T) {
 	}
 	if ev.NetDomain != "corp.local" {
 		t.Errorf("NetDomain = %q, want corp.local", ev.NetDomain)
+	}
+	if ev.DHCPServer != "10.0.0.1" {
+		t.Errorf("DHCPServer = %q, want 10.0.0.1 (option 54)", ev.DHCPServer)
 	}
 }
 

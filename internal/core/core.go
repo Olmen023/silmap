@@ -37,6 +37,9 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if e.NetDomain != "" {
 			_ = c.store.AddNetFact("domain", e.NetDomain)
 		}
+		if e.DHCPServer != "" {
+			_ = c.store.AddNetFact("dhcp-server", e.DHCPServer)
+		}
 		if e.SrcIP == "" && e.SrcMAC == "" {
 			continue
 		}

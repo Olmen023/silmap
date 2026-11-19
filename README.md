@@ -39,7 +39,8 @@ so the sensor stays below detection thresholds by construction.
   poisoning targets, not just a list of missing names.
 - Grouped targets summary (`-summary`): DCs, servers, network devices, phones,
   VMs, an OS breakdown,
-  the segment infrastructure (gateways, DNS servers, domain) leaked by DHCP,
+  the segment infrastructure (gateways, DNS servers, the DHCP server itself and
+  the domain) leaked by DHCP,
   and IP-conflict warnings (one IP on several MACs — possible ARP spoofing,
   flagged when the IP is a known gateway).
 - Output as text, JSON, Markdown or CSV, to stdout or a file. The Markdown
@@ -170,6 +171,7 @@ Summary — 7 host(s)
   Virtual machines: 10.0.0.20 (VMware)
   Gateways: 10.0.0.1
   DNS servers: 10.0.0.2
+  DHCP servers: 10.0.0.1
   DHCP domain: corp.local
   Poisoning candidate (queried, unseen): backup01 (asked by 10.0.0.70)
 ```

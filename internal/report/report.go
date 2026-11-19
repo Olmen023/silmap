@@ -105,6 +105,9 @@ func Summary(w io.Writer, hosts []model.Host, queriers map[string][]string, fact
 	if dns := factValues(facts, "dns"); len(dns) > 0 {
 		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(dns, ", "))
 	}
+	if dhcp := factValues(facts, "dhcp-server"); len(dhcp) > 0 {
+		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(dhcp, ", "))
+	}
 	if dom := factValues(facts, "domain"); len(dom) > 0 {
 		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(dom, ", "))
 	}
@@ -226,6 +229,7 @@ type Inventory struct {
 	Hosts         []model.Host       `json:"hosts"`
 	Gateways      []string           `json:"gateways,omitempty"`
 	DNSServers    []string           `json:"dns_servers,omitempty"`
+	DHCPServers   []string           `json:"dhcp_servers,omitempty"`
 	Domains       []string           `json:"domains,omitempty"`
 	QueriedUnseen []UnseenName       `json:"queried_unseen,omitempty"`
 	Conflicts     []store.IPConflict `json:"conflicts,omitempty"`
@@ -238,6 +242,7 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, facts []st
 		Hosts:         hosts,
 		Gateways:      factValues(facts, "gateway"),
 		DNSServers:    factValues(facts, "dns"),
+		DHCPServers:   factValues(facts, "dhcp-server"),
 		Domains:       factValues(facts, "domain"),
 		QueriedUnseen: unresolvedNames(hosts, queriers),
 		Conflicts:     conflicts,
@@ -273,10 +278,11 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("\n")
 
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
-	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.Domains) > 0 {
+	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 {
 		p("## Infrastructure\n\n")
 		mdList(w, "Gateways", inv.Gateways)
 		mdList(w, "DNS servers", inv.DNSServers)
+		mdList(w, "DHCP servers", inv.DHCPServers)
 		mdList(w, "DHCP domain", inv.Domains)
 		p("\n")
 	}
