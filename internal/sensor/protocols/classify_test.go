@@ -1,0 +1,151 @@
+package protocols
+
+import (
+	"testing"
+
+	"github.com/google/gopacket/layers"
+)
+
+// These exercise the pure classification helpers each parser relies on, across
+// their branches, independently of frame decoding.
+
+func TestServiceLabel(t *testing.T) {
+	cases := map[string]string{
+		"_afpovertcp._tcp.local":  "afp",
+		"_smb._tcp.local":         "smb",
+		"_ssh._tcp.local":         "ssh",
+		"_sftp-ssh._tcp.local":    "ssh",
+		"_airplay._tcp.local":     "airplay",
+		"_raop._tcp.local":        "raop",
+		"_googlecast._tcp.local":  "googlecast",
+		"_ipp._tcp.local":         "printer",
+		"_pdl-datastream._tcp":    "printer",
+		"_device-info._tcp.local": "device-info",
+		"_companion-link._tcp":    "apple-companion",
+		"_hap._tcp.local":         "homekit",
+		"_workstation._tcp.local": "workstation",
+		"_rfb._tcp.local":         "vnc",
+		"_http._tcp.local":        "http",
+		"_custom._tcp.local":      "custom", // generic leading token
+		"host.local":              "",       // not a service type
+		"":                        "",
+	}
+	for in, want := range cases {
+		if got := serviceLabel(in); got != want {
+			t.Errorf("serviceLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestLLDPRole(t *testing.T) {
+	cases := []struct {
+		caps layers.LLDPCapabilities
+		want string
+	}{
+		{layers.LLDPCapabilities{Router: true}, "network-device"},
+		{layers.LLDPCapabilities{Bridge: true}, "network-device"},
+		{layers.LLDPCapabilities{WLANAP: true}, "wifi-ap"},
+		{layers.LLDPCapabilities{Phone: true}, "phone"},
+		{layers.LLDPCapabilities{StationOnly: true}, "workstation"},
+		{layers.LLDPCapabilities{}, ""},
+	}
+	for _, c := range cases {
+		// Enabled caps preferred; also check the system-cap fallback.
+		if got := lldpRole(layers.LLDPSysCapabilities{EnabledCap: c.caps}); got != c.want {
+			t.Errorf("lldpRole(enabled %+v) = %q, want %q", c.caps, got, c.want)
+		}
+		if got := lldpRole(layers.LLDPSysCapabilities{SystemCap: c.caps}); got != c.want {
+			t.Errorf("lldpRole(system %+v) = %q, want %q", c.caps, got, c.want)
+		}
+	}
+}
+
+func TestCDPRole(t *testing.T) {
+	cases := []struct {
+		caps layers.CDPCapabilities
+		want string
+	}{
+		{layers.CDPCapabilities{L3Router: true}, "network-device"},
+		{layers.CDPCapabilities{L2Switch: true}, "network-device"},
+		{layers.CDPCapabilities{TBBridge: true}, "network-device"},
+		{layers.CDPCapabilities{IsPhone: true}, "phone"},
+		{layers.CDPCapabilities{IsHost: true}, "workstation"},
+		{layers.CDPCapabilities{}, ""},
+	}
+	for _, c := range cases {
+		if got := cdpRole(c.caps); got != c.want {
+			t.Errorf("cdpRole(%+v) = %q, want %q", c.caps, got, c.want)
+		}
+	}
+}
+
+func TestWSDLabelAndAction(t *testing.T) {
+	labels := map[string]string{
+		"wprt:PrintDeviceType": "printer",
+		"scan:ScannerType":     "scanner",
+		"NetworkVideoDevice":   "camera",
+		"pub:Computer":         "wsd-computer",
+		"wsdp:Device":          "wsd-device",
+		"":                     "",
+	}
+	for in, want := range labels {
+		if got := wsdLabel(in); got != want {
+			t.Errorf("wsdLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+	actions := map[string]string{
+		"a/hello":          "hello",
+		"a/bye":            "bye",
+		"x probematch y":   "probematch",
+		"x resolvematch y": "resolvematch",
+		"nothing":          "",
+	}
+	for in, want := range actions {
+		if got := wsdAction(in); got != want {
+			t.Errorf("wsdAction(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSSDPDeviceLabel(t *testing.T) {
+	cases := map[string]string{
+		"urn:schemas-upnp-org:device:MediaServer:1":           "dlna-mediaserver",
+		"urn:schemas-upnp-org:device:MediaRenderer:1":         "dlna-renderer",
+		"urn:schemas-upnp-org:device:InternetGatewayDevice:1": "igd-router",
+		"urn:schemas-upnp-org:device:Printer:1":               "printer",
+		"urn:schemas-upnp-org:device:Basic:1":                 "upnp",
+		"":                                                    "",
+	}
+	for in, want := range cases {
+		if got := ssdpDeviceLabel(in); got != want {
+			t.Errorf("ssdpDeviceLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestBrowseOSVersionAndRole(t *testing.T) {
+	versions := map[[2]byte]string{
+		{5, 1}:  "Windows XP",
+		{6, 1}:  "Windows 7 / Server 2008 R2",
+		{10, 0}: "Windows 10/11 / Server 2016+",
+		{7, 9}:  "Windows 7.9", // unknown -> numeric
+		{0, 0}:  "",            // absent
+	}
+	for v, want := range versions {
+		if got := browseOSVersion(v[0], v[1]); got != want {
+			t.Errorf("browseOSVersion(%d,%d) = %q, want %q", v[0], v[1], got, want)
+		}
+	}
+	roles := map[uint32]string{
+		0x00000010: "dc",          // domain controller
+		0x00000020: "dc",          // backup domain controller
+		0x00000002: "server",      // server
+		0x00000001: "workstation", // workstation
+		0x00000000: "",            // nothing
+	}
+	for flags, want := range roles {
+		if got := serverTypeRole(flags); got != want {
+			t.Errorf("serverTypeRole(%#x) = %q, want %q", flags, got, want)
+		}
+	}
+}
