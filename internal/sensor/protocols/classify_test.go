@@ -1,10 +1,57 @@
 package protocols
 
 import (
+	"net"
 	"testing"
 
 	"github.com/google/gopacket/layers"
 )
+
+func TestLLDPMgmtIP(t *testing.T) {
+	v4 := lldpMgmtIP(layers.LLDPMgmtAddress{Subtype: layers.IANAAddressFamilyIPV4, Address: []byte{10, 0, 0, 2}})
+	if v4 != "10.0.0.2" {
+		t.Errorf("IPv4 mgmt = %q, want 10.0.0.2", v4)
+	}
+	v6addr := net.ParseIP("fe80::1").To16()
+	v6 := lldpMgmtIP(layers.LLDPMgmtAddress{Subtype: layers.IANAAddressFamilyIPV6, Address: []byte(v6addr)})
+	if v6 != "fe80::1" {
+		t.Errorf("IPv6 mgmt = %q, want fe80::1", v6)
+	}
+	// Wrong length and unknown family yield "".
+	if got := lldpMgmtIP(layers.LLDPMgmtAddress{Subtype: layers.IANAAddressFamilyIPV4, Address: []byte{1, 2}}); got != "" {
+		t.Errorf("malformed IPv4 mgmt = %q, want empty", got)
+	}
+	if got := lldpMgmtIP(layers.LLDPMgmtAddress{Subtype: layers.IANAAddressFamilyDNS}); got != "" {
+		t.Errorf("non-IP mgmt = %q, want empty", got)
+	}
+}
+
+func TestMDNSHostnameAndService(t *testing.T) {
+	// firstHostname prefers an A/AAAA record over other answers and questions.
+	d := &layers.DNS{
+		Questions: []layers.DNSQuestion{{Name: []byte("_afpovertcp._tcp.local")}},
+		Answers: []layers.DNSResourceRecord{
+			{Name: []byte("_afpovertcp._tcp.local"), Type: layers.DNSTypePTR},
+			{Name: []byte("nas.local"), Type: layers.DNSTypeA},
+		},
+	}
+	if got := firstHostname(d); got != "nas.local" {
+		t.Errorf("firstHostname = %q, want nas.local (A record preferred)", got)
+	}
+	if got := mdnsService(d); got != "afp" {
+		t.Errorf("mdnsService = %q, want afp (from the question)", got)
+	}
+
+	// Falls back to the first question name when there is no A/AAAA answer.
+	q := &layers.DNS{Questions: []layers.DNSQuestion{{Name: []byte("host.local")}}}
+	if got := firstHostname(q); got != "host.local" {
+		t.Errorf("firstHostname(question-only) = %q, want host.local", got)
+	}
+	// No names at all → empty.
+	if got := firstHostname(&layers.DNS{}); got != "" {
+		t.Errorf("firstHostname(empty) = %q, want empty", got)
+	}
+}
 
 // These exercise the pure classification helpers each parser relies on, across
 // their branches, independently of frame decoding.
