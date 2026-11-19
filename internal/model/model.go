@@ -21,6 +21,7 @@ const (
 	ProtoSSDP    Protocol = "ssdp"
 	ProtoWSD     Protocol = "wsd"
 	ProtoLLDP    Protocol = "lldp"
+	ProtoCDP     Protocol = "cdp"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows

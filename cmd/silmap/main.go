@@ -95,7 +95,7 @@ func run(o options) error {
 	s := sensor.New(r, src, audit,
 		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
 		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
-		protocols.WSD{}, protocols.LLDP{},
+		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{},
 	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

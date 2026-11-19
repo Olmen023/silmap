@@ -24,9 +24,10 @@ so the sensor stays below detection thresholds by construction.
 
 ## Features
 
-- Nine passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
-  SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts) and LLDP
-  (switches, routers and VoIP phones: system name, management IP, capabilities).
+- Ten passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+  SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
+  (switches, routers and VoIP phones: system name, management IP, capabilities;
+  CDP also carries the exact platform/model string).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types and the initial
   IP TTL; independent signals that agree corroborate and raise confidence), and
@@ -84,7 +85,10 @@ classifies the sender from the `<Types>` element (computer / printer / scanner
 / camera). A ninth, **LLDP** (EtherType 0x88cc), reads the Link Layer Discovery
 frames switches, routers and VoIP phones multicast at L2 — recovering the
 device's system name, its management IP and its role (network-device / phone /
-workstation) from the advertised capabilities.
+workstation) from the advertised capabilities. A tenth, **CDP** (Cisco
+Discovery Protocol, SNAP 0x2000), reads the equivalent Cisco L2 announcements
+and additionally recovers the exact platform/model string (e.g. `cisco
+WS-C2960`).
 
 Parsers implemented: **ARP** (host IP+MAC), **mDNS** and **LLMNR** (hostnames),
 **NBT-NS** (NetBIOS names + service suffix), **DHCP** (hostname + vendor/OS hint
