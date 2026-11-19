@@ -16,6 +16,7 @@ import (
 	"github.com/google/gopacket/pcapgo"
 
 	"silmap/internal/core"
+	"silmap/internal/model"
 	"silmap/internal/roe"
 	"silmap/internal/sensor"
 	"silmap/internal/sensor/protocols"
@@ -134,6 +135,20 @@ func TestOfflinePipeline(t *testing.T) {
 		gopacket.Payload(lldpPayload),
 	)
 
+	// HSRP Hello from the active router (real IP 10.0.0.2) announcing the
+	// virtual gateway 10.0.0.1. Exercises the HSRP parser and the virtual-IP →
+	// gateway infrastructure-fact path end-to-end.
+	rtrMAC, _ := net.ParseMAC("00:00:0c:07:ac:0a")
+	hsrpIP := &layers.IPv4{Version: 4, TTL: 1, SrcIP: net.IP{10, 0, 0, 2}, DstIP: net.IP{224, 0, 0, 2}, Protocol: layers.IPProtocolUDP}
+	hsrpUDP := &layers.UDP{SrcPort: 1985, DstPort: 1985}
+	_ = hsrpUDP.SetNetworkLayerForChecksum(hsrpIP)
+	hsrpPDU := append([]byte{0x00, 0x00, 0x10, 0x03, 0x0a, 0x78, 0x0a, 0x00}, []byte("cisco\x00\x00\x00")...)
+	hsrpPDU = append(hsrpPDU, 10, 0, 0, 1) // virtual IP
+	hsrpFrame := serialize(t,
+		&layers.Ethernet{SrcMAC: rtrMAC, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x02}, EthernetType: layers.EthernetTypeIPv4},
+		hsrpIP, hsrpUDP, gopacket.Payload(hsrpPDU),
+	)
+
 	// An out-of-scope ARP that must be dropped.
 	badMAC, _ := net.ParseMAC("de:ad:be:ef:00:99")
 	badFrame := serialize(t,
@@ -143,7 +158,7 @@ func TestOfflinePipeline(t *testing.T) {
 			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{192, 168, 1, 1}.To4()},
 	)
 
-	pcap := writePcap(t, arpFrame, mdnsFrame, ssdpFrame, lldpFrame, badFrame)
+	pcap := writePcap(t, arpFrame, mdnsFrame, ssdpFrame, lldpFrame, hsrpFrame, badFrame)
 
 	r := loadROE(t)
 	audit, err := sensor.NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
@@ -157,7 +172,7 @@ func TestOfflinePipeline(t *testing.T) {
 	s := sensor.New(r, src, audit,
 		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
 		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
-		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{},
+		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{},
 	)
 
 	go func() { _ = s.Run(context.Background()) }()
@@ -167,16 +182,20 @@ func TestOfflinePipeline(t *testing.T) {
 	}
 
 	hosts := st.Hosts()
-	if len(hosts) != 3 {
-		t.Fatalf("got %d hosts, want 3 (out-of-scope dropped, same MAC merged): %+v", len(hosts), hosts)
+	if len(hosts) != 4 {
+		t.Fatalf("got %d hosts, want 4 (out-of-scope dropped, same MAC merged): %+v", len(hosts), hosts)
+	}
+	byIP := func(ip string) model.Host {
+		for _, h := range hosts {
+			if h.IP == ip {
+				return h
+			}
+		}
+		t.Fatalf("host %s not found in %+v", ip, hosts)
+		return model.Host{}
 	}
 
-	// hosts are sorted by IP: 10.0.0.3 (lldp switch), 10.0.0.5 (arp+mdns),
-	// then 10.0.0.90 (ssdp).
-	sw := hosts[0]
-	if sw.IP != "10.0.0.3" {
-		t.Errorf("switch IP = %q, want 10.0.0.3", sw.IP)
-	}
+	sw := byIP("10.0.0.3") // the LLDP switch
 	if len(sw.Hostnames) != 1 || sw.Hostnames[0] != "core-sw" {
 		t.Errorf("switch hostnames = %v, want [core-sw]", sw.Hostnames)
 	}
@@ -187,10 +206,7 @@ func TestOfflinePipeline(t *testing.T) {
 		t.Errorf("switch sources = %v, want [lldp]", sw.Sources)
 	}
 
-	h := hosts[1]
-	if h.IP != "10.0.0.5" {
-		t.Errorf("IP = %q, want 10.0.0.5", h.IP)
-	}
+	h := byIP("10.0.0.5") // arp + mdns
 	if len(h.Hostnames) != 1 || h.Hostnames[0] != "host.local" {
 		t.Errorf("hostnames = %v, want [host.local]", h.Hostnames)
 	}
@@ -198,15 +214,27 @@ func TestOfflinePipeline(t *testing.T) {
 		t.Errorf("sources = %v, want arp+mdns", h.Sources)
 	}
 
-	ssdpHost := hosts[2]
-	if ssdpHost.IP != "10.0.0.90" {
-		t.Errorf("SSDP host IP = %q, want 10.0.0.90", ssdpHost.IP)
-	}
+	ssdpHost := byIP("10.0.0.90")
 	if len(ssdpHost.Services) != 1 || ssdpHost.Services[0] != "dlna-mediaserver" {
 		t.Errorf("SSDP host services = %v, want [dlna-mediaserver]", ssdpHost.Services)
 	}
 	if len(ssdpHost.Sources) != 1 || ssdpHost.Sources[0] != "ssdp" {
 		t.Errorf("SSDP host sources = %v, want [ssdp]", ssdpHost.Sources)
+	}
+
+	// The HSRP router announced itself and the virtual gateway.
+	rtr := byIP("10.0.0.2")
+	if rtr.Role != "network-device" || len(rtr.Sources) != 1 || rtr.Sources[0] != "hsrp" {
+		t.Errorf("router = {role:%q sources:%v}, want network-device / [hsrp]", rtr.Role, rtr.Sources)
+	}
+	gw := false
+	for _, f := range st.NetFacts() {
+		if f.Kind == "gateway" && f.Value == "10.0.0.1" {
+			gw = true
+		}
+	}
+	if !gw {
+		t.Errorf("HSRP virtual IP 10.0.0.1 missing from net facts: %+v", st.NetFacts())
 	}
 	// The SERVER header ("Linux") is a stronger OS signal than the initial TTL,
 	// so corroboration keeps Linux.
