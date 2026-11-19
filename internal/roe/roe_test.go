@@ -1,0 +1,120 @@
+package roe
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// write drops content into a temp ROE file and returns its path.
+func write(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "roe.json")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A valid ROE that expires far in the future.
+const validROE = `{
+  "engagement": "ACME-2026",
+  "operator": "hugo",
+  "interfaces": ["eth0", "eth1"],
+  "in_scope_cidrs": ["10.0.0.0/24", "192.168.1.0/24"],
+  "max_capture_minutes": 30,
+  "expires_at": "2099-12-31T23:59:59Z"
+}`
+
+func TestLoadValid(t *testing.T) {
+	r, err := Load(write(t, validROE))
+	if err != nil {
+		t.Fatalf("valid ROE rejected: %v", err)
+	}
+	if r.Engagement != "ACME-2026" || r.Operator != "hugo" {
+		t.Errorf("fields = %q/%q, want ACME-2026/hugo", r.Engagement, r.Operator)
+	}
+	if r.MaxCaptureDuration() != 30*time.Minute {
+		t.Errorf("MaxCaptureDuration = %v, want 30m", r.MaxCaptureDuration())
+	}
+}
+
+// TestValidateFailClosed checks that every missing-required-field variant and
+// an expired engagement are rejected: the gate fails closed.
+func TestValidateFailClosed(t *testing.T) {
+	cases := map[string]string{
+		"missing engagement": `{"operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`,
+		"missing operator":   `{"engagement":"E","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`,
+		"no interfaces":      `{"engagement":"E","operator":"h","interfaces":[],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`,
+		"no cidrs":           `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":[],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`,
+		"zero minutes":       `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":0,"expires_at":"2099-12-31T23:59:59Z"}`,
+		"no expiry":          `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30}`,
+		"expired":            `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2000-01-01T00:00:00Z"}`,
+	}
+	for name, body := range cases {
+		if _, err := Load(write(t, body)); err == nil {
+			t.Errorf("%s: expected ROE to be rejected, but Load succeeded", name)
+		}
+	}
+}
+
+func TestInvalidCIDRRejected(t *testing.T) {
+	body := `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["not-a-cidr"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`
+	if _, err := Load(write(t, body)); err == nil {
+		t.Error("expected an invalid CIDR to be rejected at compile time")
+	}
+}
+
+func TestMalformedJSONAndMissingFile(t *testing.T) {
+	if _, err := Load(write(t, `{not json`)); err == nil {
+		t.Error("malformed JSON should be rejected")
+	}
+	if _, err := Load(filepath.Join(t.TempDir(), "does-not-exist.json")); err == nil {
+		t.Error("a missing ROE file should be an error")
+	}
+}
+
+func TestInScope(t *testing.T) {
+	r, err := Load(write(t, validROE))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []string{"10.0.0.1", "10.0.0.254", "192.168.1.50"}
+	out := []string{"10.0.1.1", "192.168.2.1", "8.8.8.8"}
+	for _, s := range in {
+		if !r.InScope(net.ParseIP(s)) {
+			t.Errorf("InScope(%s) = false, want true", s)
+		}
+	}
+	for _, s := range out {
+		if r.InScope(net.ParseIP(s)) {
+			t.Errorf("InScope(%s) = true, want false", s)
+		}
+	}
+}
+
+func TestInterfaceAllowed(t *testing.T) {
+	r, err := Load(write(t, validROE))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.InterfaceAllowed("eth0") || !r.InterfaceAllowed("eth1") {
+		t.Error("authorized interfaces eth0/eth1 should be allowed")
+	}
+	if r.InterfaceAllowed("eth2") || r.InterfaceAllowed("") {
+		t.Error("unauthorized interface should be rejected")
+	}
+}
+
+func TestExpired(t *testing.T) {
+	r := &ROE{ExpiresAt: time.Now().Add(-time.Hour)}
+	if !r.Expired() {
+		t.Error("a past expiry should report Expired() == true")
+	}
+	r.ExpiresAt = time.Now().Add(time.Hour)
+	if r.Expired() {
+		t.Error("a future expiry should report Expired() == false")
+	}
+}
