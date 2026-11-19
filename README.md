@@ -3,8 +3,8 @@
 Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
-Windows Browser protocol — and correlates it into a host graph, **without
-ever putting a packet on the wire**.
+Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP and HSRP — and
+correlates it into a host graph, **without ever putting a packet on the wire**.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
 > Rules of Engagement file that pins it to specific interfaces and in-scope
@@ -75,7 +75,7 @@ sensor (capture + scope guard, passive-only)  ──events──▶  core (corre
 - `internal/store`  — persistence; SQLite schema is pinned, in-memory impl
   runs today.
 - `internal/core`   — correlates events into the host graph.
-- `internal/report` — renders the inventory (text / JSON).
+- `internal/report` — renders the inventory (text / JSON / Markdown / CSV).
 
 ## Status
 
@@ -87,29 +87,33 @@ the `PacketSource` seam:
 - **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
   (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
 
-An eighth parser, **WS-Discovery** (UDP 3702), reads the SOAP announcements
-Windows Function Discovery, printers, NAS boxes and IP cameras multicast, and
-classifies the sender from the `<Types>` element (computer / printer / scanner
-/ camera). A ninth, **LLDP** (EtherType 0x88cc), reads the Link Layer Discovery
-frames switches, routers and VoIP phones multicast at L2 — recovering the
-device's system name, its management IP and its role (network-device / phone /
-workstation) from the advertised capabilities. A tenth, **CDP** (Cisco
-Discovery Protocol, SNAP 0x2000), reads the equivalent Cisco L2 announcements
-and additionally recovers the exact platform/model string (e.g. `cisco
-WS-C2960`).
+Eleven passive parsers feed the correlator:
 
-Parsers implemented: **ARP** (host IP+MAC), **mDNS** and **LLMNR** (hostnames),
-**NBT-NS** (NetBIOS names + service suffix, classifying the suffix: 1b/1c → a
-domain controller announcing its domain, 20 → a file server), **DHCP** (hostname + vendor/OS hint
-+ MAC→IP binding) and **Browser** (announcing host + dc/server/workstation
-role). The correlator projects hostnames, services, domain/role, a normalized
-OS family with a confidence score, and the NIC vendor from the MAC OUI
+- **ARP** — host IP + MAC (liveness).
+- **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
+- **NBT-NS** — NetBIOS names, classifying the service suffix (1b/1c → a domain
+  controller announcing its domain, 20 → a file server).
+- **DHCP** — hostname, vendor/OS hint, MAC→IP binding, and the segment's
+  gateways, DNS servers, DHCP server and domain.
+- **Browser** — the announcing host, its dc/server/workstation role and its
+  Windows version.
+- **SSDP/UPnP** — media servers, routers (IGD), printers and generic UPnP.
+- **WS-Discovery** (UDP 3702) — SOAP announcements from Windows Function
+  Discovery, printers, NAS boxes and IP cameras, classified by `<Types>`.
+- **LLDP** (EtherType 0x88cc) — switch/router/phone system name, management IP
+  and role from the advertised capabilities.
+- **CDP** (SNAP 0x2000) — the Cisco equivalent, plus the exact platform/model
+  string (e.g. `cisco WS-C2960`) and the native VLAN.
+- **HSRP** (UDP 1985) — the virtual gateway IP clients route through.
+
+The correlator projects hostnames, services, domain/role, a normalized OS
+family with a confidence score (corroborated across DHCP, mDNS, the Browser
+version and the initial IP TTL of link-local traffic — 64 → Unix-like,
+128 → Windows, 255 → network device, un-routed so the observed TTL is the
+sender's initial TTL), and the NIC vendor from the MAC OUI
 (`internal/fingerprint`, which flags virtualization vendors) into the host
-graph, along with a normalized OS family inferred from the initial IP TTL of
-link-local traffic (64 → Unix-like, 128 → Windows, 255 → network device; these
-packets are not routed, so the observed TTL is the sender's initial TTL).
-Persistence is available via a pure-Go SQLite backend (`-db`); without it the
-store is in-memory. Next:
+graph. Persistence is available via a pure-Go SQLite backend (`-db`); without
+it the store is in-memory. Next:
 
 1. Windows live capture (Npcap SDK + cgo).
 2. Initial-TTL hop correction for routed segments (today's mapping assumes the
