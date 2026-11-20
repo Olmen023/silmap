@@ -13,6 +13,7 @@ package activescan
 
 import (
 	"context"
+	"math/rand"
 	"net"
 	"time"
 
@@ -119,7 +120,9 @@ func BuildARPRequest(srcMAC net.HardwareAddr, srcIP, dstIP net.IP) ([]byte, erro
 // Sweep sends one ARP request per in-scope target, pausing Delay between
 // probes, until every target is done or ctx is cancelled. It never probes an
 // address outside the ROE (defense in depth: Targets already filters) nor the
-// source IP itself. It returns the number of probes actually sent.
+// source IP itself. The target order is randomized so the sweep is not a
+// detectable sequential scan across the CIDR. It returns the number of probes
+// actually sent.
 func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit Auditor) (int, error) {
 	if opts.Delay <= 0 {
 		opts.Delay = DefaultDelay
@@ -128,6 +131,7 @@ func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit A
 		opts.MaxTargets = DefaultMaxTargets
 	}
 	targets := Targets(r, opts.MaxTargets)
+	rand.Shuffle(len(targets), func(i, j int) { targets[i], targets[j] = targets[j], targets[i] })
 	if audit != nil {
 		audit.SweepStart(r.Engagement, len(targets))
 	}
