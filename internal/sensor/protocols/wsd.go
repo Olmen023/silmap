@@ -41,7 +41,14 @@ func (WSD) Parse(f sensor.Frame) (*model.Event, bool) {
 	}
 
 	mac, ip, ttl := srcAddrs(pkt)
-	types := wsdTypes(payload)
+	action := wsdAction(low)
+	// A Probe or Resolve is a QUERY: its <Types> is the device type the sender
+	// is searching for, not one it offers, so it must not become a service. A
+	// Hello / ProbeMatch / ResolveMatch announces the sender's own type.
+	service := ""
+	if action != "probe" && action != "resolve" {
+		service = wsdLabel(wsdTypes(payload))
+	}
 	return &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoWSD,
@@ -49,8 +56,8 @@ func (WSD) Parse(f sensor.Frame) (*model.Event, bool) {
 		SrcIP:     ip,
 		SrcMAC:    mac,
 		TTL:       ttl,
-		Service:   wsdLabel(types),
-		Summary:   strings.TrimSpace("wsd " + wsdAction(low)),
+		Service:   service,
+		Summary:   strings.TrimSpace("wsd " + action),
 	}, true
 }
 
@@ -98,6 +105,10 @@ func wsdAction(low string) string {
 		return "probematch"
 	case strings.Contains(low, "resolvematch"):
 		return "resolvematch"
+	case strings.Contains(low, "/probe"):
+		return "probe"
+	case strings.Contains(low, "/resolve"):
+		return "resolve"
 	}
 	return ""
 }

@@ -61,6 +61,37 @@ func TestWSDPrinter(t *testing.T) {
 	}
 }
 
+// TestWSDProbeNotAttributed checks that a WS-Discovery Probe (a search) does
+// not attribute the searched-for device type to the sender as an offered
+// service — the host is live, but it is looking for a printer, not being one.
+func TestWSDProbeNotAttributed(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("aa:bb:cc:00:00:38")
+	eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x7f, 0xff, 0xfa}, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 1, SrcIP: net.IP{10, 0, 0, 38}, DstIP: net.IP{239, 255, 255, 250}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 50000, DstPort: 3702}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	body := `<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope">` +
+		`<soap:Header><wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action></soap:Header>` +
+		`<soap:Body><wsd:Probe><wsd:Types>wprt:PrintDeviceType</wsd:Types></wsd:Probe></soap:Body></soap:Envelope>`
+	data := serialize(t, eth, ip, udp, gopacket.Payload([]byte(body)))
+
+	ev, ok := WSD{}.Parse(sensor.Frame{Iface: "eth0", Data: data})
+	if !ok {
+		t.Fatal("WSD probe not parsed")
+	}
+	if ev.SrcIP != "10.0.0.38" {
+		t.Errorf("SrcIP = %q, want 10.0.0.38 (the searching host is still live)", ev.SrcIP)
+	}
+	if ev.Service != "" {
+		t.Errorf("Service = %q, want empty (a probed-for type is not offered)", ev.Service)
+	}
+	if ev.Summary != "wsd probe" {
+		t.Errorf("Summary = %q, want \"wsd probe\"", ev.Summary)
+	}
+}
+
 // TestWSDNonSOAPIgnored checks that non-WSD traffic on port 3702 is skipped.
 func TestWSDNonSOAPIgnored(t *testing.T) {
 	srcMAC, _ := net.ParseMAC("aa:bb:cc:00:00:37")
