@@ -157,4 +157,34 @@ func TestMDNSQueryNotAttributed(t *testing.T) {
 	if ev.Service != "" {
 		t.Errorf("Service = %q, want empty (a browsed service is not offered)", ev.Service)
 	}
+	if ev.Query != "" {
+		t.Errorf("Query = %q, want empty (a service browse is not a name lookup)", ev.Query)
+	}
+}
+
+// TestMDNSNameQuery checks that an A-record query for a specific .local host is
+// recorded as a name lookup (an mDNS-spoofing / poisoning candidate).
+func TestMDNSNameQuery(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("11:22:33:44:55:78")
+	eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb}, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 255, SrcIP: net.IP{10, 0, 0, 53}, DstIP: net.IP{224, 0, 0, 251}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 5353, DstPort: 5353}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatalf("checksum setup: %v", err)
+	}
+	dns := &layers.DNS{QR: false, Questions: []layers.DNSQuestion{
+		{Name: []byte("printer.local"), Type: layers.DNSTypeA, Class: layers.DNSClassIN},
+	}}
+	data := serialize(t, eth, ip, udp, dns)
+
+	ev, ok := MDNS{}.Parse(sensor.Frame{Iface: "eth0", Data: data})
+	if !ok {
+		t.Fatal("mDNS name query not parsed")
+	}
+	if ev.Query != "printer.local" {
+		t.Errorf("Query = %q, want printer.local", ev.Query)
+	}
+	if ev.Hostname != "" {
+		t.Errorf("Hostname = %q, want empty (a queried name is not the querier's)", ev.Hostname)
+	}
 }

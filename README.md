@@ -38,9 +38,10 @@ so the sensor stays below detection thresholds by construction.
   NIC vendor from the MAC OUI (flags VMs).
 - Device model intel: exact hardware model from mDNS device-info TXT records
   (e.g. `Macmini8,1`), which also corroborates the OS family.
-- Poisoning candidates: names hosts look up over LLMNR/NBT-NS that never
-  announce, each annotated with the hosts that asked — concrete Responder /
-  poisoning targets, not just a list of missing names.
+- Poisoning candidates: names hosts look up over LLMNR/NBT-NS (and specific
+  `.local` hosts over mDNS) that never announce, each annotated with the hosts
+  that asked — concrete Responder / spoofing targets, not just a list of
+  missing names.
 - Silent hosts: IPs the segment ARP-requests (who-has) that never announce
   themselves — silent or down hosts, and candidate targets, found passively.
 - Grouped targets summary (`-summary`): DCs, servers, network devices, phones,

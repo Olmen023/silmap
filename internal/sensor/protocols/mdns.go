@@ -59,9 +59,29 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		ev.Device = mdnsDevice(&dns)
 		ev.Summary = "mdns " + ev.Hostname
 	} else {
+		// A query for a specific .local host (an A/AAAA question, not a
+		// _service._tcp browse) that never answers is an mDNS-spoofing /
+		// poisoning candidate, like an unanswered LLMNR/NBT-NS lookup.
+		ev.Query = mdnsNameQuery(&dns)
 		ev.Summary = "mdns query"
 	}
 	return ev, true
+}
+
+// mdnsNameQuery returns the first A/AAAA question for a specific host name
+// (not a "_service._tcp" browse), or "". It is the name the sender is trying to
+// resolve — a spoofing target when nothing answers.
+func mdnsNameQuery(d *layers.DNS) string {
+	for _, q := range d.Questions {
+		if q.Type != layers.DNSTypeA && q.Type != layers.DNSTypeAAAA {
+			continue
+		}
+		name := string(q.Name)
+		if name != "" && !strings.HasPrefix(name, "_") {
+			return name
+		}
+	}
+	return ""
 }
 
 // mdnsDevice returns the hardware model advertised in a device-info TXT record

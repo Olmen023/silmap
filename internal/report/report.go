@@ -515,8 +515,8 @@ func Markdown(w io.Writer, inv Inventory) error {
 
 	if len(inv.QueriedUnseen) > 0 {
 		p("## Queried but unseen names (poisoning candidates)\n\n")
-		p("Names hosts looked up over LLMNR/NBT-NS that never announced. Where a\n")
-		p("querier is known, it is a concrete Responder / poisoning target:\n\n")
+		p("Names hosts looked up over LLMNR/NBT-NS/mDNS that never announced. Where\n")
+		p("a querier is known, it is a concrete Responder / spoofing target:\n\n")
 		for _, u := range inv.QueriedUnseen {
 			if len(u.Queriers) > 0 {
 				p("- `%s` — asked by %s\n", u.Name, strings.Join(u.Queriers, ", "))
