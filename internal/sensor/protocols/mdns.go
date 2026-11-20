@@ -39,19 +39,28 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 	}
 
 	mac, ip, ttl := srcAddrs(pkt)
-	host := firstHostname(&dns)
-	return &model.Event{
+	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoMDNS,
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
 		TTL:       ttl,
-		Hostname:  host,
-		Service:   mdnsService(&dns),
-		Device:    mdnsDevice(&dns),
-		Summary:   "mdns " + host,
-	}, true
+	}
+	// Only a response (QR=1) carries the sender's OWN records: its hostname,
+	// the services it offers and its device model. A query (QR=0) asks about
+	// names/services the sender is LOOKING FOR — attributing those to the
+	// querier would mislabel every host that merely browses the network (which
+	// Apple devices do constantly). A query still proves the host is live.
+	if dns.QR {
+		ev.Hostname = firstHostname(&dns)
+		ev.Service = mdnsService(&dns)
+		ev.Device = mdnsDevice(&dns)
+		ev.Summary = "mdns " + ev.Hostname
+	} else {
+		ev.Summary = "mdns query"
+	}
+	return ev, true
 }
 
 // mdnsDevice returns the hardware model advertised in a device-info TXT record

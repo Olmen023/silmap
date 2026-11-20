@@ -96,3 +96,35 @@ func TestMDNSParse(t *testing.T) {
 		t.Errorf("TTL = %d, want 255 (copied from the IPv4 header)", ev.TTL)
 	}
 }
+
+// TestMDNSQueryNotAttributed checks that an mDNS browse query records the live
+// host but attributes neither the queried hostname nor the browsed service to
+// it — otherwise every host that browses the network would be mislabeled.
+func TestMDNSQueryNotAttributed(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("11:22:33:44:55:77")
+	eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb}, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 255, SrcIP: net.IP{10, 0, 0, 51}, DstIP: net.IP{224, 0, 0, 251}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 5353, DstPort: 5353}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatalf("checksum setup: %v", err)
+	}
+	// QR=false: a browse query for AFP servers.
+	dns := &layers.DNS{QR: false, Questions: []layers.DNSQuestion{
+		{Name: []byte("_afpovertcp._tcp.local"), Type: layers.DNSTypePTR, Class: layers.DNSClassIN},
+	}}
+	data := serialize(t, eth, ip, udp, dns)
+
+	ev, ok := MDNS{}.Parse(sensor.Frame{Iface: "eth0", Data: data})
+	if !ok {
+		t.Fatal("mDNS query not parsed")
+	}
+	if ev.SrcIP != "10.0.0.51" {
+		t.Errorf("SrcIP = %q, want 10.0.0.51 (the browsing host is still live)", ev.SrcIP)
+	}
+	if ev.Hostname != "" {
+		t.Errorf("Hostname = %q, want empty (a browsed name is not the querier's)", ev.Hostname)
+	}
+	if ev.Service != "" {
+		t.Errorf("Service = %q, want empty (a browsed service is not offered)", ev.Service)
+	}
+}
