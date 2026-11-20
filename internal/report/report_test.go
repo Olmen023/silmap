@@ -300,9 +300,11 @@ func TestMarkdown(t *testing.T) {
 }
 
 func TestSummary(t *testing.T) {
+	t0 := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	t1 := time.Date(2026, 11, 20, 8, 15, 0, 0, time.UTC)
 	hosts := []model.Host{
-		{IP: "10.0.0.20", Vendor: "VMware"},
-		{IP: "10.0.0.60", Hostnames: []string{"FILESERV"}, Role: "server"},
+		{IP: "10.0.0.20", Vendor: "VMware", FirstSeen: t0, LastSeen: t0},
+		{IP: "10.0.0.60", Hostnames: []string{"FILESERV"}, Role: "server", FirstSeen: t1, LastSeen: t1},
 		{IP: "10.0.0.70", OS: "Windows"},
 		{IP: "10.0.0.2", Hostnames: []string{"switch01"}, Role: "network-device"},
 		{IP: "10.0.0.30", Hostnames: []string{"deskphone"}, Role: "phone"},
@@ -330,6 +332,7 @@ func TestSummary(t *testing.T) {
 
 	for _, want := range []string{
 		"5 host(s)",
+		"Observed: 2026-11-20T08:00:00Z to 2026-11-20T08:15:00Z",
 		"Virtual machines: 10.0.0.20 (VMware)",
 		"Servers: 10.0.0.60 FILESERV",
 		"Network devices: 10.0.0.2 switch01",

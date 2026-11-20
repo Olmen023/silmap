@@ -98,6 +98,9 @@ func Summary(w io.Writer, inv Inventory) {
 		}
 	}
 	fmt.Fprintf(w, "\nSummary — %d host(s)\n", len(hosts))
+	if from, to, ok := captureWindow(hosts); ok {
+		fmt.Fprintf(w, "  Observed: %s to %s\n", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+	}
 	fmt.Fprintf(w, "  OS: %s\n", joinCounts(osCount))
 	group(w, "Domain controllers", dcs)
 	group(w, "Servers", servers)
