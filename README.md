@@ -141,9 +141,10 @@ confirm liveness for hosts that never broadcast. It stays fully gated by the
 ROE: it probes only in-scope CIDRs, refuses to transmit on an interface the ROE
 does not authorize, and is bound by the same `max_capture_minutes` time-box as
 the passive capture — so it cannot outlive the authorized window. It is also
-capped (`-active-max`), paced (`-active-delay`, default 200ms), recorded in the
-audit log, and built only on linux + cgo (like `-live`). The elicited ARP
-replies flow back through the normal passive pipeline.
+capped (`-active-max`), paced (`-active-delay`, default 200ms), probed in a
+randomized order (not a sequential walk of the range), recorded in the audit
+log, and built only on linux + cgo (like `-live`). The elicited ARP replies
+flow back through the normal passive pipeline.
 
 ```sh
 # passive capture + a gentle active ARP sweep (linux + cgo build)
