@@ -230,7 +230,7 @@ func TestMarkdown(t *testing.T) {
 	}
 	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
 	queriers := map[string][]string{"BACKUP01": {"10.0.0.70"}, "nas": {"10.0.0.70"}}
-	inv := BuildInventory(hosts, queriers, nil, facts, conflicts)
+	inv := BuildInventory(hosts, queriers, []string{"10.0.0.42"}, facts, conflicts)
 
 	var b bytes.Buffer
 	if err := Markdown(&b, inv); err != nil {
@@ -254,6 +254,8 @@ func TestMarkdown(t *testing.T) {
 		"- `10.0.0.1` **(gateway!)** claimed by aa:aa:aa:aa:aa:aa, bb:bb:bb:bb:bb:bb",
 		"## Queried but unseen names (poisoning candidates)",
 		"- `BACKUP01` — asked by 10.0.0.70", // nas is known (nas.local), so excluded
+		"## Silent hosts (ARP-requested, unseen)",
+		"- `10.0.0.42`",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("markdown missing %q in:\n%s", want, out)
