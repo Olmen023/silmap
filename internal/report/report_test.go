@@ -29,6 +29,20 @@ func TestHighValuePoisoningFlag(t *testing.T) {
 	}
 }
 
+func TestTextWarnsOnConflictWithoutSummary(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.1", MAC: "aa:aa:aa:aa:aa:aa"}}
+	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
+	inv := BuildInventory(hosts, nil, nil, nil, conflicts)
+
+	var b bytes.Buffer
+	if err := Render(&b, "text", inv, hosts, false); err != nil { // no -summary
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "WARNING: IP conflict (possible ARP spoofing): 10.0.0.1 claimed by aa:aa:aa:aa:aa:aa, bb:bb:bb:bb:bb:bb") {
+		t.Errorf("default text output should warn about the ARP-spoofing conflict:\n%s", b.String())
+	}
+}
+
 func TestReportBranches(t *testing.T) {
 	hosts := []model.Host{
 		// device + vendor + role-only + several services + corroborating sources

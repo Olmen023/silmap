@@ -180,6 +180,14 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 		Text(w, hosts)
 		if summary {
 			Summary(w, inv)
+		} else {
+			// Even without -summary, surface IP conflicts (possible ARP
+			// spoofing): a security finding the operator should not have to ask
+			// for. The full analysis still lives behind -summary.
+			for _, c := range inv.Conflicts {
+				fmt.Fprintf(w, "WARNING: IP conflict (possible ARP spoofing): %s claimed by %s\n",
+					c.IP, strings.Join(c.MACs, ", "))
+			}
 		}
 		return nil
 	case "json":
