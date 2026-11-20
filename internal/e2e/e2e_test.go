@@ -87,6 +87,15 @@ func TestOfflinePipeline(t *testing.T) {
 			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{10, 0, 0, 1}.To4()},
 	)
 
+	// ARP who-has for 10.0.0.42, which never replies → a silent host. The sender
+	// is the existing in-scope host, so it adds no new host.
+	arpReqFrame := serialize(t,
+		&layers.Ethernet{SrcMAC: mac, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeARP},
+		&layers.ARP{AddrType: layers.LinkTypeEthernet, Protocol: layers.EthernetTypeIPv4, HwAddressSize: 6, ProtAddressSize: 4,
+			Operation: layers.ARPRequest, SourceHwAddress: []byte(mac), SourceProtAddress: net.IP{10, 0, 0, 5}.To4(),
+			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{10, 0, 0, 42}.To4()},
+	)
+
 	// mDNS A record host.local from the same machine.
 	ip := &layers.IPv4{Version: 4, TTL: 255, SrcIP: net.IP{10, 0, 0, 5}, DstIP: net.IP{224, 0, 0, 251}, Protocol: layers.IPProtocolUDP}
 	udp := &layers.UDP{SrcPort: 5353, DstPort: 5353}
@@ -172,7 +181,7 @@ func TestOfflinePipeline(t *testing.T) {
 			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{192, 168, 1, 1}.To4()},
 	)
 
-	pcap := writePcap(t, arpFrame, mdnsFrame, ssdpFrame, lldpFrame, hsrpFrame, stpFrame, badFrame)
+	pcap := writePcap(t, arpFrame, arpReqFrame, mdnsFrame, ssdpFrame, lldpFrame, hsrpFrame, stpFrame, badFrame)
 
 	r := loadROE(t)
 	audit, err := sensor.NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
@@ -259,6 +268,10 @@ func TestOfflinePipeline(t *testing.T) {
 	}
 	if !stpRoot {
 		t.Errorf("STP root bridge missing from net facts: %+v", st.NetFacts())
+	}
+	// 10.0.0.42 was ARP-requested but never announced → recorded as wanted.
+	if wi := st.WantedIPs(); len(wi) != 1 || wi[0] != "10.0.0.42" {
+		t.Errorf("wanted IPs = %v, want [10.0.0.42] (the silent host)", wi)
 	}
 	// The OS comes from the SSDP SERVER header ("Linux/3.14").
 	if ssdpHost.OS != "Linux" {
