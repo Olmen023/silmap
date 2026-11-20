@@ -51,7 +51,9 @@ func (SSDP) Parse(f sensor.Frame) (*model.Event, bool) {
 		devType = ssdpHeader(payload, "ST")
 	}
 
-	mac, ip, ttl := srcAddrs(pkt)
+	// SSDP uses a small, configurable multicast TTL, not the host's initial
+	// TTL, so it is not taken as an OS signal.
+	mac, ip, _ := srcAddrs(pkt)
 	summary := "ssdp notify"
 	switch {
 	case isSearch:
@@ -65,7 +67,6 @@ func (SSDP) Parse(f sensor.Frame) (*model.Event, bool) {
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
-		TTL:       ttl,
 		OSHint:    ssdpHeader(payload, "SERVER"),
 		Service:   ssdpDeviceLabel(devType),
 		Summary:   strings.TrimSpace(summary + " " + devType),

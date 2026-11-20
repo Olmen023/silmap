@@ -36,14 +36,15 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 
-	mac, ip, ttl := srcAddrs(pkt)
+	// LLMNR uses a protocol-fixed link-local TTL, not the sender's initial TTL,
+	// so it is not taken as an OS signal.
+	mac, ip, _ := srcAddrs(pkt)
 	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoLLMNR,
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
-		TTL:       ttl,
 	}
 	switch {
 	case dns.QR && len(dns.Answers) > 0:

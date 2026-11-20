@@ -98,8 +98,8 @@ func TestOfflinePipeline(t *testing.T) {
 	)
 
 	// SSDP/UPnP NOTIFY from a second in-scope host: a MiniDLNA media server on
-	// Linux. Exercises the 7th protocol end-to-end and lets two signals (the
-	// SERVER OS hint and the low TTL) corroborate on one host.
+	// Linux. Exercises the SSDP parser end-to-end; the SERVER header gives the
+	// OS (SSDP's own TTL is protocol-fixed and not an OS signal).
 	ssdpMAC, _ := net.ParseMAC("aa:bb:cc:00:00:90")
 	ssdpIP := &layers.IPv4{Version: 4, TTL: 4, SrcIP: net.IP{10, 0, 0, 90}, DstIP: net.IP{239, 255, 255, 250}, Protocol: layers.IPProtocolUDP}
 	ssdpUDP := &layers.UDP{SrcPort: 1900, DstPort: 1900}
@@ -260,8 +260,7 @@ func TestOfflinePipeline(t *testing.T) {
 	if !stpRoot {
 		t.Errorf("STP root bridge missing from net facts: %+v", st.NetFacts())
 	}
-	// The SERVER header ("Linux") is a stronger OS signal than the initial TTL,
-	// so corroboration keeps Linux.
+	// The OS comes from the SSDP SERVER header ("Linux/3.14").
 	if ssdpHost.OS != "Linux" {
 		t.Errorf("SSDP host OS = %q, want Linux", ssdpHost.OS)
 	}

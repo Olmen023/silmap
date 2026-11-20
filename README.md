@@ -112,10 +112,13 @@ Thirteen passive parsers feed the correlator:
   the switched segment.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
-family with a confidence score (corroborated across DHCP, mDNS, the Browser
-version and the initial IP TTL of link-local traffic — 64 → Unix-like,
-128 → Windows, 255 → network device, un-routed so the observed TTL is the
-sender's initial TTL), and the NIC vendor from the MAC OUI
+family with a confidence score (corroborated across the DHCP vendor class, mDNS
+service types and device model, the Browser version, and the initial IP TTL of
+NetBIOS broadcasts — 64 → Unix-like, 128 → Windows, 255 → network device. The
+TTL is read only from protocols that broadcast with the host's own default TTL,
+NBT-NS and Browser; the multicast discovery protocols — mDNS, LLMNR, SSDP,
+WS-Discovery — set a protocol-fixed TTL that is not an OS signal), and the NIC
+vendor from the MAC OUI
 (`internal/fingerprint`, which flags virtualization vendors) into the host
 graph. Persistence is available via a pure-Go SQLite backend (`-db`); without
 it the store is in-memory. Next:

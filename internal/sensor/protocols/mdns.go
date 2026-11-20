@@ -38,14 +38,15 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 
-	mac, ip, ttl := srcAddrs(pkt)
+	// mDNS mandates IP TTL 255 (RFC 6762), so the observed TTL is protocol-fixed,
+	// not the sender's initial TTL — it is not taken as an OS signal.
+	mac, ip, _ := srcAddrs(pkt)
 	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoMDNS,
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
-		TTL:       ttl,
 	}
 	// Only a response (QR=1) carries the sender's OWN records: its hostname,
 	// the services it offers and its device model. A query (QR=0) asks about

@@ -40,7 +40,9 @@ func (WSD) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 
-	mac, ip, ttl := srcAddrs(pkt)
+	// WS-Discovery uses a small, protocol-fixed multicast TTL, not the host's
+	// initial TTL, so it is not taken as an OS signal.
+	mac, ip, _ := srcAddrs(pkt)
 	action := wsdAction(low)
 	// A Probe or Resolve is a QUERY: its <Types> is the device type the sender
 	// is searching for, not one it offers, so it must not become a service. A
@@ -55,7 +57,6 @@ func (WSD) Parse(f sensor.Frame) (*model.Event, bool) {
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
-		TTL:       ttl,
 		Service:   service,
 		Summary:   strings.TrimSpace("wsd " + action),
 	}, true
