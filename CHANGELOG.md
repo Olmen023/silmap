@@ -23,14 +23,17 @@ not yet versioned, so changes are grouped under *Unreleased*.
   discovery (CDP + LLDP); the DHCP server (option 54) as infrastructure.
 - **Reporting.** A Markdown report that leads with a ranked *Priority targets*
   shortlist, cross-references infrastructure IPs to host identities, and carries
-  engagement/operator/build metadata; LLMNR/NBT-NS *poisoning candidates* with
-  the querying host; IP-conflict (ARP-spoofing) flagging; per-run capture
-  statistics; unknown `-format` rejected up front.
+  engagement/operator/build metadata and the observed-traffic time window;
+  *poisoning candidates* over LLMNR/NBT-NS/mDNS with the querying host, WPAD
+  flagged as high-value; ARP-spoofing warnings even in the default text view;
+  per-run capture statistics; unknown `-format` rejected up front.
 - **Silent-host discovery.** IPs the segment ARP-requests (who-has) that never
   announce themselves are reported as silent/down hosts — candidate targets
   found passively, the read-only complement to the active sweep.
 - **Opt-in active ARP sweep** (`-active-arp`), a separate ROE-gated module,
-  built only on linux + cgo; the passive core never transmits.
+  built only on linux + cgo; the passive core never transmits. Probes are
+  paced, capped, randomized in order, and bound by the ROE scope, interface and
+  time-box.
 - **Tooling.** `make demo` (synthetic showcase capture), `make fuzz`, GitHub
   Actions CI (gofmt/vet/test/`-race`/live-build), build-version stamping,
   `.gitattributes`. Tests cover 81–100% of every internal package.
