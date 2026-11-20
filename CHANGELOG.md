@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to silmap are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/); this project is pre-1.0 and
+not yet versioned, so changes are grouped under *Unreleased*.
+
+## [Unreleased]
+
+### Added
+
+- **Passive parsers (now thirteen).** Beyond the original ARP, mDNS, LLMNR,
+  NBT-NS, DHCP and Windows Browser:
+  - **SSDP/UPnP** (UDP 1900) and **WS-Discovery** (UDP 3702) — media servers,
+    routers, printers, NAS boxes and IP cameras, classified by device type.
+  - **LLDP** (0x88cc) and **CDP** (SNAP 0x2000) — switch/router/phone system
+    name, management IP, capabilities, VLAN; CDP also the exact platform/model.
+  - **HSRP** (UDP 1985) and **VRRP** (IP proto 112) — the virtual gateway IP
+    clients actually route through.
+  - **STP** (802.1D BPDUs) — the spanning-tree root bridge.
+- **Richer host intelligence.** OS family with multi-signal corroboration
+  (DHCP vendor class, mDNS service/device model, Browser Windows version,
+  NetBIOS-broadcast TTL); NBT-NS suffix → DC/file-server roles; passive VLAN
+  discovery (CDP + LLDP); the DHCP server (option 54) as infrastructure.
+- **Reporting.** A Markdown report that leads with a ranked *Priority targets*
+  shortlist, cross-references infrastructure IPs to host identities, and carries
+  engagement/operator/build metadata; LLMNR/NBT-NS *poisoning candidates* with
+  the querying host; IP-conflict (ARP-spoofing) flagging; per-run capture
+  statistics; unknown `-format` rejected up front.
+- **Opt-in active ARP sweep** (`-active-arp`), a separate ROE-gated module,
+  built only on linux + cgo; the passive core never transmits.
+- **Tooling.** `make demo` (synthetic showcase capture), `make fuzz`, GitHub
+  Actions CI (gofmt/vet/test/`-race`/live-build), build-version stamping,
+  `.gitattributes`. Tests cover 81–100% of every internal package.
+
+### Fixed
+
+- **Query vs announcement.** mDNS, SSDP and WS-Discovery attributed a *searched-
+  for* service or name to the host doing the searching; now a browse/query only
+  records liveness, and identity is taken only from announcements/responses.
+- **Protocol-fixed TTL mistaken for an OS signal.** The initial-TTL heuristic
+  was applied to mDNS/LLMNR (TTL 255 by RFC) and SSDP/WS-Discovery (small
+  multicast TTL), tagging hosts as "network device"; HSRP/VRRP had the same
+  issue (TTL 1/255). TTL is now read only from NBT-NS and Browser, whose
+  broadcasts carry the host's real default TTL.
+- **ROE compliance on the active path.** The sweep is now bounded by the
+  `max_capture_minutes` time-box and refuses an interface the ROE does not
+  authorize.
+- **Robustness.** Diagnostics moved to stderr so a piped report is clean; a
+  truncated/corrupt capture now warns instead of looking empty; a source
+  descriptor leak on early return closed; the JSON report no longer leaks
+  internal fields.
