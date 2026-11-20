@@ -39,14 +39,15 @@ type Event struct {
 	// Hostname announced or queried, when the protocol carries one.
 	Hostname string
 	// Optional protocol-specific hints.
-	Service string // a service the host offers (e.g. NetBIOS suffix)
-	Device  string // hardware model from an mDNS device-info TXT (e.g. Macmini8,1)
-	Domain  string // workgroup/domain the host belongs to
-	Role    string // dc / server / workstation (from Browser)
-	OSHint  string // OS fingerprint hint (e.g. DHCP vendor class)
-	TTL     uint8  // observed IP TTL / IPv6 hop limit (0 when not an IP packet)
-	Query   string // a name the source host is querying for (LLMNR / NBT-NS)
-	VLAN    uint16 // native VLAN advertised by a switch (CDP); 0 when none
+	Service  string // a service the host offers (e.g. NetBIOS suffix)
+	Device   string // hardware model from an mDNS device-info TXT (e.g. Macmini8,1)
+	Domain   string // workgroup/domain the host belongs to
+	Role     string // dc / server / workstation (from Browser)
+	OSHint   string // OS fingerprint hint (e.g. DHCP vendor class)
+	TTL      uint8  // observed IP TTL / IPv6 hop limit (0 when not an IP packet)
+	Query    string // a name the source host is querying for (LLMNR / NBT-NS)
+	WantedIP string // an IP the source host is ARP-requesting (who-has target)
+	VLAN     uint16 // native VLAN advertised by a switch (CDP); 0 when none
 	// Segment-level infrastructure (network-wide, not tied to the source host):
 	// default gateways — DHCP routers (opt 3) or an HSRP virtual IP — plus DNS
 	// servers (DHCP opt 6) and the DHCP domain name (opt 15).

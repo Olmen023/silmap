@@ -154,6 +154,32 @@ func (s *SQLite) AddWantedName(querier, name string) error {
 	return err
 }
 
+// AddWantedIP records an ARP-requested IP.
+func (s *SQLite) AddWantedIP(ip string) error {
+	if ip == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO wanted_ips(ip) VALUES(?)`, ip)
+	return err
+}
+
+// WantedIPs returns the ARP-requested IPs, sorted.
+func (s *SQLite) WantedIPs() []string {
+	rows, err := s.db.Query(`SELECT ip FROM wanted_ips ORDER BY ip`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var ip string
+		if rows.Scan(&ip) == nil {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
 // AddNetFact records a segment-level infrastructure fact.
 func (s *SQLite) AddNetFact(kind, value string) error {
 	if kind == "" || value == "" {

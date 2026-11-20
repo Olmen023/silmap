@@ -151,6 +151,11 @@ func Summary(w io.Writer, inv Inventory) {
 		}
 		fmt.Fprintf(w, "  Poisoning candidate (queried, unseen): %s\n", line)
 	}
+
+	// IPs the segment ARP-requested that never announced themselves.
+	if len(inv.SilentHosts) > 0 {
+		fmt.Fprintf(w, "  Silent hosts (ARP-requested, unseen): %s\n", strings.Join(inv.SilentHosts, ", "))
+	}
 }
 
 // ValidFormat reports whether name is an output format Render understands, so
@@ -215,6 +220,25 @@ func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenN
 
 func normalizeName(n string) string {
 	return strings.ToLower(strings.TrimSuffix(n, ".local"))
+}
+
+// silentHosts returns the ARP-requested IPs that no discovered host announced:
+// addresses the segment keeps trying to reach but that never reveal themselves
+// — silent or down hosts, and candidate targets, found without transmitting.
+func silentHosts(hosts []model.Host, wantedIPs []string) []string {
+	seen := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		if h.IP != "" {
+			seen[h.IP] = true
+		}
+	}
+	var out []string
+	for _, ip := range wantedIPs {
+		if !seen[ip] {
+			out = append(out, ip)
+		}
+	}
+	return out
 }
 
 func dashIfEmpty(s string) string {
@@ -386,6 +410,7 @@ type Inventory struct {
 	VLANs         []string           `json:"vlans,omitempty"`
 	STPRoots      []string           `json:"stp_roots,omitempty"`
 	QueriedUnseen []UnseenName       `json:"queried_unseen,omitempty"`
+	SilentHosts   []string           `json:"silent_hosts,omitempty"`
 	Conflicts     []store.IPConflict `json:"conflicts,omitempty"`
 }
 
@@ -399,8 +424,9 @@ type Meta struct {
 }
 
 // BuildInventory assembles an Inventory from a store snapshot. queriers maps
-// each queried name to the hosts that asked for it (store.WantedQueriers).
-func BuildInventory(hosts []model.Host, queriers map[string][]string, facts []store.NetFact, conflicts []store.IPConflict) Inventory {
+// each queried name to the hosts that asked for it (store.WantedQueriers);
+// wantedIPs are the IPs that were ARP-requested (store.WantedIPs).
+func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict) Inventory {
 	return Inventory{
 		Hosts:         hosts,
 		Gateways:      factValues(facts, "gateway"),
@@ -410,6 +436,7 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, facts []st
 		VLANs:         sortNumeric(factValues(facts, "vlan")),
 		STPRoots:      factValues(facts, "stp-root"),
 		QueriedUnseen: unresolvedNames(hosts, queriers),
+		SilentHosts:   silentHosts(hosts, wantedIPs),
 		Conflicts:     conflicts,
 	}
 }
@@ -496,6 +523,16 @@ func Markdown(w io.Writer, inv Inventory) error {
 			} else {
 				p("- `%s`\n", u.Name)
 			}
+		}
+		p("\n")
+	}
+
+	if len(inv.SilentHosts) > 0 {
+		p("## Silent hosts (ARP-requested, unseen)\n\n")
+		p("IPs the segment keeps trying to reach that never announced — silent or\n")
+		p("down hosts, found without transmitting:\n\n")
+		for _, ip := range inv.SilentHosts {
+			p("- `%s`\n", ip)
 		}
 		p("\n")
 	}

@@ -35,6 +35,8 @@ func roundTrip(t *testing.T, s Store) {
 	must(s.AddOSGuess(id, "Windows", 0.9, "dhcp"))
 	must(s.AddNetFact("gateway", "10.0.0.1"))
 	must(s.AddNetFact("gateway", "10.0.0.1")) // duplicate fact ignored
+	must(s.AddWantedIP("10.0.0.99"))
+	must(s.AddWantedIP("10.0.0.99")) // duplicate IP ignored
 
 	hosts := s.Hosts()
 	if len(hosts) != 1 {
@@ -64,6 +66,9 @@ func roundTrip(t *testing.T, s Store) {
 	}
 	if nf := s.NetFacts(); len(nf) != 1 || nf[0].Kind != "gateway" || nf[0].Value != "10.0.0.1" {
 		t.Errorf("net facts = %+v, want one gateway 10.0.0.1 (deduped)", nf)
+	}
+	if wi := s.WantedIPs(); len(wi) != 1 || wi[0] != "10.0.0.99" {
+		t.Errorf("wanted IPs = %v, want [10.0.0.99] (deduped)", wi)
 	}
 }
 

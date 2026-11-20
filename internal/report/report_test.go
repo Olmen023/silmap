@@ -25,7 +25,7 @@ func TestReportBranches(t *testing.T) {
 		{IP: "10.0.0.7", MAC: "aa:bb:cc:00:00:07", Role: "wifi-ap"},
 	}
 	facts := []store.NetFact{{Kind: "gateway", Value: "10.0.0.1"}}
-	inv := BuildInventory(hosts, nil, facts, nil)
+	inv := BuildInventory(hosts, nil, nil, facts, nil)
 
 	var text bytes.Buffer
 	Text(&text, hosts)
@@ -104,7 +104,7 @@ func TestJSONInventory(t *testing.T) {
 	}
 	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
 	queriers := map[string][]string{"BACKUP01": {"10.0.0.9"}, "host": {"10.0.0.9"}}
-	inv := BuildInventory(hosts, queriers, facts, conflicts)
+	inv := BuildInventory(hosts, queriers, nil, facts, conflicts)
 
 	var b bytes.Buffer
 	if err := JSON(&b, inv); err != nil {
@@ -155,7 +155,7 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 		{Kind: "dhcp-server", Value: "10.0.0.2"},
 	}
 	var b bytes.Buffer
-	Summary(&b, BuildInventory(hosts, nil, facts, nil))
+	Summary(&b, BuildInventory(hosts, nil, nil, facts, nil))
 	out := b.String()
 	for _, want := range []string{
 		"Gateways: 10.0.0.1\n",                   // unresolved → bare IP
@@ -170,7 +170,7 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 
 func TestReportMetadata(t *testing.T) {
 	gen := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
-	inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil)
+	inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil, nil)
 	inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "ACME-2026", Operator: "hugo", Generated: gen}
 
 	var md bytes.Buffer
@@ -197,7 +197,7 @@ func TestReportMetadata(t *testing.T) {
 func TestRenderFormats(t *testing.T) {
 	inv := BuildInventory(
 		[]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}},
-		nil, nil, nil,
+		nil, nil, nil, nil,
 	)
 	for _, f := range []string{"text", "json", "md", "markdown", "csv"} {
 		var b bytes.Buffer
@@ -230,7 +230,7 @@ func TestMarkdown(t *testing.T) {
 	}
 	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
 	queriers := map[string][]string{"BACKUP01": {"10.0.0.70"}, "nas": {"10.0.0.70"}}
-	inv := BuildInventory(hosts, queriers, facts, conflicts)
+	inv := BuildInventory(hosts, queriers, nil, facts, conflicts)
 
 	var b bytes.Buffer
 	if err := Markdown(&b, inv); err != nil {
@@ -287,7 +287,10 @@ func TestSummary(t *testing.T) {
 		{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}},
 	}
 	queriers := map[string][]string{"BACKUP01": {"10.0.0.70"}, "FILESERV": {"10.0.0.70"}}
-	Summary(&b, BuildInventory(hosts, queriers, facts, conflicts))
+	// 10.0.0.60 is a known host (not silent); 10.0.0.99 was ARP-requested but
+	// never seen → a silent host.
+	wantedIPs := []string{"10.0.0.60", "10.0.0.99"}
+	Summary(&b, BuildInventory(hosts, queriers, wantedIPs, facts, conflicts))
 	out := b.String()
 
 	for _, want := range []string{
@@ -305,6 +308,7 @@ func TestSummary(t *testing.T) {
 		"DHCP domain: corp.local",
 		"VLANs: 2, 10, 20", // numeric sort, not lexical (2 before 10)
 		"STP root bridge: aa:bb:cc:00:00:01 (priority 32768)",
+		"Silent hosts (ARP-requested, unseen): 10.0.0.99", // 10.0.0.60 is known, excluded
 		// 10.0.0.1 is a gateway, so the conflict is flagged as such.
 		"IP conflict (gateway!): 10.0.0.1 claimed by aa:aa:aa:aa:aa:aa, bb:bb:bb:bb:bb:bb",
 	} {

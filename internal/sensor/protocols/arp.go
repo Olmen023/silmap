@@ -34,8 +34,15 @@ func (ARP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 	op := "request"
+	wantedIP := ""
 	if a.Operation == layers.ARPReply {
 		op = "reply"
+	} else {
+		// An ARP request "who-has <target>" names an IP the sender is trying to
+		// reach. If that IP never announces itself, it is a silent host.
+		if t := net.IP(a.DstProtAddress); !t.IsUnspecified() && t.To4() != nil {
+			wantedIP = t.String()
+		}
 	}
 	return &model.Event{
 		Timestamp: f.Time,
@@ -43,6 +50,7 @@ func (ARP) Parse(f sensor.Frame) (*model.Event, bool) {
 		Iface:     f.Iface,
 		SrcIP:     ip.String(),
 		SrcMAC:    net.HardwareAddr(a.SourceHwAddress).String(),
+		WantedIP:  wantedIP,
 		Summary:   fmt.Sprintf("arp %s", op),
 	}, true
 }

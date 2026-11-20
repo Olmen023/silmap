@@ -41,6 +41,8 @@ so the sensor stays below detection thresholds by construction.
 - Poisoning candidates: names hosts look up over LLMNR/NBT-NS that never
   announce, each annotated with the hosts that asked — concrete Responder /
   poisoning targets, not just a list of missing names.
+- Silent hosts: IPs the segment ARP-requests (who-has) that never announce
+  themselves — silent or down hosts, and candidate targets, found passively.
 - Grouped targets summary (`-summary`): DCs, servers, network devices, phones,
   VMs, an OS breakdown,
   the segment infrastructure (gateways, DNS servers, the DHCP server itself and

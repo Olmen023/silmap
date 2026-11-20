@@ -89,6 +89,9 @@ CREATE TABLE IF NOT EXISTS wanted_names (
     querier TEXT NOT NULL DEFAULT '', name TEXT NOT NULL,
     UNIQUE(querier, name)
 );
+CREATE TABLE IF NOT EXISTS wanted_ips (
+    ip TEXT NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS net_facts (
     kind TEXT NOT NULL, value TEXT NOT NULL,
     UNIQUE(kind, value)
@@ -121,6 +124,10 @@ type Store interface {
 	// WantedQueriers maps every queried name to the sorted list of hosts that
 	// asked for it; the list is empty when no source IP was known.
 	WantedQueriers() map[string][]string
+	// AddWantedIP records an IP a host ARP-requested (who-has). One that never
+	// announces itself is a silent host — a candidate target.
+	AddWantedIP(ip string) error
+	WantedIPs() []string
 	// AddNetFact records a segment-level infrastructure fact (kind is e.g.
 	// "gateway", "dns" or "domain"); like wanted names, these are network-wide.
 	AddNetFact(kind, value string) error
@@ -168,12 +175,13 @@ func conflictsFrom(bindings map[string]map[string]bool) []IPConflict {
 
 // Memory is an in-memory Store, used when no engagement DB file is given.
 type Memory struct {
-	mu     sync.Mutex
-	obs    []model.Event
-	byKey  map[string]*model.Host
-	byID   map[int64]*model.Host
-	wanted map[string]map[string]bool // queried name → set of querier IPs
-	facts  map[NetFact]bool
+	mu       sync.Mutex
+	obs      []model.Event
+	byKey    map[string]*model.Host
+	byID     map[int64]*model.Host
+	wanted   map[string]map[string]bool // queried name → set of querier IPs
+	wantedIP map[string]bool            // IPs ARP-requested (who-has targets)
+	facts    map[NetFact]bool
 	// osg accumulates OS guesses per host: hostID → family → signal → confidence.
 	// The projected OS fields on each Host are recomputed from this on every add.
 	osg    map[int64]map[string]map[string]float64
@@ -185,11 +193,12 @@ var _ Store = (*Memory)(nil)
 // NewMemory returns an empty in-memory store.
 func NewMemory() *Memory {
 	return &Memory{
-		byKey:  map[string]*model.Host{},
-		byID:   map[int64]*model.Host{},
-		wanted: map[string]map[string]bool{},
-		facts:  map[NetFact]bool{},
-		osg:    map[int64]map[string]map[string]float64{},
+		byKey:    map[string]*model.Host{},
+		byID:     map[int64]*model.Host{},
+		wanted:   map[string]map[string]bool{},
+		wantedIP: map[string]bool{},
+		facts:    map[NetFact]bool{},
+		osg:      map[int64]map[string]map[string]float64{},
 	}
 }
 
@@ -235,6 +244,28 @@ func (m *Memory) WantedQueriers() map[string][]string {
 		sort.Strings(list)
 		out[name] = list
 	}
+	return out
+}
+
+// AddWantedIP records an IP that was ARP-requested.
+func (m *Memory) AddWantedIP(ip string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ip != "" {
+		m.wantedIP[ip] = true
+	}
+	return nil
+}
+
+// WantedIPs returns the ARP-requested IPs, sorted.
+func (m *Memory) WantedIPs() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.wantedIP))
+	for ip := range m.wantedIP {
+		out = append(out, ip)
+	}
+	sort.Strings(out)
 	return out
 }
 

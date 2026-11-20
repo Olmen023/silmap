@@ -26,6 +26,9 @@ not yet versioned, so changes are grouped under *Unreleased*.
   engagement/operator/build metadata; LLMNR/NBT-NS *poisoning candidates* with
   the querying host; IP-conflict (ARP-spoofing) flagging; per-run capture
   statistics; unknown `-format` rejected up front.
+- **Silent-host discovery.** IPs the segment ARP-requests (who-has) that never
+  announce themselves are reported as silent/down hosts — candidate targets
+  found passively, the read-only complement to the active sweep.
 - **Opt-in active ARP sweep** (`-active-arp`), a separate ROE-gated module,
   built only on linux + cgo; the passive core never transmits.
 - **Tooling.** `make demo` (synthetic showcase capture), `make fuzz`, GitHub

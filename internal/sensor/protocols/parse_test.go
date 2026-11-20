@@ -52,6 +52,36 @@ func TestARPParse(t *testing.T) {
 	}
 }
 
+// TestARPRequestTarget checks that an ARP request records the who-has target
+// as a wanted IP (a candidate silent host), while a reply does not.
+func TestARPRequestTarget(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("aa:bb:cc:dd:ee:01")
+	req := &layers.ARP{
+		AddrType: layers.LinkTypeEthernet, Protocol: layers.EthernetTypeIPv4,
+		HwAddressSize: 6, ProtAddressSize: 4, Operation: layers.ARPRequest,
+		SourceHwAddress: []byte(srcMAC), SourceProtAddress: net.IP{10, 0, 0, 10}.To4(),
+		DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{10, 0, 0, 99}.To4(),
+	}
+	eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeARP}
+	ev, ok := ARP{}.Parse(sensor.Frame{Iface: "eth0", Data: serialize(t, eth, req)})
+	if !ok {
+		t.Fatal("ARP request not parsed")
+	}
+	if ev.SrcIP != "10.0.0.10" {
+		t.Errorf("SrcIP = %q, want 10.0.0.10 (the sender)", ev.SrcIP)
+	}
+	if ev.WantedIP != "10.0.0.99" {
+		t.Errorf("WantedIP = %q, want 10.0.0.99 (the who-has target)", ev.WantedIP)
+	}
+
+	// A reply has no who-has target.
+	req.Operation = layers.ARPReply
+	ev2, _ := ARP{}.Parse(sensor.Frame{Iface: "eth0", Data: serialize(t, eth, req)})
+	if ev2.WantedIP != "" {
+		t.Errorf("reply WantedIP = %q, want empty", ev2.WantedIP)
+	}
+}
+
 func TestMDNSParse(t *testing.T) {
 	srcMAC, _ := net.ParseMAC("11:22:33:44:55:66")
 	eth := &layers.Ethernet{

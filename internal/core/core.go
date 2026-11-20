@@ -86,6 +86,9 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if e.Query != "" {
 			_ = c.store.AddWantedName(e.SrcIP, e.Query)
 		}
+		if e.WantedIP != "" {
+			_ = c.store.AddWantedIP(e.WantedIP)
+		}
 	}
 	return nil
 }

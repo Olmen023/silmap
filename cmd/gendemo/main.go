@@ -101,6 +101,9 @@ func frames() [][]byte {
 	// LLMNR query for a name that never answers → a poisoning candidate.
 	out = append(out, llmnrQuery(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}, "BACKUP01"))
 
+	// ARP who-has for an IP that never replies → a silent host.
+	out = append(out, arpRequest(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}, net.IP{10, 0, 0, 42}))
+
 	_ = bcast
 	return out
 }
@@ -118,6 +121,15 @@ func arpReply(src net.HardwareAddr, ip net.IP) []byte {
 		&layers.ARP{AddrType: layers.LinkTypeEthernet, Protocol: layers.EthernetTypeIPv4, HwAddressSize: 6, ProtAddressSize: 4,
 			Operation: layers.ARPReply, SourceHwAddress: []byte(src), SourceProtAddress: ip.To4(),
 			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{10, 0, 0, 1}.To4()},
+	)
+}
+
+func arpRequest(src net.HardwareAddr, senderIP, target net.IP) []byte {
+	return serialize(
+		&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeARP},
+		&layers.ARP{AddrType: layers.LinkTypeEthernet, Protocol: layers.EthernetTypeIPv4, HwAddressSize: 6, ProtAddressSize: 4,
+			Operation: layers.ARPRequest, SourceHwAddress: []byte(src), SourceProtAddress: senderIP.To4(),
+			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: target.To4()},
 	)
 }
 
