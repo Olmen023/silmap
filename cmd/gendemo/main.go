@@ -98,8 +98,12 @@ func frames() [][]byte {
 		arpReply(mac("66:66:66:66:66:66"), net.IP{10, 0, 0, 1}),
 	)
 
-	// LLMNR query for a name that never answers → a poisoning candidate.
-	out = append(out, llmnrQuery(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}, "BACKUP01"))
+	// LLMNR queries for names that never answer → poisoning candidates
+	// (WPAD is the high-value one).
+	out = append(out,
+		llmnrQuery(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}, "BACKUP01"),
+		llmnrQuery(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}, "WPAD"),
+	)
 
 	// ARP who-has for an IP that never replies → a silent host.
 	out = append(out, arpRequest(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}, net.IP{10, 0, 0, 42}))
