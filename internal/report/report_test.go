@@ -211,6 +211,22 @@ func TestReportMetadata(t *testing.T) {
 	}
 }
 
+func TestMarkdownCaptureWindow(t *testing.T) {
+	from := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)
+	hosts := []model.Host{
+		{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05", FirstSeen: to, LastSeen: to},
+		{IP: "10.0.0.6", MAC: "aa:bb:cc:00:00:06", FirstSeen: from, LastSeen: from},
+	}
+	var b bytes.Buffer
+	if err := Markdown(&b, BuildInventory(hosts, nil, nil, nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Traffic observed from 2026-11-20T09:00:00Z to 2026-11-20T09:30:00Z."; !strings.Contains(b.String(), want) {
+		t.Errorf("markdown missing capture window %q in:\n%s", want, b.String())
+	}
+}
+
 func TestRenderFormats(t *testing.T) {
 	inv := BuildInventory(
 		[]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}},

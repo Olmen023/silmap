@@ -255,6 +255,21 @@ func silentHosts(hosts []model.Host, wantedIPs []string) []string {
 	return out
 }
 
+// captureWindow returns the earliest first-seen and latest last-seen timestamps
+// across the hosts — the span of observed traffic — or ok=false when no host
+// carries a timestamp.
+func captureWindow(hosts []model.Host) (from, to time.Time, ok bool) {
+	for _, h := range hosts {
+		if !h.FirstSeen.IsZero() && (from.IsZero() || h.FirstSeen.Before(from)) {
+			from = h.FirstSeen
+		}
+		if h.LastSeen.After(to) {
+			to = h.LastSeen
+		}
+	}
+	return from, to, !from.IsZero()
+}
+
 func dashIfEmpty(s string) string {
 	if s == "" {
 		return "—"
@@ -474,7 +489,11 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("_%s · engagement %s · operator %s · generated %s_\n\n",
 			dashIfEmpty(m.Tool), dashIfEmpty(m.Engagement), dashIfEmpty(m.Operator), m.Generated.UTC().Format(time.RFC3339))
 	}
-	p("%d host(s) observed, without transmitting.\n\n", len(inv.Hosts))
+	p("%d host(s) observed, without transmitting.\n", len(inv.Hosts))
+	if from, to, ok := captureWindow(inv.Hosts); ok {
+		p("Traffic observed from %s to %s.\n", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+	}
+	p("\n")
 
 	// Priority targets first: the operator's shortlist, ranked, with the reason
 	// each address matters, so the report leads with where to start.
