@@ -12,6 +12,23 @@ import (
 	"silmap/internal/store"
 )
 
+func TestHighValuePoisoningFlag(t *testing.T) {
+	// WPAD is queried and never announces → a flagged high-value candidate;
+	// an ordinary name is not flagged.
+	queriers := map[string][]string{"WPAD": {"10.0.0.5"}, "BACKUP01": {"10.0.0.5"}}
+	inv := BuildInventory(nil, queriers, nil, nil, nil)
+
+	var b bytes.Buffer
+	Summary(&b, inv)
+	out := b.String()
+	if !strings.Contains(out, "WPAD [HIGH-VALUE: WPAD → NTLM relay] (asked by 10.0.0.5)") {
+		t.Errorf("WPAD not flagged high-value in:\n%s", out)
+	}
+	if strings.Contains(out, "BACKUP01 [HIGH-VALUE") {
+		t.Errorf("an ordinary name should not be flagged high-value:\n%s", out)
+	}
+}
+
 func TestReportBranches(t *testing.T) {
 	hosts := []model.Host{
 		// device + vendor + role-only + several services + corroborating sources

@@ -145,7 +145,7 @@ func Summary(w io.Writer, inv Inventory) {
 	// environment expects to exist — candidate targets. When we know which
 	// host asked, it is a concrete LLMNR/NBT-NS poisoning (Responder) target.
 	for _, u := range inv.QueriedUnseen {
-		line := u.Name
+		line := u.Name + highValueNote(u.Name)
 		if len(u.Queriers) > 0 {
 			line += " (asked by " + strings.Join(u.Queriers, ", ") + ")"
 		}
@@ -188,6 +188,20 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 	default:
 		return fmt.Errorf("unknown output format %q (want text, json, md or csv)", format)
 	}
+}
+
+// highValueNote flags a queried name that is a classic high-value poisoning
+// target, so an operator spots it among ordinary missing names. WPAD is the
+// prime one: poisoning it yields proxy auto-config and, via authenticated
+// requests, NTLM relay.
+func highValueNote(name string) string {
+	switch strings.ToLower(strings.TrimSuffix(name, ".local")) {
+	case "wpad":
+		return " [HIGH-VALUE: WPAD → NTLM relay]"
+	case "isatap":
+		return " [HIGH-VALUE: ISATAP]"
+	}
+	return ""
 }
 
 // UnseenName is a name a host queried for over LLMNR/NBT-NS that never
@@ -519,9 +533,9 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("a querier is known, it is a concrete Responder / spoofing target:\n\n")
 		for _, u := range inv.QueriedUnseen {
 			if len(u.Queriers) > 0 {
-				p("- `%s` — asked by %s\n", u.Name, strings.Join(u.Queriers, ", "))
+				p("- `%s`%s — asked by %s\n", u.Name, highValueNote(u.Name), strings.Join(u.Queriers, ", "))
 			} else {
-				p("- `%s`\n", u.Name)
+				p("- `%s`%s\n", u.Name, highValueNote(u.Name))
 			}
 		}
 		p("\n")
