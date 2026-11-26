@@ -33,7 +33,7 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 	}
 
 	var d layers.DHCPv4
-	if err := d.DecodeFromBytes(u.Payload, gopacket.NilDecodeFeedback); err != nil {
+	if !safeDecodeDHCP(&d, u.Payload) {
 		return nil, false
 	}
 
@@ -91,6 +91,18 @@ func dhcpIPs(d *layers.DHCPv4, t layers.DHCPOpt) []string {
 		return out
 	}
 	return nil
+}
+
+// safeDecodeDHCP decodes a DHCPv4 payload, recovering from a panic. gopacket's
+// DHCPv4 option parser can panic (slice bounds) on a malformed length byte in
+// untrusted traffic; a crafted packet must not crash the sensor.
+func safeDecodeDHCP(d *layers.DHCPv4, data []byte) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	return d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
 }
 
 // first returns the first element of s, or "" when s is empty.

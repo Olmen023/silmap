@@ -34,6 +34,12 @@ func (ipParser) Parse(f Frame) (*model.Event, bool) {
 	return &model.Event{Protocol: "test", Iface: f.Iface, SrcIP: string(f.Data)}, true
 }
 
+// panicParser always panics, to prove the sensor survives a parser crash.
+type panicParser struct{}
+
+func (panicParser) Protocol() model.Protocol         { return "panic" }
+func (panicParser) Parse(Frame) (*model.Event, bool) { panic("boom") }
+
 func loadTestROE(t *testing.T) *roe.ROE {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "roe.json")
@@ -80,5 +86,31 @@ func TestSensorScopeGuard(t *testing.T) {
 	// Stats are final once the event channel has closed.
 	if st := s.Stats(); st.Frames != 3 || st.Dropped != 2 || st.Events != 1 {
 		t.Errorf("stats = %+v, want frames=3 dropped=2 events=1", st)
+	}
+}
+
+// TestSensorSurvivesParserPanic checks that a parser panicking on a frame does
+// not crash the sensor: the run completes and a well-behaved parser still
+// emits. silmap processes untrusted traffic, so a crafted frame must never
+// take it down.
+func TestSensorSurvivesParserPanic(t *testing.T) {
+	r := loadTestROE(t)
+	audit, err := NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Close()
+
+	src := newFakeSource(Frame{Iface: "eth0", Data: []byte("10.0.0.5")})
+	// The panicking parser is registered before the good one.
+	s := New(r, src, audit, panicParser{}, ipParser{})
+	go s.Run(context.Background())
+
+	var got []model.Event
+	for e := range s.Events() {
+		got = append(got, e)
+	}
+	if len(got) != 1 || got[0].SrcIP != "10.0.0.5" {
+		t.Errorf("events = %+v, want one from the surviving parser", got)
 	}
 }

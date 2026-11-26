@@ -74,6 +74,18 @@ func (s *Sensor) Events() <-chan model.Event { return s.out }
 // Stats returns the capture counters. It is valid once Run has returned.
 func (s *Sensor) Stats() Stats { return s.stats }
 
+// safeParse runs a parser over a frame, recovering from any panic so a single
+// malformed frame (e.g. one that trips a gopacket decoder bug) can never crash
+// the sensor. Defense in depth: the parsers also guard their own decoders.
+func safeParse(p Parser, f Frame) (ev *model.Event, matched bool) {
+	defer func() {
+		if recover() != nil {
+			ev, matched = nil, false
+		}
+	}()
+	return p.Parse(f)
+}
+
 // Run captures until the context is cancelled or the ROE time-box elapses,
 // whichever comes first, then closes the event channel.
 func (s *Sensor) Run(ctx context.Context) error {
@@ -104,7 +116,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 				continue
 			}
 			for _, p := range s.parsers {
-				ev, matched := p.Parse(f)
+				ev, matched := safeParse(p, f)
 				if !matched || ev == nil {
 					continue
 				}
