@@ -95,6 +95,31 @@ func TestInScope(t *testing.T) {
 	}
 }
 
+// TestInScopeIPv6 checks that an ROE with an IPv6 CIDR scopes IPv6 addresses,
+// so a dual-stack engagement works (mDNS/LLMNR can arrive over IPv6).
+func TestInScopeIPv6(t *testing.T) {
+	const dual = `{
+	  "engagement": "ACME-2026", "operator": "hugo",
+	  "interfaces": ["eth0"],
+	  "in_scope_cidrs": ["10.0.0.0/24", "fd00:dead:beef::/48"],
+	  "max_capture_minutes": 30, "expires_at": "2099-12-31T23:59:59Z"
+	}`
+	r, err := Load(write(t, dual))
+	if err != nil {
+		t.Fatalf("dual-stack ROE rejected: %v", err)
+	}
+	for _, s := range []string{"fd00:dead:beef::1", "fd00:dead:beef:1234::abcd", "10.0.0.5"} {
+		if !r.InScope(net.ParseIP(s)) {
+			t.Errorf("InScope(%s) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"fd00:dead:beer::1", "2001:db8::1", "10.0.1.1"} {
+		if r.InScope(net.ParseIP(s)) {
+			t.Errorf("InScope(%s) = true, want false", s)
+		}
+	}
+}
+
 func TestInterfaceAllowed(t *testing.T) {
 	r, err := Load(write(t, validROE))
 	if err != nil {
