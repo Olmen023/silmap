@@ -51,6 +51,11 @@ not yet versioned, so changes are grouped under *Unreleased*.
 - **ROE compliance on the active path.** The sweep is now bounded by the
   `max_capture_minutes` time-box and refuses an interface the ROE does not
   authorize.
+- **Denial-of-service on a crafted packet.** Fuzzing found that gopacket's
+  DHCPv4 option parser panics on a malformed length byte, which would crash the
+  sensor. The DHCP parser now recovers from it, and every parser runs behind a
+  panic-recovering wrapper so no decoder bug can take the sensor down; the
+  crashing input is kept as a regression seed.
 - **Robustness.** Diagnostics moved to stderr so a piped report is clean; a
   truncated/corrupt capture now warns instead of looking empty; a source
   descriptor leak on early return closed; the JSON report no longer leaks
