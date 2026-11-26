@@ -34,7 +34,7 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 	// gopacket only auto-decodes DNS on port 53, so decode the mDNS payload
 	// (UDP 5353) from the UDP payload bytes directly.
 	var dns layers.DNS
-	if err := dns.DecodeFromBytes(u.Payload, gopacket.NilDecodeFeedback); err != nil {
+	if !safeDecodeDNS(&dns, u.Payload) {
 		return nil, false
 	}
 

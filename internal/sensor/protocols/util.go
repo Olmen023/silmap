@@ -7,6 +7,19 @@ import (
 	"github.com/google/gopacket/layers"
 )
 
+// safeDecodeDNS decodes a DNS wire-format payload (mDNS/LLMNR) into d,
+// recovering from a panic. gopacket's DNS decoder can panic on malformed
+// untrusted input (e.g. a bad name-compression pointer); a crafted packet must
+// not crash the sensor. Returns false on an error or a recovered panic.
+func safeDecodeDNS(d *layers.DNS, data []byte) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	return d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
+}
+
 // srcAddrs extracts the source MAC (link layer), source IP (network layer) and
 // the IP TTL / IPv6 hop limit from a decoded packet, returning empty strings
 // and a zero TTL when a layer is absent. The discovery protocols that carry a

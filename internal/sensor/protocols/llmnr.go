@@ -32,7 +32,7 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 	}
 
 	var dns layers.DNS
-	if err := dns.DecodeFromBytes(u.Payload, gopacket.NilDecodeFeedback); err != nil {
+	if !safeDecodeDNS(&dns, u.Payload) {
 		return nil, false
 	}
 
