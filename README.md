@@ -172,6 +172,9 @@ cp configs/roe.example.json configs/roe.json     # edit for your engagement
 # engagement-ready Markdown report (host table + infrastructure + conflicts)
 ./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -format md -o inventory.md
 
+# a plain target list for the next (authorized) tool, via the JSON output
+./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -json | jq -r '.hosts[].ip'
+
 # live capture (linux + cgo build)
 CGO_ENABLED=1 go build -o silmap ./cmd/silmap
 sudo ./silmap -roe configs/roe.json -live eth0
