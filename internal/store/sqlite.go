@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"sort"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver (no cgo), registers "sqlite"
@@ -373,6 +374,9 @@ func (s *SQLite) Hosts() []model.Host {
 	for _, id := range order {
 		out = append(out, *hosts[id])
 	}
+	// Order numerically by IP (SQL ORDER BY ip is a lexical TEXT sort, which puts
+	// 10.0.0.20 before 10.0.0.3), matching the in-memory store.
+	sort.Slice(out, func(i, j int) bool { return lessIP(out[i].IP, out[j].IP) })
 	return out
 }
 

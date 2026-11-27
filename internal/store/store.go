@@ -4,12 +4,26 @@
 package store
 
 import (
+	"bytes"
+	"net"
 	"sort"
 	"sync"
 	"time"
 
 	"silmap/internal/model"
 )
+
+// lessIP orders two IP strings by numeric value, so 10.0.0.3 sorts before
+// 10.0.0.20 (a plain string sort would reverse them). Non-IP or unparseable
+// values fall back to a string compare, and IPv4/IPv6 compare consistently via
+// the 16-byte form.
+func lessIP(a, b string) bool {
+	ipa, ipb := net.ParseIP(a), net.ParseIP(b)
+	if ipa == nil || ipb == nil {
+		return a < b
+	}
+	return bytes.Compare(ipa.To16(), ipb.To16()) < 0
+}
 
 // combineOSGuesses picks the OS family with the highest corroborated
 // confidence for one host. perFamily maps a family to its distinct signals and
@@ -169,7 +183,7 @@ func conflictsFrom(bindings map[string]map[string]bool) []IPConflict {
 		sort.Strings(ms)
 		out = append(out, IPConflict{IP: ip, MACs: ms})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
+	sort.Slice(out, func(i, j int) bool { return lessIP(out[i].IP, out[j].IP) })
 	return out
 }
 
@@ -454,7 +468,7 @@ func (m *Memory) Hosts() []model.Host {
 	for _, h := range m.byID {
 		out = append(out, *h)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
+	sort.Slice(out, func(i, j int) bool { return lessIP(out[i].IP, out[j].IP) })
 	return out
 }
 
