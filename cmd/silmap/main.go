@@ -189,7 +189,7 @@ func activeDryRun(r *roe.ROE, o options) error {
 	fmt.Fprintf(os.Stderr, "silmap: active sweep DRY RUN — would probe %d in-scope target(s) (cap %d, delay %s, ~%s total); sending nothing\n",
 		len(targets), o.activeMax, o.activeDelay, est.Round(time.Second))
 	if box := r.MaxCaptureDuration(); est > box {
-		fmt.Fprintf(os.Stderr, "silmap: warning: ~%s exceeds the ROE time-box of %s, so the sweep would be cut short — raise -active-delay or lower -active-max\n",
+		fmt.Fprintf(os.Stderr, "silmap: warning: ~%s exceeds the ROE time-box of %s, so the sweep would be cut short — lower -active-delay or -active-max\n",
 			est.Round(time.Second), box)
 	}
 	w := bufio.NewWriter(os.Stdout)
