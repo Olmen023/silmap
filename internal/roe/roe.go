@@ -7,8 +7,10 @@
 package roe
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"time"
@@ -34,8 +36,21 @@ func Load(path string) (*ROE, error) {
 		return nil, fmt.Errorf("read roe: %w", err)
 	}
 	var r ROE
-	if err := json.Unmarshal(b, &r); err != nil {
+	// Decode strictly: an unknown or misspelled key is rejected rather than
+	// silently ignored. This is a fail-closed gate, so an operator who adds a
+	// field they believe narrows the scope (a typo'd key, or an unsupported
+	// directive like "out_of_scope_cidrs") must get an error, not a silent
+	// capture that is broader than they intended.
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil {
 		return nil, fmt.Errorf("parse roe: %w", err)
+	}
+	// Reject trailing content after the JSON object: a second object or stray
+	// data means the file is not what it appears, so refuse rather than enforce
+	// only the first value.
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("parse roe: unexpected trailing data after the ROE object")
 	}
 	if err := r.compile(); err != nil {
 		return nil, err

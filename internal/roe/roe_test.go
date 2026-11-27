@@ -60,6 +60,26 @@ func TestValidateFailClosed(t *testing.T) {
 	}
 }
 
+// TestStrictDecodeRejectsUnknownAndTrailing checks the gate refuses an ROE
+// with an unknown/misspelled key (which could otherwise silently widen the
+// effective scope) and one with stray data after the object.
+func TestStrictDecodeRejectsUnknownAndTrailing(t *testing.T) {
+	cases := map[string]string{
+		// A directive the operator believes restricts scope, but silmap does not
+		// support: it must error, not be silently ignored.
+		"unknown field": `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z","out_of_scope_cidrs":["10.0.0.5/32"]}`,
+		// A misspelled required key leaves the real field at its zero value.
+		"misspelled key": `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidr":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`,
+		// Stray second object after the ROE.
+		"trailing data": `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}{"engagement":"X"}`,
+	}
+	for name, body := range cases {
+		if _, err := Load(write(t, body)); err == nil {
+			t.Errorf("%s: expected ROE to be rejected, but Load succeeded", name)
+		}
+	}
+}
+
 func TestInvalidCIDRRejected(t *testing.T) {
 	body := `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["not-a-cidr"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`
 	if _, err := Load(write(t, body)); err == nil {
