@@ -33,7 +33,10 @@ not yet versioned, so changes are grouped under *Unreleased*.
 - **Opt-in active ARP sweep** (`-active-arp`), a separate ROE-gated module,
   built only on linux + cgo; the passive core never transmits. Probes are
   paced, capped, randomized in order, and bound by the ROE scope, interface and
-  time-box.
+  time-box. `-active-dry-run` previews the exact targets on any build without
+  sending.
+- **At-a-glance findings** line in the text summary and Markdown header (a count
+  of poisoning candidates, IP conflicts and silent hosts).
 - **Tooling.** `make demo` (synthetic showcase capture), `make fuzz`, GitHub
   Actions CI (gofmt/vet/test/`-race`/live-build), build-version stamping,
   `.gitattributes`. Tests cover 81–100% of every internal package.
