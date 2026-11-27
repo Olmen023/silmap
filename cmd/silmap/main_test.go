@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"os"
@@ -12,6 +13,9 @@ import (
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcapgo"
+
+	"silmap/internal/roe"
+	"silmap/internal/sensor"
 )
 
 // writeDemoPcap writes a one-frame (ARP reply from 10.0.0.5) capture.
@@ -111,6 +115,29 @@ func TestRunMoreFormats(t *testing.T) {
 	}
 	if _, err := os.Stat(db); err != nil {
 		t.Errorf("SQLite db not created: %v", err)
+	}
+}
+
+// TestStartActiveSweepRejectsUnauthorizedInterface checks the fail-closed guard
+// on the transmitting path: the sweep refuses an interface the ROE does not
+// authorize, before any transmit setup. (The authorized path needs linux+cgo.)
+func TestStartActiveSweepRejectsUnauthorizedInterface(t *testing.T) {
+	r, err := roe.Load(writeROE(t)) // authorizes only eth0
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, err := sensor.NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Close()
+
+	err = startActiveSweep(context.Background(), r, options{live: "eth99", activeARP: true}, audit)
+	if err == nil {
+		t.Fatal("sweep on an unauthorized interface should be refused")
+	}
+	if !strings.Contains(err.Error(), "eth99") || !strings.Contains(err.Error(), "authorized interfaces") {
+		t.Errorf("error = %v, want it to name the unauthorized interface and the ROE list", err)
 	}
 }
 
