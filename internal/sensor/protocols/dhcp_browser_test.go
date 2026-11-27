@@ -98,6 +98,48 @@ func TestDHCPInfrastructure(t *testing.T) {
 	}
 }
 
+// TestDHCPClientMessageIgnoresInfra checks that infrastructure options in a
+// client-sent message (here a REQUEST, which a host on the segment could craft)
+// are NOT trusted: only a server OFFER/ACK defines the gateway/DNS/domain, so a
+// client cannot inject a fake gateway into the report. The client's own
+// identity (hostname, vendor class, MAC) is still recorded.
+func TestDHCPClientMessageIgnoresInfra(t *testing.T) {
+	clientMAC, _ := net.ParseMAC("de:ad:be:ef:00:72")
+	eth := &layers.Ethernet{SrcMAC: clientMAC, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 128, SrcIP: net.IP{0, 0, 0, 0}, DstIP: net.IP{255, 255, 255, 255}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 68, DstPort: 67} // client -> server
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	dhcp := &layers.DHCPv4{
+		Operation: layers.DHCPOpRequest, HardwareType: layers.LinkTypeEthernet, HardwareLen: 6,
+		ClientHWAddr: clientMAC,
+		Options: layers.DHCPOptions{
+			layers.NewDHCPOption(layers.DHCPOptMessageType, []byte{byte(layers.DHCPMsgTypeRequest)}),
+			layers.NewDHCPOption(layers.DHCPOptHostname, []byte("victim01")),
+			layers.NewDHCPOption(layers.DHCPOptClassID, []byte("MSFT 5.0")),
+			// A hostile client echoing bogus infrastructure options.
+			layers.NewDHCPOption(layers.DHCPOptRouter, net.IP{6, 6, 6, 6}.To4()),
+			layers.NewDHCPOption(layers.DHCPOptDNS, net.IP{6, 6, 6, 6}.To4()),
+			layers.NewDHCPOption(layers.DHCPOptDomainName, []byte("evil.corp")),
+			layers.NewDHCPOption(layers.DHCPOptServerID, net.IP{6, 6, 6, 6}.To4()),
+		},
+	}
+	ev, ok := DHCP{}.Parse(sensor.Frame{Iface: "eth0", Data: serialize(t, eth, ip, udp, dhcp)})
+	if !ok {
+		t.Fatal("DHCP request not parsed")
+	}
+	// Client identity is recorded.
+	if ev.Hostname != "victim01" || ev.OSHint != "MSFT 5.0" {
+		t.Errorf("client identity = %q/%q, want victim01/MSFT 5.0", ev.Hostname, ev.OSHint)
+	}
+	// The injected infrastructure is not.
+	if len(ev.Routers) != 0 || len(ev.Resolvers) != 0 || ev.NetDomain != "" || ev.DHCPServer != "" {
+		t.Errorf("infrastructure from a client message was trusted: routers=%v dns=%v domain=%q server=%q",
+			ev.Routers, ev.Resolvers, ev.NetDomain, ev.DHCPServer)
+	}
+}
+
 // buildBrowseDatagram assembles a UDP-138 payload: a NetBIOS datagram header,
 // the source NetBIOS name, a dummy dest name, and a mailslot HostAnnouncement
 // carrying the given ServerType flags.

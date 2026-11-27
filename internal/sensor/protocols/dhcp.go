@@ -57,20 +57,30 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if mac == "" && ip == "" {
 		return nil, false
 	}
-	return &model.Event{
-		Timestamp:  f.Time,
-		Protocol:   model.ProtoDHCP,
-		Iface:      f.Iface,
-		SrcIP:      ip,
-		SrcMAC:     mac,
-		Hostname:   dhcpOpt(&d, layers.DHCPOptHostname),
-		OSHint:     dhcpOpt(&d, layers.DHCPOptClassID),
-		Routers:    dhcpIPs(&d, layers.DHCPOptRouter),
-		Resolvers:  dhcpIPs(&d, layers.DHCPOptDNS),
-		NetDomain:  dhcpOpt(&d, layers.DHCPOptDomainName),
-		DHCPServer: first(dhcpIPs(&d, layers.DHCPOptServerID)),
-		Summary:    "dhcp " + dhcpMsgType(&d),
-	}, true
+	msg := dhcpMsgType(&d)
+	ev := &model.Event{
+		Timestamp: f.Time,
+		Protocol:  model.ProtoDHCP,
+		Iface:     f.Iface,
+		SrcIP:     ip,
+		SrcMAC:    mac,
+		// Client identity travels in both directions (the client sets option 12
+		// and 60), so take it from any message.
+		Hostname: dhcpOpt(&d, layers.DHCPOptHostname),
+		OSHint:   dhcpOpt(&d, layers.DHCPOptClassID),
+		Summary:  "dhcp " + msg,
+	}
+	// Segment infrastructure (gateway, DNS, domain, DHCP server) is authoritative
+	// only in a server reply (OFFER / ACK). A client DISCOVER or REQUEST could
+	// carry those same options, so trusting them from any message would let a
+	// crafted client packet inject a fake gateway or DNS server into the report.
+	if msg == "offer" || msg == "ack" {
+		ev.Routers = dhcpIPs(&d, layers.DHCPOptRouter)
+		ev.Resolvers = dhcpIPs(&d, layers.DHCPOptDNS)
+		ev.NetDomain = dhcpOpt(&d, layers.DHCPOptDomainName)
+		ev.DHCPServer = first(dhcpIPs(&d, layers.DHCPOptServerID))
+	}
+	return ev, true
 }
 
 // dhcpIPs decodes a DHCP option whose value is a sequence of 4-byte IPv4
