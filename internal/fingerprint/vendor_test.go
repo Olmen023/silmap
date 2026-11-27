@@ -18,6 +18,26 @@ func TestVendor(t *testing.T) {
 	}
 }
 
+func TestIsLocallyAdministered(t *testing.T) {
+	cases := map[string]bool{
+		"02:00:00:11:22:33": true,  // U/L bit set, unicast
+		"aa:bb:cc:dd:ee:ff": true,  // aa = 1010 1010: U/L set, I/G clear
+		"06:11:22:33:44:55": true,  // 06 = 0000 0110: U/L set, I/G clear
+		"00:0c:29:ab:cd:ef": false, // globally administered (VMware OUI)
+		"dc:a6:32:00:11:22": false, // globally administered (Raspberry Pi)
+		"03:00:00:00:00:00": false, // U/L set but I/G set too -> group, not a source
+		"ff:ff:ff:ff:ff:ff": false, // broadcast (I/G set)
+		"01:00:5e:00:00:fb": false, // IPv4 multicast (I/G set)
+		"g0:00:00:00:00:00": false, // non-hex first octet
+		"z":                 false, // too short
+	}
+	for mac, want := range cases {
+		if got := IsLocallyAdministered(mac); got != want {
+			t.Errorf("IsLocallyAdministered(%q) = %v, want %v", mac, got, want)
+		}
+	}
+}
+
 func TestIsVirtualVendor(t *testing.T) {
 	virtual := []string{"VMware", "VirtualBox", "Microsoft Hyper-V", "Xen", "QEMU/KVM", "Parallels"}
 	for _, v := range virtual {

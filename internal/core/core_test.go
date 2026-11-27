@@ -168,6 +168,44 @@ func TestCorrelatorInfraAndDevice(t *testing.T) {
 	}
 }
 
+// TestCorrelatorVendorFromMAC checks the NIC-vendor projection: a known OUI
+// maps to its vendor, while an unknown-OUI host whose MAC is locally
+// administered is flagged as randomized rather than left blank (which would
+// read the same as a merely-unknown vendor).
+func TestCorrelatorVendorFromMAC(t *testing.T) {
+	st := store.NewMemory()
+	c := New(st)
+	now := time.Now()
+
+	ch := make(chan model.Event, 3)
+	// Known OUI -> concrete vendor.
+	ch <- model.Event{Protocol: model.ProtoARP, Iface: "eth0", SrcIP: "10.0.0.5", SrcMAC: "00:0c:29:ab:cd:ef", Timestamp: now}
+	// Unknown OUI, U/L bit set -> locally administered (randomized).
+	ch <- model.Event{Protocol: model.ProtoARP, Iface: "eth0", SrcIP: "10.0.0.6", SrcMAC: "a2:7f:11:22:33:44", Timestamp: now}
+	// Unknown OUI, globally administered -> no vendor claim.
+	ch <- model.Event{Protocol: model.ProtoARP, Iface: "eth0", SrcIP: "10.0.0.7", SrcMAC: "3c:fd:11:22:33:44", Timestamp: now}
+	close(ch)
+
+	if err := c.Consume(ch); err != nil {
+		t.Fatal(err)
+	}
+
+	for ip, want := range map[string]string{
+		"10.0.0.5": "VMware",
+		"10.0.0.6": "locally administered",
+		"10.0.0.7": "",
+	} {
+		h := findHost(st.Hosts(), ip)
+		if h == nil {
+			t.Errorf("host %s missing", ip)
+			continue
+		}
+		if h.Vendor != want {
+			t.Errorf("host %s vendor = %q, want %q", ip, h.Vendor, want)
+		}
+	}
+}
+
 // TestCorrelatorProjects feeds a stream of events through the correlator and
 // checks that hostnames, services, sources and queried names land on the
 // right places in the host graph.

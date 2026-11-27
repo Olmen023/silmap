@@ -1,6 +1,9 @@
 package fingerprint
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // ouiVendors maps a MAC OUI (first three octets, uppercase) to a NIC vendor.
 // It is a curated subset aimed at internal recon — virtualization vendors and
@@ -35,6 +38,25 @@ func Vendor(mac string) string {
 		return ""
 	}
 	return ouiVendors[strings.ToUpper(mac[:8])]
+}
+
+// IsLocallyAdministered reports whether a unicast MAC is locally administered:
+// the U/L bit (0x02) of the first octet is set, so the address was assigned
+// locally rather than drawn from an IEEE OUI block. On a host's own source MAC
+// this is the signature of MAC randomization — the hardware vendor is
+// deliberately hidden, and an OUI lookup on such an address is meaningless.
+// Group/multicast addresses (the I/G bit, 0x01, set) are never valid as a
+// source MAC and return false, so a broadcast or multicast frame is not
+// mistaken for a privacy-randomized host.
+func IsLocallyAdministered(mac string) bool {
+	if len(mac) < 2 {
+		return false
+	}
+	b, err := strconv.ParseUint(mac[:2], 16, 8)
+	if err != nil {
+		return false
+	}
+	return b&0x02 != 0 && b&0x01 == 0
 }
 
 var virtualVendors = map[string]bool{

@@ -121,6 +121,12 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		}
 		if v := fingerprint.Vendor(e.SrcMAC); v != "" {
 			_ = c.store.SetVendor(id, v)
+		} else if fingerprint.IsLocallyAdministered(e.SrcMAC) {
+			// No OUI match and the U/L bit is set: the host is using a
+			// locally-administered (typically randomized) MAC, so its real
+			// vendor is hidden. Surface that rather than leaving the vendor
+			// blank, which would read the same as a merely-unknown OUI.
+			_ = c.store.SetVendor(id, "locally administered")
 		}
 		if e.Query != "" {
 			_ = c.store.AddWantedName(e.SrcIP, e.Query)
