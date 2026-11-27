@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"silmap/internal/activescan"
@@ -155,6 +157,9 @@ func run(o options) error {
 	st2 := s.Stats()
 	fmt.Fprintf(os.Stderr, "silmap: %d frame(s) processed, %d dropped (out of scope / wrong iface), %d event(s)\n",
 		st2.Frames, st2.Dropped, st2.Events)
+	if b := protoBreakdown(st2.ByProtocol); b != "" {
+		fmt.Fprintf(os.Stderr, "silmap: by protocol: %s\n", b)
+	}
 	// Surface a capture read error (e.g. a truncated or corrupt pcap) as a
 	// warning: the results so far still stand, but the operator should know the
 	// capture was incomplete rather than mistake it for an empty segment.
@@ -249,6 +254,25 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 		fmt.Fprintf(os.Stderr, "silmap: active sweep sent %d probe(s)\n", n)
 	}()
 	return nil
+}
+
+// protoBreakdown renders the per-protocol event counts as a stable, sorted
+// one-line summary, e.g. "arp:3 dhcp:1 mdns:2" — a quick view of what is chatty
+// on the segment. Returns "" when nothing was observed.
+func protoBreakdown(m map[model.Protocol]uint64) string {
+	if len(m) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(m))
+	for p := range m {
+		keys = append(keys, string(p))
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s:%d", k, m[model.Protocol(k)])
+	}
+	return strings.Join(parts, " ")
 }
 
 func buildStore(dbPath string) (store.Store, error) {

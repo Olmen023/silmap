@@ -130,8 +130,14 @@ func TestSensorScopeGuard(t *testing.T) {
 		t.Errorf("kept SrcIP = %q, want 10.0.0.5", got[0].SrcIP)
 	}
 	// Stats are final once the event channel has closed.
-	if st := s.Stats(); st.Frames != 3 || st.Dropped != 2 || st.Events != 1 {
+	st := s.Stats()
+	if st.Frames != 3 || st.Dropped != 2 || st.Events != 1 {
 		t.Errorf("stats = %+v, want frames=3 dropped=2 events=1", st)
+	}
+	// The one kept event was the "test" protocol; the per-protocol breakdown
+	// counts it and nothing else.
+	if st.ByProtocol["test"] != 1 || len(st.ByProtocol) != 1 {
+		t.Errorf("ByProtocol = %v, want {test:1}", st.ByProtocol)
 	}
 }
 

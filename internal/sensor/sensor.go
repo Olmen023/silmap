@@ -56,6 +56,9 @@ type Stats struct {
 	Frames  uint64 // frames pulled off the source
 	Dropped uint64 // frames dropped (wrong interface or out-of-scope source)
 	Events  uint64 // normalized events emitted
+	// ByProtocol counts the emitted events per protocol — a view of what is
+	// chatty on the segment (e.g. many ARP, some mDNS, a little DHCP).
+	ByProtocol map[model.Protocol]uint64
 }
 
 // New builds a sensor. Parsers are registered here as they are implemented.
@@ -108,10 +111,11 @@ func (s *Sensor) Run(ctx context.Context) error {
 	defer cancel()
 
 	var frames, dropped, events uint64
+	byProto := map[model.Protocol]uint64{}
 	reason := "source_exhausted"
 	s.audit.SessionStart(s.roe)
 	defer func() {
-		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events}
+		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events, ByProtocol: byProto}
 		s.audit.SessionStop(frames, dropped, events, reason)
 	}()
 
@@ -141,6 +145,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 					}
 				}
 				events++
+				byProto[ev.Protocol]++
 				select {
 				case s.out <- *ev:
 				case <-ctx.Done():
