@@ -104,6 +104,20 @@ func TestCorrelatorSanitizesNames(t *testing.T) {
 	if h.Hostnames[0] != "evilINJECTED.local" {
 		t.Errorf("hostname = %q, want evilINJECTED.local (control chars dropped)", h.Hostnames[0])
 	}
+
+	// A pathologically long name is capped.
+	st2 := store.NewMemory()
+	ch2 := make(chan model.Event, 1)
+	ch2 <- model.Event{Protocol: model.ProtoMDNS, SrcIP: "10.0.0.6", SrcMAC: "aa:bb:cc:00:00:06",
+		Hostname: strings.Repeat("a", 5000), Timestamp: time.Now()}
+	close(ch2)
+	if err := New(st2).Consume(ch2); err != nil {
+		t.Fatal(err)
+	}
+	h2 := findHost(st2.Hosts(), "10.0.0.6")
+	if h2 == nil || len(h2.Hostnames) != 1 || len([]rune(h2.Hostnames[0])) != 255 {
+		t.Errorf("long hostname not capped to 255 runes: len=%d", len([]rune(h2.Hostnames[0])))
+	}
 }
 
 // TestCorrelatorInfraAndDevice covers the network-wide infrastructure fact
