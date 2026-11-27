@@ -73,6 +73,28 @@ func TestLLMNRQuery(t *testing.T) {
 	}
 }
 
+// TestLLMNRNegativeResponseNotQuery checks that a response (QR=1) with no
+// answer that echoes its question is not mistaken for the responder querying
+// that name — which would invent a poisoning candidate.
+func TestLLMNRNegativeResponseNotQuery(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("22:33:44:55:66:99")
+	eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfc}, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 255, SrcIP: net.IP{10, 0, 0, 32}, DstIP: net.IP{224, 0, 0, 252}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 5355, DstPort: 50002}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	// QR=1 (response) but no answers, echoing the question.
+	dns := &layers.DNS{QR: true, Questions: []layers.DNSQuestion{{Name: []byte("WPAD"), Type: layers.DNSTypeA, Class: layers.DNSClassIN}}}
+	ev, ok := LLMNR{}.Parse(sensor.Frame{Iface: "eth0", Data: serialize(t, eth, ip, udp, dns)})
+	if !ok {
+		t.Fatal("LLMNR negative response not parsed")
+	}
+	if ev.Query != "" {
+		t.Errorf("Query = %q, want empty (a negative response is not a query)", ev.Query)
+	}
+}
+
 // encodeNB produces a first-level-encoded 32-byte NetBIOS name field body
 // (without the leading length byte) for a 15-char name plus a suffix.
 func encodeNB(name string, suffix byte) []byte {

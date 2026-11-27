@@ -51,8 +51,11 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 		// Response: the answer names the responder (this host).
 		ev.Hostname = firstHostname(&dns)
 		ev.Summary = "llmnr response " + ev.Hostname
-	case len(dns.Questions) > 0:
-		// Query: a name the host expects to exist on the segment.
+	case !dns.QR && len(dns.Questions) > 0:
+		// Query (QR=0): a name the host expects to exist on the segment. The
+		// QR guard matters — a negative/empty response (QR=1, no answer) can echo
+		// its question, and attributing that to the responder as a lookup would
+		// invent a poisoning candidate.
 		ev.Query = string(dns.Questions[0].Name)
 		ev.Summary = "llmnr query for " + ev.Query
 	default:
