@@ -85,6 +85,12 @@ func run(o options) error {
 	if o.activeARP && o.activeDryRun {
 		return activeDryRun(r, o)
 	}
+	// -active-dry-run previews the active sweep, so it only means something with
+	// -active-arp. Erroring here is friendlier than silently running an ordinary
+	// capture when the operator expected a preview.
+	if o.activeDryRun {
+		return fmt.Errorf("-active-dry-run requires -active-arp (it previews the active sweep)")
+	}
 
 	// Reject a mistyped -format before a capture starts (but after the dry run,
 	// which produces no report).

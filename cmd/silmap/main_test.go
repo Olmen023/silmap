@@ -272,4 +272,10 @@ func TestRunErrors(t *testing.T) {
 	if err := run(options{roePath: roe, pcapPath: pcap, iface: "eth0", format: "json", activeARP: true, outDir: t.TempDir()}); err == nil {
 		t.Error("-active-arp without -live should error")
 	}
+	// -active-dry-run without -active-arp should error rather than silently
+	// running an ordinary capture.
+	err := run(options{roePath: roe, pcapPath: pcap, iface: "eth0", format: "json", activeDryRun: true, outDir: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "-active-arp") {
+		t.Errorf("-active-dry-run without -active-arp: err = %v, want an error naming -active-arp", err)
+	}
 }
