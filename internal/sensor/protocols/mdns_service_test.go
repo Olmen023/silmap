@@ -35,6 +35,11 @@ func TestMDNSServiceExtraction(t *testing.T) {
 	if ev.TTL != 0 {
 		t.Errorf("TTL = %d, want 0 (mDNS TTL is protocol-fixed, not an OS signal)", ev.TTL)
 	}
+	// A PTR-only advertisement carries no A record, so the host's own name is
+	// unknown — the service type must not be recorded as the hostname.
+	if ev.Hostname != "" {
+		t.Errorf("Hostname = %q, want empty (a service type is not a hostname)", ev.Hostname)
+	}
 }
 
 func TestMDNSDeviceModel(t *testing.T) {

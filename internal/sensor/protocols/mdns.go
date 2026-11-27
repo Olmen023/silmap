@@ -168,7 +168,10 @@ func serviceLabel(name string) string {
 }
 
 // firstHostname prefers an A/AAAA record name (the host itself), then any
-// answer name, then the first question name.
+// non-service answer or question name. Service-type names (e.g.
+// "_afpovertcp._tcp.local" or a "host._service._tcp.local" instance) are
+// skipped in the fallback: they identify a service, not the host's own name, so
+// recording one as a hostname would mislabel the host.
 func firstHostname(d *layers.DNS) string {
 	for _, a := range d.Answers {
 		if (a.Type == layers.DNSTypeA || a.Type == layers.DNSTypeAAAA) && len(a.Name) > 0 {
@@ -176,14 +179,22 @@ func firstHostname(d *layers.DNS) string {
 		}
 	}
 	for _, a := range d.Answers {
-		if len(a.Name) > 0 {
-			return string(a.Name)
+		if n := string(a.Name); n != "" && !isServiceName(n) {
+			return n
 		}
 	}
 	for _, q := range d.Questions {
-		if len(q.Name) > 0 {
-			return string(q.Name)
+		if n := string(q.Name); n != "" && !isServiceName(n) {
+			return n
 		}
 	}
 	return ""
+}
+
+// isServiceName reports whether a DNS name is a mDNS service type or instance
+// (starts with "_" or contains a "._tcp"/"._udp" label) rather than a plain
+// host name.
+func isServiceName(name string) bool {
+	s := strings.ToLower(name)
+	return strings.HasPrefix(s, "_") || strings.Contains(s, "._tcp") || strings.Contains(s, "._udp")
 }
