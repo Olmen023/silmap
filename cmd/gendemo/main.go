@@ -70,29 +70,33 @@ func frames() [][]byte {
 	mac := func(s string) net.HardwareAddr { m, _ := net.ParseMAC(s); return m }
 	bcast := net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 
-	// Three ARP replies: a real host, a VMware VM (OUI 00:0c:29) and a NAS.
+	// Three ARP replies with realistic, globally-administered OUIs: a Dell
+	// laptop (00:14:22), a VMware VM (00:0c:29) and an Apple NAS (00:03:93).
 	out = append(out,
-		arpReply(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}),
+		arpReply(mac("00:14:22:00:00:70"), net.IP{10, 0, 0, 70}),
 		arpReply(mac("00:0c:29:00:00:20"), net.IP{10, 0, 0, 20}),
-		arpReply(mac("aa:bb:cc:00:00:50"), net.IP{10, 0, 0, 50}),
+		arpReply(mac("00:03:93:00:00:50"), net.IP{10, 0, 0, 50}),
 	)
 
 	// mDNS A record for the NAS, with a device-info/afp hint → Apple.
-	out = append(out, mdnsA(mac("aa:bb:cc:00:00:50"), net.IP{10, 0, 0, 50}, "nas.local", "_afpovertcp._tcp.local"))
+	out = append(out, mdnsA(mac("00:03:93:00:00:50"), net.IP{10, 0, 0, 50}, "nas.local", "_afpovertcp._tcp.local"))
 
 	// DHCP ack to the laptop: Windows vendor class + the segment infrastructure.
-	out = append(out, dhcpAck(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}))
+	out = append(out, dhcpAck(mac("00:14:22:00:00:70"), net.IP{10, 0, 0, 70}))
 
 	// HSRP: the virtual gateway 10.0.0.1, announced by router 10.0.0.2.
 	out = append(out, hsrp(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 1}))
 
 	// LLDP: a core switch (10.0.0.3) advertising its name, capabilities and VLAN.
-	out = append(out, lldp(mac("aa:bb:cc:00:00:03"), net.IP{10, 0, 0, 3}, "core-sw", 10))
+	out = append(out, lldp(mac("00:1b:0d:00:00:03"), net.IP{10, 0, 0, 3}, "core-sw", 10))
 
 	// STP: the switch announcing itself as the spanning-tree root bridge.
-	out = append(out, stp(mac("aa:bb:cc:00:00:03")))
+	out = append(out, stp(mac("00:1b:0d:00:00:03")))
 
 	// IP conflict: a second MAC also claims the gateway 10.0.0.1 (ARP spoofing).
+	// The attacker's MAC (66:...) is locally administered — the U/L bit is set,
+	// a randomized/forged address with no real OUI — which silmap surfaces as a
+	// vendor of "locally administered", a recon tell in its own right.
 	out = append(out,
 		arpReply(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 1}),
 		arpReply(mac("66:66:66:66:66:66"), net.IP{10, 0, 0, 1}),
@@ -101,12 +105,12 @@ func frames() [][]byte {
 	// LLMNR queries for names that never answer → poisoning candidates
 	// (WPAD is the high-value one).
 	out = append(out,
-		llmnrQuery(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}, "BACKUP01"),
-		llmnrQuery(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}, "WPAD"),
+		llmnrQuery(mac("00:14:22:00:00:70"), net.IP{10, 0, 0, 70}, "BACKUP01"),
+		llmnrQuery(mac("00:14:22:00:00:70"), net.IP{10, 0, 0, 70}, "WPAD"),
 	)
 
 	// ARP who-has for an IP that never replies → a silent host.
-	out = append(out, arpRequest(mac("de:ad:be:ef:00:70"), net.IP{10, 0, 0, 70}, net.IP{10, 0, 0, 42}))
+	out = append(out, arpRequest(mac("00:14:22:00:00:70"), net.IP{10, 0, 0, 70}, net.IP{10, 0, 0, 42}))
 
 	_ = bcast
 	return out
