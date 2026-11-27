@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -44,6 +45,22 @@ func mergeByMAC(t *testing.T, s Store) {
 }
 
 func TestMemoryMergesByMAC(t *testing.T) { mergeByMAC(t, NewMemory()) }
+
+// TestMemoryCapsPerHostNames checks that a host flooding distinct hostnames is
+// bounded, so it cannot bloat memory or the report.
+func TestMemoryCapsPerHostNames(t *testing.T) {
+	m := NewMemory()
+	id, err := m.UpsertHost("10.0.0.5", "aa:bb:cc:00:00:05", "eth0", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 500; i++ {
+		_ = m.AddHostname(id, fmt.Sprintf("name-%d.local", i))
+	}
+	if n := len(m.Hosts()[0].Hostnames); n != maxPerHost {
+		t.Errorf("hostnames = %d, want capped at %d", n, maxPerHost)
+	}
+}
 
 func TestSQLiteMergesByMAC(t *testing.T) {
 	db, err := OpenSQLite(filepath.Join(t.TempDir(), "m.db"))

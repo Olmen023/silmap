@@ -461,6 +461,11 @@ func (m *Memory) Hosts() []model.Host {
 // Close is a no-op for the in-memory store.
 func (m *Memory) Close() error { return nil }
 
+// maxPerHost bounds a per-host string list (hostnames, services), so a host
+// flooding distinct names cannot bloat memory or the report. Well above what a
+// real host announces.
+const maxPerHost = 64
+
 func addUnique(s []string, v string) []string {
 	if v == "" {
 		return s
@@ -469,6 +474,9 @@ func addUnique(s []string, v string) []string {
 		if x == v {
 			return s
 		}
+	}
+	if len(s) >= maxPerHost {
+		return s
 	}
 	return append(s, v)
 }
