@@ -185,8 +185,13 @@ func buildSource(live, pcapPath, iface string) (sensor.PacketSource, error) {
 // cap's effect on any build.
 func activeDryRun(r *roe.ROE, o options) error {
 	targets := activescan.Targets(r, o.activeMax)
-	fmt.Fprintf(os.Stderr, "silmap: active sweep DRY RUN — would probe %d in-scope target(s) (cap %d, delay %s); sending nothing\n",
-		len(targets), o.activeMax, o.activeDelay)
+	est := time.Duration(len(targets)) * o.activeDelay
+	fmt.Fprintf(os.Stderr, "silmap: active sweep DRY RUN — would probe %d in-scope target(s) (cap %d, delay %s, ~%s total); sending nothing\n",
+		len(targets), o.activeMax, o.activeDelay, est.Round(time.Second))
+	if box := r.MaxCaptureDuration(); est > box {
+		fmt.Fprintf(os.Stderr, "silmap: warning: ~%s exceeds the ROE time-box of %s, so the sweep would be cut short — raise -active-delay or lower -active-max\n",
+			est.Round(time.Second), box)
+	}
 	w := bufio.NewWriter(os.Stdout)
 	for _, t := range targets {
 		fmt.Fprintln(w, t.String())

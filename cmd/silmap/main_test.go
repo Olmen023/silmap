@@ -178,16 +178,45 @@ func TestRunDryRunDispatch(t *testing.T) {
 	}
 }
 
+// TestActiveDryRunTimeBoxWarning checks the preview warns when the paced sweep
+// would run past the ROE's capture time-box.
+func TestActiveDryRunTimeBoxWarning(t *testing.T) {
+	r, err := roe.Load(writeROE(t)) // /24 (254 targets), 30-min time-box
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 254 targets x 10s = ~42 min, past the 30-min box.
+	warn := captureStderr(t, func() {
+		_ = captureStdout(t, func() {
+			if err := activeDryRun(r, options{activeARP: true, activeDryRun: true, activeMax: 1024, activeDelay: 10 * time.Second}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+	if !strings.Contains(warn, "exceeds the ROE time-box") {
+		t.Errorf("dry run did not warn about the time-box:\n%s", warn)
+	}
+}
+
 // captureStdout runs fn with os.Stdout redirected to a pipe and returns what it
 // wrote.
 func captureStdout(t *testing.T, fn func()) string {
+	return capture(t, &os.Stdout, fn)
+}
+
+// captureStderr is captureStdout for os.Stderr.
+func captureStderr(t *testing.T, fn func()) string {
+	return capture(t, &os.Stderr, fn)
+}
+
+func capture(t *testing.T, target **os.File, fn func()) string {
 	t.Helper()
-	orig := os.Stdout
+	orig := *target
 	rpipe, wpipe, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.Stdout = wpipe
+	*target = wpipe
 	done := make(chan string, 1)
 	go func() {
 		b, _ := io.ReadAll(rpipe)
@@ -195,7 +224,7 @@ func captureStdout(t *testing.T, fn func()) string {
 	}()
 	fn()
 	wpipe.Close()
-	os.Stdout = orig
+	*target = orig
 	return <-done
 }
 
