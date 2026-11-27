@@ -119,6 +119,30 @@ func TestRunMoreFormats(t *testing.T) {
 	}
 }
 
+// TestRunNoSourceEmptyReport checks that a run with neither -pcap nor -live
+// falls back to the stub source and produces a valid, empty report rather than
+// crashing — the no-op capture path.
+func TestRunNoSourceEmptyReport(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "empty.json")
+	o := options{roePath: writeROE(t), iface: "eth0", format: "json", outFile: outFile, outDir: t.TempDir()}
+	if err := run(o); err != nil {
+		t.Fatalf("run with no source: %v", err)
+	}
+	b, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv struct {
+		Hosts []struct{ IP string } `json:"hosts"`
+	}
+	if err := json.Unmarshal(b, &inv); err != nil {
+		t.Fatalf("empty-run output is not valid JSON: %v\n%s", err, b)
+	}
+	if len(inv.Hosts) != 0 {
+		t.Errorf("hosts = %+v, want none from a sourceless run", inv.Hosts)
+	}
+}
+
 // TestStartActiveSweepRejectsUnauthorizedInterface checks the fail-closed guard
 // on the transmitting path: the sweep refuses an interface the ROE does not
 // authorize, before any transmit setup. (The authorized path needs linux+cgo.)
