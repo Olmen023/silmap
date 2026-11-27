@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"silmap/internal/roe"
 )
@@ -38,7 +39,11 @@ func TestAuditLogRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &roe.ROE{Engagement: "ACME-2026", Operator: "hugo", Interfaces: []string{"eth0"}}
+	r := &roe.ROE{
+		Engagement: "ACME-2026", Operator: "hugo", Interfaces: []string{"eth0"},
+		InScopeCIDRs: []string{"10.0.0.0/24"}, MaxCaptureMinutes: 30,
+		ExpiresAt: time.Date(2099, 12, 31, 23, 59, 59, 0, time.UTC),
+	}
 	a.SessionStart(r)
 	a.SweepStart("ACME-2026", 42)
 	a.SweepStop(40)
@@ -58,6 +63,14 @@ func TestAuditLogRecords(t *testing.T) {
 	}
 	if recs[0]["event"] != "session_start" || recs[0]["engagement"] != "ACME-2026" || recs[0]["operator"] != "hugo" {
 		t.Errorf("session_start = %+v", recs[0])
+	}
+	// The authorization context must be captured so the trail is self-contained.
+	if recs[0]["max_capture_minutes"].(float64) != 30 || recs[0]["expires_at"] != "2099-12-31T23:59:59Z" {
+		t.Errorf("session_start missing time-box/expiry: %+v", recs[0])
+	}
+	cidrs, ok := recs[0]["in_scope_cidrs"].([]any)
+	if !ok || len(cidrs) != 1 || cidrs[0] != "10.0.0.0/24" {
+		t.Errorf("session_start in_scope_cidrs = %+v, want [10.0.0.0/24]", recs[0]["in_scope_cidrs"])
 	}
 	if recs[1]["event"] != "active_sweep_start" || recs[1]["targets"].(float64) != 42 {
 		t.Errorf("active_sweep_start = %+v", recs[1])

@@ -38,14 +38,25 @@ func (a *AuditLog) write(rec map[string]any) {
 	}
 }
 
-// SessionStart records the opening of a capture session.
+// SessionStart records the opening of a capture session together with the full
+// authorization context it ran under: not just the engagement and interfaces
+// but the in-scope networks, the time-box and the expiry. The audit trail is
+// the engagement's cover, so it must answer "which networks was this capture
+// authorized for, and for how long?" without reference to an external file that
+// may have changed since.
 func (a *AuditLog) SessionStart(r *roe.ROE) {
-	a.write(map[string]any{
-		"event":      "session_start",
-		"engagement": r.Engagement,
-		"operator":   r.Operator,
-		"interfaces": r.Interfaces,
-	})
+	rec := map[string]any{
+		"event":               "session_start",
+		"engagement":          r.Engagement,
+		"operator":            r.Operator,
+		"interfaces":          r.Interfaces,
+		"in_scope_cidrs":      r.InScopeCIDRs,
+		"max_capture_minutes": r.MaxCaptureMinutes,
+	}
+	if !r.ExpiresAt.IsZero() {
+		rec["expires_at"] = r.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	a.write(rec)
 }
 
 // SweepStart records the start of an active ARP sweep (opt-in) and how many
