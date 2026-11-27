@@ -26,7 +26,11 @@ not yet versioned, so changes are grouped under *Unreleased*.
   engagement/operator/build metadata and the observed-traffic time window;
   *poisoning candidates* over LLMNR/NBT-NS/mDNS with the querying host, WPAD
   flagged as high-value; ARP-spoofing warnings even in the default text view;
-  per-run capture statistics; unknown `-format` rejected up front.
+  per-run capture statistics; unknown `-format` rejected up front. Contested
+  IPs (claimed by more than one MAC — a spoofed gateway being the worst case)
+  now rank in the *Priority targets* shortlist, and the JSON report carries the
+  same high-value poisoning flag (`high_value`) the text/Markdown views show
+  inline, so an automated consumer gets the same prioritization.
 - **Silent-host discovery.** IPs the segment ARP-requests (who-has) that never
   announce themselves are reported as silent/down hosts — candidate targets
   found passively, the read-only complement to the active sweep.
@@ -37,6 +41,17 @@ not yet versioned, so changes are grouped under *Unreleased*.
   sending.
 - **At-a-glance findings** line in the text summary and Markdown header (a count
   of poisoning candidates, IP conflicts and silent hosts).
+- **NIC-vendor and MAC-privacy intelligence.** The MAC OUI resolves a NIC
+  vendor (flagging virtualization platforms as VMs); a locally-administered /
+  randomized MAC — the U/L bit set, no real OUI — is flagged as
+  `locally administered` rather than left blank, so a privacy-randomizing
+  client or a forged/spoofed address stands out, with its own summary group.
+- **Audit trail as self-contained evidence.** `session_start` now records the
+  full authorization context it ran under — the in-scope CIDRs, the time-box
+  and the expiry — and `session_stop` records *why* the capture ended
+  (`deadline`, `interrupted` or `source_exhausted`), so the append-only log
+  answers "what scope and window was this authorized for, and did it close
+  cleanly?" without reference to an ROE file that may have changed since.
 - **Tooling.** `make demo` (synthetic showcase capture), `make fuzz`, GitHub
   Actions CI (gofmt/vet/test/`-race`/live-build), build-version stamping,
   `.gitattributes`. Tests cover 81–100% of every internal package.
@@ -54,6 +69,26 @@ not yet versioned, so changes are grouped under *Unreleased*.
 - **ROE compliance on the active path.** The sweep is now bounded by the
   `max_capture_minutes` time-box and refuses an interface the ROE does not
   authorize.
+- **Capture bounded by the engagement expiry, not just the time-box.** Both the
+  passive loop and the active sweep were capped only by `max_capture_minutes`,
+  so a session started shortly before `expires_at` could keep capturing (and,
+  with `-active-arp`, transmitting) past the authorized window. The deadline is
+  now `min(now + time-box, expires_at)`, and the active dry-run previews against
+  that real remaining window.
+- **Strict ROE parsing.** The ROE is a fail-closed authorization gate, but
+  unknown JSON keys were silently ignored, so a misspelled field or an
+  unsupported directive (e.g. an `out_of_scope_cidrs` an operator believes
+  restricts scope) would be dropped and the capture run broader than intended.
+  Unknown keys and trailing data now make the ROE error out.
+- **On-disk store bounded like the in-memory one.** The per-host list cap that
+  protects the in-memory store was applied only when reading the SQLite
+  backend; its inserts were unbounded, so crafted input (many distinct
+  hostnames/services for one host) grew the database file without limit. The
+  SQLite inserts are now capped per host at write time too.
+- **gofmt-clean across Go toolchain versions.** Column-aligned trailing comments
+  in the demo generator were formatted differently by the gofmt of the go.mod
+  floor version and a newer one, failing the CI gofmt gate; the comments were
+  moved to their own lines, which every gofmt version formats identically.
 - **Denial-of-service on a crafted packet.** Fuzzing found that gopacket's
   DHCPv4 option parser panics on a malformed length byte, which would crash the
   sensor. The DHCP parser now recovers from it, and every parser runs behind a
