@@ -122,3 +122,16 @@ func (r *ROE) InScope(ip net.IP) bool {
 func (r *ROE) MaxCaptureDuration() time.Duration {
 	return time.Duration(r.MaxCaptureMinutes) * time.Minute
 }
+
+// CaptureDeadline is the instant a capture started at now must stop: the
+// earlier of the time-box (now + MaxCaptureDuration) and the engagement's own
+// expiry. The time-box caps a single session, but authorization ends at
+// ExpiresAt regardless, so a capture must never run past it even when the
+// time-box would allow more. Fail-closed: the tighter bound wins.
+func (r *ROE) CaptureDeadline(now time.Time) time.Time {
+	box := now.Add(r.MaxCaptureDuration())
+	if r.ExpiresAt.Before(box) {
+		return r.ExpiresAt
+	}
+	return box
+}

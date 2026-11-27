@@ -122,10 +122,11 @@ func run(o options) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	// Bind the ROE capture time-box here so it applies to the active sweep too,
+	// Bind the ROE capture deadline here so it applies to the active sweep too,
 	// not only to the passive capture loop: the sweep transmits, so it must not
-	// outlive the authorized window.
-	ctx, cancel := context.WithTimeout(ctx, r.MaxCaptureDuration())
+	// outlive the authorized window. The deadline is the earlier of the time-box
+	// and the engagement expiry.
+	ctx, cancel := context.WithDeadline(ctx, r.CaptureDeadline(time.Now()))
 	defer cancel()
 
 	corr := core.New(st)

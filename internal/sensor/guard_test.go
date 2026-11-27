@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"silmap/internal/model"
 	"silmap/internal/roe"
@@ -54,6 +55,43 @@ func loadTestROE(t *testing.T) *roe.ROE {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// blockingSource never yields a frame and never closes, so a Run over it can
+// only end via its context (the ROE deadline).
+type blockingSource struct{ ch chan Frame }
+
+func (b blockingSource) Frames() <-chan Frame { return b.ch }
+func (b blockingSource) Close() error         { return nil }
+
+// TestSensorStopsAtExpiry checks the capture stops at the engagement expiry
+// when it is sooner than the time-box: a 30-minute time-box must not let a
+// capture run past an ROE that expires in a moment.
+func TestSensorStopsAtExpiry(t *testing.T) {
+	r := &roe.ROE{
+		Engagement: "T", Operator: "t", Interfaces: []string{"eth0"},
+		MaxCaptureMinutes: 30,                                     // time-box far longer than expiry
+		ExpiresAt:         time.Now().Add(150 * time.Millisecond), // the real bound
+	}
+	audit, err := NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Close()
+
+	s := New(r, blockingSource{ch: make(chan Frame)}, audit, ipParser{})
+	done := make(chan struct{})
+	start := time.Now()
+	go func() { _ = s.Run(context.Background()); close(done) }()
+
+	select {
+	case <-done:
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("Run took %v; expected to stop ~at the 150ms expiry, not the 30m time-box", elapsed)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not stop at the ROE expiry (capture outlived the authorized window)")
+	}
 }
 
 func TestSensorScopeGuard(t *testing.T) {

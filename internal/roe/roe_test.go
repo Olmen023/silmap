@@ -80,6 +80,25 @@ func TestStrictDecodeRejectsUnknownAndTrailing(t *testing.T) {
 	}
 }
 
+// TestCaptureDeadline checks the capture deadline is the earlier of the
+// time-box and the engagement expiry, so a session cannot run past the
+// authorized window even when the time-box would allow more.
+func TestCaptureDeadline(t *testing.T) {
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+
+	// Expiry far in the future: the 30-minute time-box governs.
+	far := &ROE{MaxCaptureMinutes: 30, ExpiresAt: now.Add(24 * time.Hour)}
+	if got := far.CaptureDeadline(now); !got.Equal(now.Add(30 * time.Minute)) {
+		t.Errorf("deadline = %v, want time-box %v", got, now.Add(30*time.Minute))
+	}
+
+	// Expiry sooner than the time-box: expiry governs, so capture stops early.
+	soon := &ROE{MaxCaptureMinutes: 30, ExpiresAt: now.Add(5 * time.Minute)}
+	if got := soon.CaptureDeadline(now); !got.Equal(now.Add(5 * time.Minute)) {
+		t.Errorf("deadline = %v, want expiry %v", got, now.Add(5*time.Minute))
+	}
+}
+
 func TestInvalidCIDRRejected(t *testing.T) {
 	body := `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["not-a-cidr"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`
 	if _, err := Load(write(t, body)); err == nil {

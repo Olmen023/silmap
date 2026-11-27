@@ -92,7 +92,9 @@ func (s *Sensor) Run(ctx context.Context) error {
 	defer close(s.out)
 	defer s.source.Close()
 
-	ctx, cancel := context.WithTimeout(ctx, s.roe.MaxCaptureDuration())
+	// Bound the capture by the ROE deadline: the earlier of the time-box and
+	// the engagement expiry, so capture never outlives the authorized window.
+	ctx, cancel := context.WithDeadline(ctx, s.roe.CaptureDeadline(time.Now()))
 	defer cancel()
 
 	var frames, dropped, events uint64
