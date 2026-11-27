@@ -55,6 +55,38 @@ func TestTargetsCap(t *testing.T) {
 	}
 }
 
+// TestTargetsSamplesAcrossScope checks that when the scope exceeds the cap the
+// targets are spread across the whole range (not just its lowest addresses) and
+// that the selection is deterministic, so an -active-dry-run preview matches the
+// sweep it previews.
+func TestTargetsSamplesAcrossScope(t *testing.T) {
+	r := roeFor(t, "10.0.0.0/24") // 254 usable hosts
+	got := Targets(r, 10)
+	if len(got) != 10 {
+		t.Fatalf("got %d targets, want the cap of 10", len(got))
+	}
+	// A bottom-slice truncation would stop at 10.0.0.10; a spread sample reaches
+	// deep into the range.
+	last := got[len(got)-1]
+	if last[len(last)-1] < 200 {
+		t.Errorf("sample's last target = %v; want it near the top of the /24, not the bottom slice", last)
+	}
+	// Deterministic: a second call yields the identical sequence.
+	for i, ip := range Targets(r, 10) {
+		if !ip.Equal(got[i]) {
+			t.Fatalf("Targets is not deterministic: index %d was %v then %v", i, got[i], ip)
+		}
+	}
+	// No duplicate targets in the sample.
+	seen := map[string]bool{}
+	for _, ip := range got {
+		if seen[ip.String()] {
+			t.Errorf("duplicate target %v in the sample", ip)
+		}
+		seen[ip.String()] = true
+	}
+}
+
 // roeForCIDRs loads a validated ROE scoped to several in-scope CIDRs.
 func roeForCIDRs(t *testing.T, cidrs ...string) *roe.ROE {
 	t.Helper()

@@ -54,14 +54,38 @@ type Options struct {
 	MaxTargets int
 }
 
-// Targets enumerates the usable IPv4 host addresses inside the ROE's in-scope
-// CIDRs, de-duplicated and capped at max. The network and broadcast addresses
-// of each block (for masks shorter than /31) are skipped, and IPv6 CIDRs are
-// ignored because ARP is IPv4-only.
+// maxEnumerate bounds how many in-scope hosts are materialized before sampling,
+// so an implausibly large scope cannot exhaust memory. Realistic engagement
+// scopes (a handful of /24s, or a /16) are far below it.
+const maxEnumerate = 1 << 20
+
+// Targets returns up to max usable IPv4 host addresses to probe inside the
+// ROE's in-scope CIDRs, de-duplicated. The network and broadcast addresses of
+// each block (for masks shorter than /31) are skipped, and IPv6 CIDRs are
+// ignored because ARP is IPv4-only. When the scope has more usable hosts than
+// max, the targets are sampled evenly across the whole range rather than taken
+// from its bottom, so a capped sweep still covers the full segment instead of
+// only its lowest addresses. The selection is deterministic, so an
+// -active-dry-run preview lists the same addresses the sweep will probe.
 func Targets(r *roe.ROE, max int) []net.IP {
 	if max <= 0 {
 		max = DefaultMaxTargets
 	}
+	all := inScopeHosts(r)
+	if len(all) <= max {
+		return all
+	}
+	out := make([]net.IP, 0, max)
+	for i := 0; i < max; i++ {
+		out = append(out, all[i*len(all)/max])
+	}
+	return out
+}
+
+// inScopeHosts enumerates every usable IPv4 host address in the ROE's in-scope
+// CIDRs, de-duplicated, skipping each block's network and broadcast (for masks
+// shorter than /31). Enumeration stops at maxEnumerate.
+func inScopeHosts(r *roe.ROE) []net.IP {
 	seen := map[string]bool{}
 	var out []net.IP
 	for _, cidr := range r.InScopeCIDRs {
@@ -82,7 +106,7 @@ func Targets(r *roe.ROE, max int) []net.IP {
 			}
 			seen[key] = true
 			out = append(out, cloneIP(cur))
-			if len(out) >= max {
+			if len(out) >= maxEnumerate {
 				return out
 			}
 		}
