@@ -39,6 +39,11 @@ func TestWSDParse(t *testing.T) {
 	if ev.Summary != "wsd hello" {
 		t.Errorf("Summary = %q, want \"wsd hello\"", ev.Summary)
 	}
+	// WS-Discovery's small multicast TTL is protocol scope, not the host's
+	// stack, so it is not propagated as an OS signal.
+	if ev.TTL != 0 {
+		t.Errorf("TTL = %d, want 0 (WSD TTL is multicast scope, not an OS signal)", ev.TTL)
+	}
 }
 
 func TestWSDPrinter(t *testing.T) {

@@ -41,6 +41,11 @@ func TestLLMNRParse(t *testing.T) {
 	if ev.SrcIP != "10.0.0.30" {
 		t.Errorf("SrcIP = %q, want 10.0.0.30", ev.SrcIP)
 	}
+	// LLMNR's TTL is protocol-fixed at 255, not an OS signal, so it is not
+	// propagated to the event (unlike NBT-NS below).
+	if ev.TTL != 0 {
+		t.Errorf("TTL = %d, want 0 (LLMNR TTL is protocol-fixed, not an OS signal)", ev.TTL)
+	}
 }
 
 // TestLLMNRQuery checks that an LLMNR query records the queried name as a
@@ -116,6 +121,11 @@ func TestNBTNSParse(t *testing.T) {
 	}
 	if ev.SrcIP != "10.0.0.40" {
 		t.Errorf("SrcIP = %q, want 10.0.0.40", ev.SrcIP)
+	}
+	// NBT-NS is one of the two protocols that broadcast with the host's own
+	// default TTL, so the observed 128 is a real OS signal and is propagated.
+	if ev.TTL != 128 {
+		t.Errorf("TTL = %d, want 128 (NBT-NS carries the host's real default TTL)", ev.TTL)
 	}
 }
 

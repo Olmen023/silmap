@@ -4,10 +4,14 @@ package fingerprint
 //
 // Stacks start packets at a small set of default initial TTLs: 64 for
 // Linux/macOS/BSD and most Unix-like systems, 128 for Windows, and 255 for
-// much network gear. silmap only records a TTL from link-local multicast and
-// broadcast discovery traffic (mDNS, LLMNR, NBT-NS, Browser, SSDP), which is
-// not routed, so the observed value equals the sender's initial TTL and no
-// hop-decrement correction is needed.
+// much network gear. silmap records a TTL for OS inference only from NBT-NS
+// and the Windows Browser protocol, whose broadcasts carry the host's own
+// default TTL and are not routed, so the observed value equals the sender's
+// initial TTL and no hop-decrement correction is needed. The multicast
+// discovery protocols (mDNS, LLMNR, SSDP, WS-Discovery) are deliberately
+// excluded: they transmit at a protocol-fixed TTL (255 by RFC for mDNS/LLMNR,
+// a small multicast scope for SSDP/WSD) that reflects the protocol, not the
+// host's stack, so it is not an OS signal.
 //
 // The signal is suggestive, not proof: an initial TTL of 64 cannot tell Linux
 // from macOS from an embedded box, so the family stays deliberately coarse

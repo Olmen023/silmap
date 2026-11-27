@@ -39,6 +39,11 @@ func TestSSDPParse(t *testing.T) {
 	if ev.SrcIP != "10.0.0.90" {
 		t.Errorf("SrcIP = %q, want 10.0.0.90", ev.SrcIP)
 	}
+	// SSDP's OS signal is the Server header (OSHint above), not the small
+	// multicast TTL, which is protocol scope, not the host's stack.
+	if ev.TTL != 0 {
+		t.Errorf("TTL = %d, want 0 (SSDP TTL is multicast scope, not an OS signal)", ev.TTL)
+	}
 }
 
 // TestSSDPSearchNotAttributed checks that an M-SEARCH request records the live

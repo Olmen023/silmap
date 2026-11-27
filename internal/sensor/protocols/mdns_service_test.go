@@ -30,6 +30,11 @@ func TestMDNSServiceExtraction(t *testing.T) {
 	if ev.Service != "afp" {
 		t.Errorf("Service = %q, want afp", ev.Service)
 	}
+	// mDNS transmits at a protocol-fixed TTL of 255 (see the IP TTL above); it
+	// must never surface as an OS signal, so the event TTL stays 0.
+	if ev.TTL != 0 {
+		t.Errorf("TTL = %d, want 0 (mDNS TTL is protocol-fixed, not an OS signal)", ev.TTL)
+	}
 }
 
 func TestMDNSDeviceModel(t *testing.T) {
