@@ -55,7 +55,14 @@ not yet versioned, so changes are grouped under *Unreleased*.
   DHCPv4 option parser panics on a malformed length byte, which would crash the
   sensor. The DHCP parser now recovers from it, and every parser runs behind a
   panic-recovering wrapper so no decoder bug can take the sensor down; the
-  crashing input is kept as a regression seed.
+  crashing input is kept as a regression seed. The DNS decoders (mDNS/LLMNR) are
+  guarded the same way.
+- **Injection via untrusted names in the deliverables.** Hostnames, the DHCP
+  vendor class, services and device models come from hosts on the wire. The CSV
+  export now neutralizes spreadsheet formula injection (a value starting with
+  `= + - @`), and the correlator strips control characters and caps the length
+  of those names, so a crafted value cannot corrupt the text/Markdown report or
+  execute when the CSV is opened in a spreadsheet.
 - **Robustness.** Diagnostics moved to stderr so a piped report is clean; a
   truncated/corrupt capture now warns instead of looking empty; a source
   descriptor leak on early return closed; the JSON report no longer leaks
