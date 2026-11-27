@@ -8,6 +8,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 	"os"
@@ -102,6 +103,10 @@ func frames() [][]byte {
 	// LLDP: a core switch (10.0.0.3) advertising its name, capabilities and VLAN.
 	out = append(out, lldp(mac("00:1b:0d:00:00:03"), net.IP{10, 0, 0, 3}, "core-sw", 10))
 
+	// CDP from the same core switch: Cisco's own discovery, speaking alongside
+	// LLDP and richer — it carries the exact platform model ("cisco WS-C2960").
+	out = append(out, cdp(mac("00:1b:0d:00:00:03"), net.IP{10, 0, 0, 3}, "core-sw", "cisco WS-C2960", 10))
+
 	// STP: the switch announcing itself as the spanning-tree root bridge.
 	out = append(out, stp(mac("00:1b:0d:00:00:03")))
 
@@ -162,6 +167,31 @@ func mdnsA(src net.HardwareAddr, ip net.IP, host, svc string) []byte {
 		{Name: []byte(svc), Type: layers.DNSTypePTR, Class: layers.DNSClassIN, TTL: 120, PTR: []byte(host)},
 	}}
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, dns)
+}
+
+// cdpTLV encodes one CDP TLV: 2-byte type, 2-byte length (incl. the 4-byte
+// header), then the value.
+func cdpTLV(typ uint16, val []byte) []byte {
+	out := make([]byte, 4)
+	binary.BigEndian.PutUint16(out[0:], typ)
+	binary.BigEndian.PutUint16(out[2:], uint16(4+len(val)))
+	return append(out, val...)
+}
+
+// cdp builds an 802.3/LLC/SNAP CDP frame from a Cisco device advertising its
+// device ID, management IP, L2-switch capability, the exact platform model and
+// the native VLAN — richer than LLDP, which carries no model string.
+func cdp(src net.HardwareAddr, mgmt net.IP, devID, platform string, vlan uint16) []byte {
+	addrVal := append([]byte{0, 0, 0, 1, 0x01, 0x01, 0xcc, 0x00, 0x04}, mgmt.To4()...)
+	body := []byte{0x02, 0xB4, 0x00, 0x00} // version 2, TTL 180, checksum 0
+	body = append(body, cdpTLV(0x0001, []byte(devID))...)
+	body = append(body, cdpTLV(0x0002, addrVal)...)
+	body = append(body, cdpTLV(0x0004, []byte{0x00, 0x00, 0x00, 0x08})...) // L2 switch
+	body = append(body, cdpTLV(0x0006, []byte(platform))...)
+	body = append(body, cdpTLV(0x000a, []byte{byte(vlan >> 8), byte(vlan)})...)
+	// LLC/SNAP: AA AA 03, OUI 00:00:0c, protocol 0x2000 (CDP).
+	payload := append([]byte{0xAA, 0xAA, 0x03, 0x00, 0x00, 0x0C, 0x20, 0x00}, body...)
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x0c, 0xcc, 0xcc, 0xcc}, EthernetType: layers.EthernetTypeLLC}, gopacket.Payload(payload))
 }
 
 // encodeNB first-level-encodes a 16-byte NetBIOS name (15 chars space-padded

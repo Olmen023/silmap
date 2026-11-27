@@ -207,7 +207,7 @@ A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
 Passive inventory — 8 host(s)
 10.0.0.1        66:66:66:66:66:66  [vendor=locally administered]
 10.0.0.2        00:00:0c:07:ac:0a  [vendor=Cisco role=network-device via=2]
-10.0.0.3        00:1b:0d:00:00:03 core-sw  [role=network-device via=2]
+10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device via=3]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
 10.0.0.50       00:03:93:00:00:50 nas.local  [os=Apple(60%) vendor=Apple svc=afp via=2]
 10.0.0.55       b8:27:eb:00:00:55  [os=Linux(70%) vendor=Raspberry Pi svc=dlna-mediaserver]
