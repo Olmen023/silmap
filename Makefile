@@ -5,7 +5,7 @@ BIN := silmap
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: build test vet fmt fuzz live demo clean
+.PHONY: build test vet fmt cover fuzz live demo clean
 
 # Default build: pure Go, offline analysis only. Works anywhere, no cgo.
 build:
@@ -13,6 +13,10 @@ build:
 
 test:
 	go test ./...
+
+# Per-package coverage summary.
+cover:
+	go test -cover ./...
 
 vet:
 	go vet ./...
