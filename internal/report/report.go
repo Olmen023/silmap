@@ -424,6 +424,13 @@ func priorityTargets(inv Inventory) []string {
 			add(h.IP, "server")
 		}
 	}
+	// A contested IP (claimed by more than one MAC) is a high-signal finding —
+	// an impersonation or active ARP spoofing — so it belongs on the shortlist,
+	// not only in its own section. When it is also infrastructure (a spoofed
+	// gateway, the worst case) this adds the contested reason to that entry.
+	for _, c := range inv.Conflicts {
+		add(c.IP, "contested — possible ARP spoofing")
+	}
 
 	out := make([]string, 0, len(order))
 	for _, ip := range order {

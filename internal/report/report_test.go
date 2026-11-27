@@ -70,7 +70,13 @@ func TestReportBranches(t *testing.T) {
 		{IP: "10.0.0.7", MAC: "aa:bb:cc:00:00:07", Role: "wifi-ap"},
 	}
 	facts := []store.NetFact{{Kind: "gateway", Value: "10.0.0.1"}}
-	inv := BuildInventory(hosts, nil, nil, facts, nil)
+	conflicts := []store.IPConflict{
+		// The gateway is contested → the worst case, folded into its priority entry.
+		{IP: "10.0.0.1", MACs: []string{"aa:bb:cc:00:00:01", "66:66:66:66:66:66"}},
+		// A contested IP that is not otherwise notable still makes the shortlist.
+		{IP: "10.0.0.42", MACs: []string{"aa:bb:cc:00:00:42", "de:ad:be:ef:00:42"}},
+	}
+	inv := BuildInventory(hosts, nil, nil, facts, conflicts)
 
 	var text bytes.Buffer
 	Text(&text, hosts)
@@ -84,9 +90,14 @@ func TestReportBranches(t *testing.T) {
 	if err := Markdown(&md, inv); err != nil {
 		t.Fatal(err)
 	}
-	// priorityTargets: the DC/gateway IP appears once carrying both reasons.
-	if want := "10.0.0.1 (DC01) — domain controller, gateway"; !strings.Contains(md.String(), want) {
+	// priorityTargets: the DC/gateway IP appears once carrying all its reasons,
+	// including the contested (ARP-spoofing) one, and a contested-only IP is on
+	// the shortlist too.
+	if want := "10.0.0.1 (DC01) — domain controller, gateway, contested — possible ARP spoofing"; !strings.Contains(md.String(), want) {
 		t.Errorf("markdown priority targets missing %q in:\n%s", want, md.String())
+	}
+	if want := "10.0.0.42 — contested — possible ARP spoofing"; !strings.Contains(md.String(), want) {
+		t.Errorf("markdown priority targets missing the contested-only IP %q in:\n%s", want, md.String())
 	}
 
 	// dashIfEmpty: a metadata header with an empty tool renders a dash.
