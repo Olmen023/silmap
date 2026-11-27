@@ -33,10 +33,13 @@ func (STP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 	b := l.LayerContents()
-	// Config BPDU layout: protocolID(2)=0, version(1), type(1), flags(1), then
-	// the 8-byte root bridge ID (priority(2) + MAC(6)). A TCN BPDU (type 0x80)
-	// carries no root, so it is ignored.
-	if len(b) < 13 || b[0] != 0 || b[1] != 0 || b[3] != 0x00 {
+	// Config/RST BPDU layout: protocolID(2)=0, version(1), type(1), flags(1),
+	// then the 8-byte root bridge ID (priority(2) + MAC(6)). Both the legacy
+	// Config BPDU (type 0x00) and the modern RSTP/MSTP BPDU (type 0x02) carry
+	// the root ID at this same offset, so accept both — most live networks run
+	// RSTP, not legacy STP. A TCN BPDU (type 0x80) carries no root, so it is
+	// ignored.
+	if len(b) < 13 || b[0] != 0 || b[1] != 0 || (b[3] != 0x00 && b[3] != 0x02) {
 		return nil, false
 	}
 	rootPrio := binary.BigEndian.Uint16(b[5:7])
