@@ -45,7 +45,8 @@ the crashing inputs it has found kept as regression seeds.
   confidence score (from DHCP vendor class, mDNS service types, the initial
   IP TTL and the Windows version in a Browser announcement; independent signals
   that agree corroborate and raise confidence), and
-  NIC vendor from the MAC OUI (flags VMs).
+  NIC vendor from the MAC OUI (flags VMs, and flags a locally-administered /
+  randomized MAC whose real vendor is deliberately hidden).
 - Device model intel: exact hardware model from mDNS device-info TXT records
   (e.g. `Macmini8,1`), which also corroborates the OS family.
 - Poisoning candidates: names hosts look up over LLMNR/NBT-NS (and specific
@@ -132,7 +133,9 @@ TTL is read only from protocols that broadcast with the host's own default TTL,
 NBT-NS and Browser; the multicast discovery protocols — mDNS, LLMNR, SSDP,
 WS-Discovery — set a protocol-fixed TTL that is not an OS signal), and the NIC
 vendor from the MAC OUI
-(`internal/fingerprint`, which flags virtualization vendors) into the host
+(`internal/fingerprint`, which flags virtualization vendors, and marks a
+locally-administered / randomized MAC — the U/L bit set, no real OUI — so a
+privacy-randomizing client or a forged/spoofed address stands out) into the host
 graph. Persistence is available via a pure-Go SQLite backend (`-db`); without
 it the store is in-memory. Next:
 
@@ -201,29 +204,32 @@ A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
 ## Example output
 
 ```
-Passive inventory — 7 host(s)
-10.0.0.3        00:11:22:00:00:03 switch01  [role=network-device]
+Passive inventory — 6 host(s)
+10.0.0.1        66:66:66:66:66:66  [vendor=locally administered]
+10.0.0.2        00:00:0c:07:ac:0a  [role=network-device via=2]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
-10.0.0.30       00:11:22:00:00:30 deskphone  [role=phone]
-10.0.0.40       aa:bb:cc:00:00:40 TESTPC  [svc=TESTPC<00>]
-10.0.0.50       aa:bb:cc:00:00:50 nas.local  [os=Apple(80%) model=Macmini8,1 svc=afp]
-10.0.0.60       aa:bb:cc:00:00:60 FILESERV  [role=server@WORKGROUP]
-10.0.0.70       de:ad:be:ef:00:70 laptop01  [os=Windows(95%)[dhcp+ttl:128]]
+10.0.0.3        00:1b:0d:00:00:03 core-sw  [role=network-device via=2]
+10.0.0.50       00:03:93:00:00:50 nas.local  [os=Apple(60%) vendor=Apple svc=afp via=2]
+10.0.0.70       00:14:22:00:00:70 laptop01  [os=Windows(90%) vendor=Dell via=3]
 
-Summary — 7 host(s)
-  OS: Apple=1 Windows=1 unknown=5
+Summary — 6 host(s)
+  Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host
+  OS: Apple=1 Windows=1 unknown=4
   Domain controllers: (none)
-  Servers: 10.0.0.60 FILESERV
-  Network devices: 10.0.0.3 switch01
-  Phones: 10.0.0.30 deskphone
+  Servers: (none)
+  Network devices: 10.0.0.2, 10.0.0.3 core-sw
   Virtual machines: 10.0.0.20 (VMware)
+  Randomized / locally-administered MACs: 10.0.0.1 (locally administered)
   Gateways: 10.0.0.1
   DNS servers: 10.0.0.2
-  DHCP servers: 10.0.0.1
+  DHCP servers: 10.0.0.2
   DHCP domain: corp.local
-  VLANs: 1, 10, 20
-  STP root bridge: 00:11:22:00:00:03 (priority 32768)
-  Poisoning candidate (queried, unseen): backup01 (asked by 10.0.0.70)
+  VLANs: 10
+  STP root bridge: 00:1b:0d:00:00:03 (priority 32768)
+  IP conflict (gateway!): 10.0.0.1 claimed by 00:00:0c:07:ac:0a, 66:66:66:66:66:66
+  Poisoning candidate (queried, unseen): BACKUP01 (asked by 10.0.0.70)
+  Poisoning candidate (queried, unseen): WPAD [HIGH-VALUE: WPAD → NTLM relay] (asked by 10.0.0.70)
+  Silent hosts (ARP-requested, unseen): 10.0.0.42
 ```
 
 ## Flags
