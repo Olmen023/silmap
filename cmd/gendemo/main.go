@@ -88,6 +88,10 @@ func frames() [][]byte {
 	out = append(out, ssdp(mac("b8:27:eb:00:00:55"), net.IP{10, 0, 0, 55},
 		"urn:schemas-upnp-org:device:MediaServer:1", "Linux/5.10 UPnP/1.0 MiniDLNA/1.3.0"))
 
+	// WS-Discovery Hello from a network printer (10.0.0.45): the SOAP <Types>
+	// classifies it as a printer.
+	out = append(out, wsd(mac("00:17:c8:00:00:45"), net.IP{10, 0, 0, 45}, "wprt:PrintDeviceType"))
+
 	// DHCP ack to the laptop: Windows vendor class + the segment infrastructure.
 	out = append(out, dhcpAck(mac("00:14:22:00:00:70"), net.IP{10, 0, 0, 70}))
 
@@ -97,8 +101,17 @@ func frames() [][]byte {
 	// TTL-based OS fingerprinting from NBT-NS, the other TTL source.
 	out = append(out, nbtns(mac("00:14:22:00:00:60"), net.IP{10, 0, 0, 60}, "FILESRV01", 0x20))
 
+	// Windows Browser HostAnnouncement from a workstation (10.0.0.65): the
+	// NetBIOS datagram carries its workgroup (CORP) and OS version 10.0, so
+	// Browser corroborates OS=Windows via the version string (not just TTL).
+	out = append(out, browse(mac("00:14:22:00:00:65"), net.IP{10, 0, 0, 65}, "DESKTOP07", "CORP", 10, 0, 0x00000001))
+
 	// HSRP: the virtual gateway 10.0.0.1, announced by router 10.0.0.2.
 	out = append(out, hsrp(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 1}))
+
+	// VRRP: the open-standard FHRP guarding the second in-scope subnet. Router
+	// 10.0.1.2 advertises the virtual gateway 10.0.1.1 for 10.0.1.0/24.
+	out = append(out, vrrp(mac("52:54:00:00:01:02"), net.IP{10, 0, 1, 2}, net.IP{10, 0, 1, 1}))
 
 	// LLDP: a core switch (10.0.0.3) advertising its name, capabilities and VLAN.
 	out = append(out, lldp(mac("00:1b:0d:00:00:03"), net.IP{10, 0, 0, 3}, "core-sw", 10))
@@ -167,6 +180,62 @@ func mdnsA(src net.HardwareAddr, ip net.IP, host, svc string) []byte {
 		{Name: []byte(svc), Type: layers.DNSTypePTR, Class: layers.DNSClassIN, TTL: 120, PTR: []byte(host)},
 	}}
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, dns)
+}
+
+// wsd builds a WS-Discovery Hello (UDP 3702 multicast): a SOAP envelope whose
+// <Types> names the sender's device type, which classifies it.
+func wsd(src net.HardwareAddr, ip net.IP, types string) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 1, SrcIP: ip, DstIP: net.IP{239, 255, 255, 250}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 3702, DstPort: 3702}
+	_ = udp.SetNetworkLayerForChecksum(l3)
+	body := `<?xml version="1.0" encoding="utf-8"?>` +
+		`<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" ` +
+		`xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" ` +
+		`xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery">` +
+		`<soap:Header><wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Hello</wsa:Action></soap:Header>` +
+		`<soap:Body><wsd:Hello><wsd:Types>` + types + `</wsd:Types></wsd:Hello></soap:Body>` +
+		`</soap:Envelope>`
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x7f, 0xff, 0xfa}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, gopacket.Payload([]byte(body)))
+}
+
+// browse builds a Windows Browser HostAnnouncement (UDP 138 broadcast): a
+// NetBIOS datagram carrying the host name, its workgroup/domain, the announced
+// Windows OS version and the server-type flags (which map to a role).
+func browse(src net.HardwareAddr, ip net.IP, host, workgroup string, osMajor, osMinor byte, serverType uint32) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 128, SrcIP: ip, DstIP: net.IP{10, 0, 0, 255}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 138, DstPort: 138}
+	_ = udp.SetNetworkLayerForChecksum(l3)
+	p := make([]byte, 14)
+	p[0] = 0x11 // DIRECT_GROUP datagram
+	srcName := append([]byte{0x20}, encodeNB(host, 0x00)...)
+	srcName = append(srcName, 0x00)
+	dstName := append([]byte{0x20}, encodeNB(workgroup, 0x1d)...)
+	dstName = append(dstName, 0x00)
+	p = append(p, srcName...)
+	p = append(p, dstName...)
+	p = append(p, []byte("\\MAILSLOT\\BROWSE")...)
+	p = append(p, 0x00)
+	b := []byte{0x01, 0x00, 0x00, 0x00, 0x00, 0x00} // opcode(host-announce)+update+periodicity
+	sn := make([]byte, 16)
+	copy(sn, host)
+	b = append(b, sn...)
+	b = append(b, osMajor, osMinor)
+	st := make([]byte, 4)
+	binary.LittleEndian.PutUint32(st, serverType)
+	b = append(b, st...)
+	p = append(p, b...)
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, gopacket.Payload(p))
+}
+
+// vrrp builds a VRRPv2 advertisement (IP proto 112, multicast 224.0.0.18)
+// announcing one virtual gateway IP — the open-standard equivalent of HSRP.
+func vrrp(src net.HardwareAddr, real, virtual net.IP) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 255, SrcIP: real, DstIP: net.IP{224, 0, 0, 18}, Protocol: layers.IPProtocolVRRP}
+	// version 2 / type 1 (advertisement), VRID 1, priority 100, 1 address, auth
+	// none, advert interval 1s, checksum 0, then the virtual IP.
+	body := []byte{0x21, 0x01, 0x64, 0x01, 0x00, 0x01, 0x00, 0x00}
+	body = append(body, virtual.To4()...)
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x12}, EthernetType: layers.EthernetTypeIPv4}, l3, gopacket.Payload(body))
 }
 
 // cdpTLV encodes one CDP TLV: 2-byte type, 2-byte length (incl. the 4-byte

@@ -204,25 +204,28 @@ A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
 ## Example output
 
 ```
-Passive inventory — 8 host(s)
+Passive inventory — 11 host(s)
 10.0.0.1        66:66:66:66:66:66  [vendor=locally administered]
 10.0.0.2        00:00:0c:07:ac:0a  [vendor=Cisco role=network-device via=2]
 10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device via=3]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
+10.0.0.45       00:17:c8:00:00:45  [svc=printer]
 10.0.0.50       00:03:93:00:00:50 nas.local  [os=Apple(60%) vendor=Apple svc=afp via=2]
 10.0.0.55       b8:27:eb:00:00:55  [os=Linux(70%) vendor=Raspberry Pi svc=dlna-mediaserver]
 10.0.0.60       00:14:22:00:00:60 FILESRV01  [os=Windows(50%) vendor=Dell role=server svc=FILESRV01<20>]
+10.0.0.65       00:14:22:00:00:65 DESKTOP07  [os=Windows(95%)[browser:Windows 10/11 / Server 2016++ttl:128] vendor=Dell role=workstation@CORP]
 10.0.0.70       00:14:22:00:00:70 laptop01  [os=Windows(90%) vendor=Dell via=3]
+10.0.1.2        52:54:00:00:01:02  [vendor=QEMU/KVM role=network-device]
 
-Summary — 8 host(s)
+Summary — 11 host(s)
   Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host
-  OS: Apple=1 Linux=1 Windows=2 unknown=4
+  OS: Apple=1 Linux=1 Windows=3 unknown=6
   Domain controllers: (none)
   Servers: 10.0.0.60 FILESRV01 (Dell)
-  Network devices: 10.0.0.2 (Cisco), 10.0.0.3 core-sw
-  Virtual machines: 10.0.0.20 (VMware)
+  Network devices: 10.0.0.2 (Cisco), 10.0.0.3 core-sw, 10.0.1.2 (QEMU/KVM)
+  Virtual machines: 10.0.0.20 (VMware), 10.0.1.2 (QEMU/KVM)
   Randomized / locally-administered MACs: 10.0.0.1 (locally administered)
-  Gateways: 10.0.0.1
+  Gateways: 10.0.0.1, 10.0.1.1
   DNS servers: 10.0.0.2
   DHCP servers: 10.0.0.2
   DHCP domain: corp.local
