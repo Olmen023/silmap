@@ -101,6 +101,9 @@ func Summary(w io.Writer, inv Inventory) {
 	if from, to, ok := captureWindow(hosts); ok {
 		fmt.Fprintf(w, "  Observed: %s to %s\n", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	}
+	if f := findingsLine(inv); f != "" {
+		fmt.Fprintf(w, "  Findings: %s\n", f)
+	}
 	fmt.Fprintf(w, "  OS: %s\n", joinCounts(osCount))
 	group(w, "Domain controllers", dcs)
 	group(w, "Servers", servers)
@@ -264,6 +267,29 @@ func silentHosts(hosts []model.Host, wantedIPs []string) []string {
 		}
 	}
 	return out
+}
+
+// findingsLine summarizes the network-wide findings as one phrase (non-zero
+// categories only), for an at-a-glance count in the report header.
+func findingsLine(inv Inventory) string {
+	var parts []string
+	if n := len(inv.QueriedUnseen); n > 0 {
+		parts = append(parts, plural(n, "poisoning candidate"))
+	}
+	if n := len(inv.Conflicts); n > 0 {
+		parts = append(parts, plural(n, "IP conflict"))
+	}
+	if n := len(inv.SilentHosts); n > 0 {
+		parts = append(parts, plural(n, "silent host"))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 // captureWindow returns the earliest first-seen and latest last-seen timestamps
@@ -503,6 +529,9 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("%d host(s) observed, without transmitting.\n", len(inv.Hosts))
 	if from, to, ok := captureWindow(inv.Hosts); ok {
 		p("Traffic observed from %s to %s.\n", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+	}
+	if f := findingsLine(inv); f != "" {
+		p("Findings: %s.\n", f)
 	}
 	p("\n")
 

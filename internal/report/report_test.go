@@ -362,6 +362,7 @@ func TestSummary(t *testing.T) {
 	for _, want := range []string{
 		"5 host(s)",
 		"Observed: 2026-11-20T08:00:00Z to 2026-11-20T08:15:00Z",
+		"Findings: 1 poisoning candidate, 1 IP conflict, 1 silent host",
 		"Virtual machines: 10.0.0.20 (VMware)",
 		"Servers: 10.0.0.60 FILESERV",
 		"Network devices: 10.0.0.2 switch01",
