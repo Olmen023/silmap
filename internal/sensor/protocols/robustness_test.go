@@ -4,8 +4,29 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/google/gopacket/layers"
+
 	"silmap/internal/sensor"
 )
+
+// TestSafeDecodeRecovers checks the gopacket-decoder guards: garbage bytes that
+// could panic the DHCPv4 / DNS decoders return false instead of crashing.
+func TestSafeDecodeRecovers(t *testing.T) {
+	inputs := [][]byte{nil, {}, {0x00}, bytes.Repeat([]byte{0xff}, 300), {0x01, 0x01, 0x06, 0x00}}
+	for i, in := range inputs {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("safeDecode panicked on input #%d: %v", i, r)
+				}
+			}()
+			var d layers.DHCPv4
+			safeDecodeDHCP(&d, in)
+			var dns layers.DNS
+			safeDecodeDNS(&dns, in)
+		}()
+	}
+}
 
 func allParsers() []sensor.Parser {
 	return []sensor.Parser{ARP{}, MDNS{}, LLMNR{}, NBTNS{}, DHCP{}, Browser{}, SSDP{}, WSD{}, LLDP{}, CDP{}, HSRP{}, VRRP{}, STP{}}
