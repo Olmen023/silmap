@@ -125,6 +125,21 @@ func TestCSV(t *testing.T) {
 	}
 }
 
+// TestCSVFormulaInjection checks that an untrusted hostname that is a
+// spreadsheet formula is neutralized with a leading apostrophe.
+func TestCSVFormulaInjection(t *testing.T) {
+	hosts := []model.Host{
+		{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05", Hostnames: []string{"=cmd|'/c calc'!A1"}},
+	}
+	var b bytes.Buffer
+	if err := CSV(&b, hosts); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "'=cmd") {
+		t.Errorf("formula hostname not neutralized in:\n%s", b.String())
+	}
+}
+
 func TestJSONInventory(t *testing.T) {
 	hosts := []model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05", Hostnames: []string{"host.local"}}}
 	facts := []store.NetFact{

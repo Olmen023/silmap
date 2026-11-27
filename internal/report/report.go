@@ -635,16 +635,36 @@ func CSV(w io.Writer, hosts []model.Host) error {
 		return err
 	}
 	for _, h := range hosts {
-		if err := cw.Write([]string{
+		row := []string{
 			h.IP, h.MAC, strings.Join(h.Hostnames, "|"), h.OS,
 			fmt.Sprintf("%.2f", h.OSConfidence), strings.Join(h.OSSignals, "|"),
 			h.Device, h.Vendor, h.Domain, h.Role,
 			strings.Join(h.Services, "|"), strings.Join(h.Sources, "|"),
 			h.FirstSeen.Format(time.RFC3339), h.LastSeen.Format(time.RFC3339),
-		}); err != nil {
+		}
+		for i, f := range row {
+			row[i] = csvSafe(f)
+		}
+		if err := cw.Write(row); err != nil {
 			return err
 		}
 	}
 	cw.Flush()
 	return cw.Error()
+}
+
+// csvSafe neutralizes spreadsheet formula injection: hostnames, vendor classes
+// and service names come from untrusted hosts, and a value beginning with a
+// formula trigger (= + - @, or a tab/CR that Excel strips to reach one) could
+// execute when the CSV is opened in a spreadsheet. Prefix such a value with an
+// apostrophe, the standard mitigation.
+func csvSafe(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
 }
