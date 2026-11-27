@@ -86,7 +86,14 @@ func (s *SQLite) AddHostname(hostID int64, name string) error {
 	if name == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO hostnames(host_id,name) VALUES(?,?)`, hostID, name)
+	// Cap per host at write time, matching the in-memory store, so crafted
+	// input (many distinct hostnames announced for one host) cannot grow the
+	// on-disk DB without bound. UNIQUE(host_id,name) makes OR IGNORE dedupe; the
+	// count guard bounds the distinct total at maxPerHost.
+	_, err := s.db.Exec(
+		`INSERT OR IGNORE INTO hostnames(host_id,name)
+		 SELECT ?,? WHERE (SELECT COUNT(*) FROM hostnames WHERE host_id=?) < ?`,
+		hostID, name, hostID, maxPerHost)
 	return err
 }
 
@@ -95,7 +102,12 @@ func (s *SQLite) AddService(hostID int64, proto model.Protocol, name string) err
 	if name == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO services(host_id,protocol,name) VALUES(?,?,?)`, hostID, string(proto), name)
+	// Bounded per host at write time (as hostnames are) so a flood of crafted
+	// distinct services cannot grow the DB without bound.
+	_, err := s.db.Exec(
+		`INSERT OR IGNORE INTO services(host_id,protocol,name)
+		 SELECT ?,?,? WHERE (SELECT COUNT(*) FROM services WHERE host_id=?) < ?`,
+		hostID, string(proto), name, hostID, maxPerHost)
 	return err
 }
 

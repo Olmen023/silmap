@@ -2,6 +2,7 @@ package store
 
 import (
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -52,5 +53,43 @@ func TestSQLitePersistsAcrossReopen(t *testing.T) {
 	}
 	if nf := db2.NetFacts(); len(nf) != 1 || nf[0].Value != "10.0.0.1" {
 		t.Errorf("net facts = %+v, want the gateway from the first session", nf)
+	}
+}
+
+// TestSQLiteCapsPerHostWrites checks the on-disk store bounds per-host lists at
+// write time (like the in-memory store), so crafted input — many distinct
+// hostnames/services announced for one host — cannot grow the DB file without
+// bound. Without the cap the report is still bounded on read, but the database
+// would keep every crafted row.
+func TestSQLiteCapsPerHostWrites(t *testing.T) {
+	sq, err := OpenSQLite(filepath.Join(t.TempDir(), "cap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sq.Close()
+
+	id, err := sq.UpsertHost("10.0.0.5", "aa:bb:cc:00:00:05", "eth0", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Announce far more distinct names/services than the per-host cap.
+	for i := 0; i < maxPerHost+50; i++ {
+		n := "host-" + strconv.Itoa(i)
+		if err := sq.AddHostname(id, n); err != nil {
+			t.Fatal(err)
+		}
+		if err := sq.AddService(id, "mdns", "svc-"+strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tbl := range []string{"hostnames", "services"} {
+		var n int
+		if err := sq.db.QueryRow("SELECT COUNT(*) FROM "+tbl+" WHERE host_id=?", id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != maxPerHost {
+			t.Errorf("%s stored %d rows for the host, want the cap of %d", tbl, n, maxPerHost)
+		}
 	}
 }
