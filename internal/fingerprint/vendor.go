@@ -28,6 +28,9 @@ var ouiVendors = map[string]string{
 	"00:1A:A0": "Dell",
 	"00:14:22": "Dell",
 	"00:0F:FE": "Intel",
+	// Cisco's original and most recognizable OUI; HSRP virtual MACs
+	// (00:00:0c:07:ac:XX) are built on it, so it also tags the virtual gateway.
+	"00:00:0C": "Cisco",
 }
 
 // Vendor maps a MAC address to a NIC vendor via its OUI, or "" if the OUI is

@@ -8,8 +8,10 @@ func TestVendor(t *testing.T) {
 		"08:00:27:11:22:33": "VirtualBox",
 		"dc:a6:32:00:11:22": "Raspberry Pi",
 		"00:15:5d:aa:bb:cc": "Microsoft Hyper-V",
-		"aa:bb:cc:dd:ee:ff": "", // unknown OUI
-		"short":             "", // malformed
+		"00:00:0c:07:ac:0a": "Cisco", // Cisco OUI, here an HSRP virtual MAC
+		"00:00:0C:11:22:33": "Cisco", // uppercase input resolves the same
+		"aa:bb:cc:dd:ee:ff": "",      // unknown OUI
+		"short":             "",      // malformed
 	}
 	for mac, want := range cases {
 		if got := Vendor(mac); got != want {
