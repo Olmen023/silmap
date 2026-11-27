@@ -23,6 +23,16 @@ trips NDR, SIEM volume rules and AD telemetry. silmap optimizes for the other
 path: listen to what the segment already leaks and emit nothing identifiable,
 so the sensor stays below detection thresholds by construction.
 
+## Handling untrusted input
+
+Everything silmap parses is attacker-controllable traffic, so it is treated as
+hostile: every parser runs behind a panic-recovering wrapper (and the DHCP/DNS
+decoders are guarded individually) so a crafted packet cannot crash the sensor;
+names taken off the wire are stripped of control characters, length-capped and
+bounded per host; the CSV export neutralizes spreadsheet formula injection; and
+all SQL uses parameterized queries. The parser set is fuzzed (`make fuzz`), with
+the crashing inputs it has found kept as regression seeds.
+
 ## Features
 
 - Thirteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
