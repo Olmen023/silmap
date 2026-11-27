@@ -122,8 +122,8 @@ Thirteen passive parsers feed the correlator:
   string (e.g. `cisco WS-C2960`) and the native VLAN.
 - **HSRP** (UDP 1985) / **VRRP** (IP proto 112) — the virtual gateway IP
   clients route through, Cisco-proprietary and open-standard respectively.
-- **STP** (802.1D BPDUs) — the spanning-tree root bridge, the logical center of
-  the switched segment.
+- **STP** (802.1D Config and 802.1w/MSTP BPDUs) — the spanning-tree root
+  bridge, the logical center of the switched segment.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS
@@ -199,7 +199,8 @@ sudo ./silmap -roe configs/roe.json -live eth0
 Requires Go 1.26+ (the pinned `modernc.org/sqlite` sets the floor). Live
 capture additionally requires libpcap and a cgo build.
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
-`make demo` (the one-command showcase above) and `make fuzz` (fuzz the parsers).
+`make demo` (the one-command showcase above, which exercises all thirteen
+parsers) and `make fuzz` (fuzz the parsers).
 
 ## Example output
 
