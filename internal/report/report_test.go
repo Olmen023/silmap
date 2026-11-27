@@ -43,6 +43,40 @@ func TestHighValuePoisoningFlag(t *testing.T) {
 	}
 }
 
+// TestIPListsSortNumerically checks the infrastructure and silent-host IP lists
+// are ordered by numeric value, not by string (which would put .20 before .3).
+func TestIPListsSortNumerically(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.9", MAC: "aa:bb:cc:00:00:09"}}
+	facts := []store.NetFact{
+		{Kind: "dns", Value: "10.0.0.20"},
+		{Kind: "dns", Value: "10.0.0.3"},
+		{Kind: "dns", Value: "10.0.0.100"},
+	}
+	// Silent hosts: ARP-requested IPs none of which announced.
+	wanted := []string{"10.0.0.20", "10.0.0.3", "10.0.0.100"}
+	inv := BuildInventory(hosts, nil, wanted, facts, nil)
+
+	want := []string{"10.0.0.3", "10.0.0.20", "10.0.0.100"}
+	if got := inv.DNSServers; !equalStrings(got, want) {
+		t.Errorf("DNS servers = %v, want numeric %v", got, want)
+	}
+	if got := inv.SilentHosts; !equalStrings(got, want) {
+		t.Errorf("silent hosts = %v, want numeric %v", got, want)
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestTextWarnsOnConflictWithoutSummary(t *testing.T) {
 	hosts := []model.Host{{IP: "10.0.0.1", MAC: "aa:aa:aa:aa:aa:aa"}}
 	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}

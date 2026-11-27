@@ -2,10 +2,12 @@
 package report
 
 import (
+	"bytes"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +17,22 @@ import (
 	"silmap/internal/model"
 	"silmap/internal/store"
 )
+
+// sortIPs returns the IPs sorted by numeric value (IPv4/IPv6 via the 16-byte
+// form), so a list of addresses reads and diffs in order rather than by string
+// (which puts 10.0.0.20 before 10.0.0.3). Unparseable values fall back to a
+// string compare. The input is not mutated.
+func sortIPs(ips []string) []string {
+	out := append([]string(nil), ips...)
+	sort.Slice(out, func(i, j int) bool {
+		a, b := net.ParseIP(out[i]), net.ParseIP(out[j])
+		if a == nil || b == nil {
+			return out[i] < out[j]
+		}
+		return bytes.Compare(a.To16(), b.To16()) < 0
+	})
+	return out
+}
 
 // Text writes a human-readable inventory to w: one line per host with its
 // IP, MAC, hostnames and, in brackets, any derived OS / role / domain /
@@ -523,14 +541,14 @@ type Meta struct {
 func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict) Inventory {
 	return Inventory{
 		Hosts:         hosts,
-		Gateways:      factValues(facts, "gateway"),
-		DNSServers:    factValues(facts, "dns"),
-		DHCPServers:   factValues(facts, "dhcp-server"),
+		Gateways:      sortIPs(factValues(facts, "gateway")),
+		DNSServers:    sortIPs(factValues(facts, "dns")),
+		DHCPServers:   sortIPs(factValues(facts, "dhcp-server")),
 		Domains:       factValues(facts, "domain"),
 		VLANs:         sortNumeric(factValues(facts, "vlan")),
 		STPRoots:      factValues(facts, "stp-root"),
 		QueriedUnseen: unresolvedNames(hosts, queriers),
-		SilentHosts:   silentHosts(hosts, wantedIPs),
+		SilentHosts:   sortIPs(silentHosts(hosts, wantedIPs)),
 		Conflicts:     conflicts,
 	}
 }
