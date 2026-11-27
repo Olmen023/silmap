@@ -81,6 +81,12 @@ func frames() [][]byte {
 	// mDNS A record for the NAS, with a device-info/afp hint → Apple.
 	out = append(out, mdnsA(mac("00:03:93:00:00:50"), net.IP{10, 0, 0, 50}, "nas.local", "_afpovertcp._tcp.local"))
 
+	// SSDP NOTIFY from a Raspberry Pi media server (10.0.0.55): the UPnP device
+	// type classifies it as a DLNA media server, and the SERVER header
+	// fingerprints it as Linux (vendor Raspberry Pi comes from the OUI).
+	out = append(out, ssdp(mac("b8:27:eb:00:00:55"), net.IP{10, 0, 0, 55},
+		"urn:schemas-upnp-org:device:MediaServer:1", "Linux/5.10 UPnP/1.0 MiniDLNA/1.3.0"))
+
 	// DHCP ack to the laptop: Windows vendor class + the segment infrastructure.
 	out = append(out, dhcpAck(mac("00:14:22:00:00:70"), net.IP{10, 0, 0, 70}))
 
@@ -150,6 +156,21 @@ func mdnsA(src net.HardwareAddr, ip net.IP, host, svc string) []byte {
 		{Name: []byte(svc), Type: layers.DNSTypePTR, Class: layers.DNSClassIN, TTL: 120, PTR: []byte(host)},
 	}}
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, dns)
+}
+
+// ssdp builds an SSDP NOTIFY (UDP 1900 to 239.255.255.250): a UPnP device
+// announcement carrying its device type (NT) and a SERVER header.
+func ssdp(src net.HardwareAddr, ip net.IP, nt, server string) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 4, SrcIP: ip, DstIP: net.IP{239, 255, 255, 250}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 1900, DstPort: 1900}
+	_ = udp.SetNetworkLayerForChecksum(l3)
+	body := "NOTIFY * HTTP/1.1\r\n" +
+		"HOST: 239.255.255.250:1900\r\n" +
+		"NT: " + nt + "\r\n" +
+		"NTS: ssdp:alive\r\n" +
+		"SERVER: " + server + "\r\n" +
+		"USN: uuid:demo::" + nt + "\r\n\r\n"
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x7f, 0xff, 0xfa}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, gopacket.Payload([]byte(body)))
 }
 
 func dhcpAck(client net.HardwareAddr, ip net.IP) []byte {
