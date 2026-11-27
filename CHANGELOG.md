@@ -52,9 +52,10 @@ not yet versioned, so changes are grouped under *Unreleased*.
   (`deadline`, `interrupted` or `source_exhausted`), so the append-only log
   answers "what scope and window was this authorized for, and did it close
   cleanly?" without reference to an ROE file that may have changed since.
-- **Tooling.** `make demo` (synthetic showcase capture), `make fuzz`, GitHub
-  Actions CI (gofmt/vet/test/`-race`/live-build), build-version stamping,
-  `.gitattributes`. Tests cover 81–100% of every internal package.
+- **Tooling.** `make demo` (synthetic showcase capture), `make fuzz`, local
+  verification targets (gofmt/vet/test/`-race`/live-build via the `Makefile`),
+  build-version stamping, `.gitattributes`. Tests cover 81–100% of every
+  internal package.
 
 ### Fixed
 
