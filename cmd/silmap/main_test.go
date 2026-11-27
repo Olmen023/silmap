@@ -163,6 +163,20 @@ func TestActiveDryRun(t *testing.T) {
 	}
 }
 
+// TestRunDryRunDispatch checks run() routes -active-arp -active-dry-run to the
+// preview and sends/captures nothing (no -live or -pcap needed).
+func TestRunDryRunDispatch(t *testing.T) {
+	out := captureStdout(t, func() {
+		o := options{roePath: writeROE(t), format: "text", activeARP: true, activeDryRun: true, activeMax: 1024, outDir: t.TempDir()}
+		if err := run(o); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "10.0.0.1\n") {
+		t.Errorf("run() dry-run produced no target list:\n%s", out)
+	}
+}
+
 // captureStdout runs fn with os.Stdout redirected to a pipe and returns what it
 // wrote.
 func captureStdout(t *testing.T, fn func()) string {
