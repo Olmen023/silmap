@@ -5,7 +5,21 @@ BIN := silmap
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: build test vet fmt cover fuzz live demo clean
+.PHONY: build test vet fmt fmtcheck cover fuzz live demo check clean
+
+# Run the pure-Go verification gates locally (the project has no CI): gofmt
+# cleanliness, go vet, the full test suite and a build. The race detector is
+# not included because it needs cgo/a C toolchain; run `go test -race ./...` on
+# a cgo-capable machine for that.
+check: fmtcheck vet test build
+	@echo "check: ok"
+
+# Fail if any file is not gofmt-clean (unlike fmt, which rewrites in place).
+fmtcheck:
+	@unformatted=$$(gofmt -l .); \
+	if [ -n "$$unformatted" ]; then \
+		echo "These files are not gofmt-clean:"; echo "$$unformatted"; exit 1; \
+	fi
 
 # Default build: pure Go, offline analysis only. Works anywhere, no cgo.
 build:
