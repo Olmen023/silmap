@@ -48,6 +48,37 @@ func TestPcapFileSource(t *testing.T) {
 	}
 }
 
+// TestPcapFileSourceCloseDuringReplay closes the source while the replay
+// goroutine is still running (as the sensor's deferred Close does on a capture
+// time-box or interrupt), without first draining every frame. It must return
+// cleanly, and under the race detector it exercises the concurrent access to
+// the error field that Close and the replay goroutine share.
+func TestPcapFileSourceCloseDuringReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "many.pcap")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := pcapgo.NewWriter(f)
+	if err := w.WriteFileHeader(65536, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	frame := make([]byte, 14)
+	ci := gopacket.CaptureInfo{Timestamp: time.Now(), CaptureLength: len(frame), Length: len(frame)}
+	for i := 0; i < 100; i++ {
+		if err := w.WritePacket(ci, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.Close()
+
+	src := NewPcapFileSource(path, "eth0")
+	<-src.Frames() // take one frame, leave the rest buffered in the goroutine
+	if err := src.Close(); err != nil {
+		t.Errorf("Close during replay returned %v, want nil", err)
+	}
+}
+
 // TestPcapFileSourceErrors checks graceful handling of bad capture files: a
 // missing file and a file with no valid pcap header both yield no frames and
 // surface the error via Close(), rather than hanging or panicking.
