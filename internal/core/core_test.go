@@ -82,6 +82,30 @@ func TestCorrelatorCorroboratesOS(t *testing.T) {
 	}
 }
 
+// TestCorrelatorSanitizesNames checks that control characters in an untrusted
+// hostname are stripped before it reaches the host graph.
+func TestCorrelatorSanitizesNames(t *testing.T) {
+	st := store.NewMemory()
+	c := New(st)
+	ch := make(chan model.Event, 1)
+	ch <- model.Event{Protocol: model.ProtoMDNS, SrcIP: "10.0.0.5", SrcMAC: "aa:bb:cc:00:00:05",
+		Hostname: "evil\r\nINJECTED\x00.local", Timestamp: time.Now()}
+	close(ch)
+	if err := c.Consume(ch); err != nil {
+		t.Fatal(err)
+	}
+	h := findHost(st.Hosts(), "10.0.0.5")
+	if h == nil || len(h.Hostnames) != 1 {
+		t.Fatalf("host/hostnames = %+v", h)
+	}
+	if strings.ContainsAny(h.Hostnames[0], "\r\n\x00") {
+		t.Errorf("hostname still has control chars: %q", h.Hostnames[0])
+	}
+	if h.Hostnames[0] != "evilINJECTED.local" {
+		t.Errorf("hostname = %q, want evilINJECTED.local (control chars dropped)", h.Hostnames[0])
+	}
+}
+
 // TestCorrelatorInfraAndDevice covers the network-wide infrastructure fact
 // loops (gateways, DNS, domain, DHCP server, VLAN) and the device-model
 // projection (which also seeds an OS guess).

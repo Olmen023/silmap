@@ -3,6 +3,7 @@ package core
 
 import (
 	"strconv"
+	"strings"
 
 	"silmap/internal/fingerprint"
 	"silmap/internal/model"
@@ -19,10 +20,40 @@ type Correlator struct {
 // New returns a correlator backed by s.
 func New(s store.Store) *Correlator { return &Correlator{store: s} }
 
+// cleanText drops control characters from an untrusted string and caps it at
+// 255 runes, so a crafted name cannot corrupt a report or the host graph.
+func cleanText(s string) string {
+	if s == "" {
+		return s
+	}
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > 255 {
+		s = string(r[:255])
+	}
+	return s
+}
+
 // Consume reads events until the channel closes, projecting each one into the
 // store. It returns the first persistence error, if any.
 func (c *Correlator) Consume(events <-chan model.Event) error {
 	for e := range events {
+		// Names come straight off the wire, so strip control characters and cap
+		// their length before they reach the store or any report — a hostname
+		// with an embedded newline would otherwise corrupt the text/Markdown
+		// output or break the host-graph row.
+		e.Hostname = cleanText(e.Hostname)
+		e.Service = cleanText(e.Service)
+		e.Device = cleanText(e.Device)
+		e.Domain = cleanText(e.Domain)
+		e.Query = cleanText(e.Query)
+		e.OSHint = cleanText(e.OSHint)
+		e.STPRoot = cleanText(e.STPRoot)
+
 		if err := c.store.SaveObservation(e); err != nil {
 			return err
 		}
