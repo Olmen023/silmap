@@ -71,9 +71,6 @@ func main() {
 }
 
 func run(o options) error {
-	if !report.ValidFormat(o.format) {
-		return fmt.Errorf("unknown output format %q (want text, json, md or csv)", o.format)
-	}
 	r, err := roe.Load(o.roePath)
 	if err != nil {
 		return err
@@ -82,10 +79,17 @@ func run(o options) error {
 		r.Engagement, r.Operator, r.MaxCaptureMinutes, r.Interfaces)
 
 	// Dry run: show exactly what the active sweep would probe (and the cap's
-	// effect) without sending anything or capturing. A pure-Go path, so an
-	// operator can preview the active scope on any build before committing.
+	// effect) without sending anything or capturing. A pure-Go path independent
+	// of the report format, so an operator can preview the active scope on any
+	// build before committing.
 	if o.activeARP && o.activeDryRun {
 		return activeDryRun(r, o)
+	}
+
+	// Reject a mistyped -format before a capture starts (but after the dry run,
+	// which produces no report).
+	if !report.ValidFormat(o.format) {
+		return fmt.Errorf("unknown output format %q (want text, json, md or csv)", o.format)
 	}
 
 	src, err := buildSource(o.live, o.pcapPath, o.iface)

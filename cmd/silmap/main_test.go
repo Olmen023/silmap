@@ -167,7 +167,8 @@ func TestActiveDryRun(t *testing.T) {
 // preview and sends/captures nothing (no -live or -pcap needed).
 func TestRunDryRunDispatch(t *testing.T) {
 	out := captureStdout(t, func() {
-		o := options{roePath: writeROE(t), format: "text", activeARP: true, activeDryRun: true, activeMax: 1024, outDir: t.TempDir()}
+		// No -format set: the dry-run produces no report, so it must not require one.
+		o := options{roePath: writeROE(t), activeARP: true, activeDryRun: true, activeMax: 1024, outDir: t.TempDir()}
 		if err := run(o); err != nil {
 			t.Fatal(err)
 		}
