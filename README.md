@@ -157,6 +157,9 @@ log, and built only on linux + cgo (like `-live`). The elicited ARP replies
 flow back through the normal passive pipeline.
 
 ```sh
+# preview exactly what the sweep would probe, sending nothing (any build)
+./silmap -roe configs/roe.json -active-arp -active-dry-run
+
 # passive capture + a gentle active ARP sweep (linux + cgo build)
 sudo ./silmap -roe configs/roe.json -live eth0 -active-arp -active-delay 300ms
 ```
@@ -238,6 +241,7 @@ Summary — 7 host(s)
 | `-o` | | Write the report to a file instead of stdout |
 | `-summary` | `false` | Print a grouped targets summary after a text report |
 | `-active-arp` | `false` | OPT-IN active ARP sweep of in-scope CIDRs (sends packets; needs `-live` and a linux+cgo build) |
+| `-active-dry-run` | `false` | With `-active-arp`: print the targets the sweep would probe and exit, sending nothing |
 | `-active-delay` | `200ms` | Delay between active ARP probes |
 | `-active-max` | `1024` | Max active ARP probes to send |
 | `-version` | | Print version and exit |

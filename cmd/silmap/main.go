@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -32,6 +33,7 @@ type options struct {
 	dbPath, format, outFile                string
 	summary                                bool
 	activeARP                              bool
+	activeDryRun                           bool
 	activeDelay                            time.Duration
 	activeMax                              int
 }
@@ -48,6 +50,7 @@ func main() {
 	flag.StringVar(&o.outFile, "o", "", "write the report to this file instead of stdout")
 	flag.BoolVar(&o.summary, "summary", false, "print a grouped targets summary after a text report")
 	flag.BoolVar(&o.activeARP, "active-arp", false, "OPT-IN active ARP sweep of in-scope CIDRs (sends packets; requires -live)")
+	flag.BoolVar(&o.activeDryRun, "active-dry-run", false, "with -active-arp: print the targets the sweep would probe and exit, sending nothing")
 	flag.DurationVar(&o.activeDelay, "active-delay", activescan.DefaultDelay, "delay between active ARP probes")
 	flag.IntVar(&o.activeMax, "active-max", activescan.DefaultMaxTargets, "max active ARP probes to send")
 	asJSON := flag.Bool("json", false, "shortcut for -format json")
@@ -77,6 +80,13 @@ func run(o options) error {
 	}
 	fmt.Fprintf(os.Stderr, "silmap: engagement %q, operator %q, up to %d min on %v\n",
 		r.Engagement, r.Operator, r.MaxCaptureMinutes, r.Interfaces)
+
+	// Dry run: show exactly what the active sweep would probe (and the cap's
+	// effect) without sending anything or capturing. A pure-Go path, so an
+	// operator can preview the active scope on any build before committing.
+	if o.activeARP && o.activeDryRun {
+		return activeDryRun(r, o)
+	}
 
 	src, err := buildSource(o.live, o.pcapPath, o.iface)
 	if err != nil {
@@ -163,6 +173,21 @@ func buildSource(live, pcapPath, iface string) (sensor.PacketSource, error) {
 		fmt.Fprintln(os.Stderr, "silmap: no source selected (stub); use -live <iface> or -pcap <file>")
 		return sensor.NewStubSource(), nil
 	}
+}
+
+// activeDryRun prints the in-scope targets the active sweep would probe, one IP
+// per line to stdout (so it can be piped), with a count to stderr. It sends
+// nothing and needs no cgo, so the operator can preview the active scope and the
+// cap's effect on any build.
+func activeDryRun(r *roe.ROE, o options) error {
+	targets := activescan.Targets(r, o.activeMax)
+	fmt.Fprintf(os.Stderr, "silmap: active sweep DRY RUN — would probe %d in-scope target(s) (cap %d, delay %s); sending nothing\n",
+		len(targets), o.activeMax, o.activeDelay)
+	w := bufio.NewWriter(os.Stdout)
+	for _, t := range targets {
+		fmt.Fprintln(w, t.String())
+	}
+	return w.Flush()
 }
 
 // startActiveSweep launches the opt-in active ARP sweep in the background so

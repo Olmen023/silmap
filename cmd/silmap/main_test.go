@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -139,6 +140,48 @@ func TestStartActiveSweepRejectsUnauthorizedInterface(t *testing.T) {
 	if !strings.Contains(err.Error(), "eth99") || !strings.Contains(err.Error(), "authorized interfaces") {
 		t.Errorf("error = %v, want it to name the unauthorized interface and the ROE list", err)
 	}
+}
+
+// TestActiveDryRun checks the sweep preview: it lists the in-scope targets to
+// stdout and sends nothing, on any build.
+func TestActiveDryRun(t *testing.T) {
+	r, err := roe.Load(writeROE(t)) // in_scope 10.0.0.0/24
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := captureStdout(t, func() {
+		if err := activeDryRun(r, options{activeARP: true, activeDryRun: true, activeMax: 1024}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	lines := strings.Fields(out)
+	if len(lines) != 254 { // /24 usable hosts (.1..254)
+		t.Errorf("dry run listed %d targets, want 254", len(lines))
+	}
+	if !strings.Contains(out, "10.0.0.1\n") || !strings.Contains(out, "10.0.0.254\n") {
+		t.Errorf("dry run output missing expected targets:\n%s", out)
+	}
+}
+
+// captureStdout runs fn with os.Stdout redirected to a pipe and returns what it
+// wrote.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	orig := os.Stdout
+	rpipe, wpipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = wpipe
+	done := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(rpipe)
+		done <- string(b)
+	}()
+	fn()
+	wpipe.Close()
+	os.Stdout = orig
+	return <-done
 }
 
 func TestRunErrors(t *testing.T) {
