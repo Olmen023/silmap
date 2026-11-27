@@ -212,16 +212,25 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 	}
 }
 
-// highValueNote flags a queried name that is a classic high-value poisoning
-// target, so an operator spots it among ordinary missing names. WPAD is the
-// prime one: poisoning it yields proxy auto-config and, via authenticated
-// requests, NTLM relay.
-func highValueNote(name string) string {
+// highValueReason returns why a queried name is a classic high-value poisoning
+// target, or "" for an ordinary name. WPAD is the prime one: poisoning it
+// yields proxy auto-config and, via authenticated requests, NTLM relay.
+func highValueReason(name string) string {
 	switch strings.ToLower(strings.TrimSuffix(name, ".local")) {
 	case "wpad":
-		return " [HIGH-VALUE: WPAD → NTLM relay]"
+		return "WPAD → NTLM relay"
 	case "isatap":
-		return " [HIGH-VALUE: ISATAP]"
+		return "ISATAP"
+	}
+	return ""
+}
+
+// highValueNote formats highValueReason as an inline tag for the text and
+// Markdown reports, so an operator spots a high-value name among ordinary
+// missing ones.
+func highValueNote(name string) string {
+	if r := highValueReason(name); r != "" {
+		return " [HIGH-VALUE: " + r + "]"
 	}
 	return ""
 }
@@ -232,6 +241,10 @@ func highValueNote(name string) string {
 type UnseenName struct {
 	Name     string   `json:"name"`
 	Queriers []string `json:"queriers,omitempty"`
+	// HighValue is a non-empty reason when the name is a classic high-value
+	// poisoning target (e.g. WPAD), so a JSON consumer gets the same
+	// prioritization the text and Markdown reports show inline.
+	HighValue string `json:"high_value,omitempty"`
 }
 
 // unresolvedNames returns the queried names that no observed host announced,
@@ -248,7 +261,7 @@ func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenN
 		if known[normalizeName(name)] {
 			continue
 		}
-		out = append(out, UnseenName{Name: name, Queriers: qs})
+		out = append(out, UnseenName{Name: name, Queriers: qs, HighValue: highValueReason(name)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

@@ -28,6 +28,19 @@ func TestHighValuePoisoningFlag(t *testing.T) {
 	if strings.Contains(out, "BACKUP01 [HIGH-VALUE") {
 		t.Errorf("an ordinary name should not be flagged high-value:\n%s", out)
 	}
+
+	// The same prioritization must reach a JSON consumer via the high_value
+	// field, not only the inline text tag.
+	byName := map[string]UnseenName{}
+	for _, u := range inv.QueriedUnseen {
+		byName[u.Name] = u
+	}
+	if byName["WPAD"].HighValue != "WPAD → NTLM relay" {
+		t.Errorf("WPAD high_value = %q, want %q", byName["WPAD"].HighValue, "WPAD → NTLM relay")
+	}
+	if byName["BACKUP01"].HighValue != "" {
+		t.Errorf("ordinary name high_value = %q, want empty", byName["BACKUP01"].HighValue)
+	}
 }
 
 func TestTextWarnsOnConflictWithoutSummary(t *testing.T) {
