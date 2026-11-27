@@ -90,6 +90,12 @@ func frames() [][]byte {
 	// DHCP ack to the laptop: Windows vendor class + the segment infrastructure.
 	out = append(out, dhcpAck(mac("00:14:22:00:00:70"), net.IP{10, 0, 0, 70}))
 
+	// NBT-NS name registration from a Windows file server (10.0.0.60): the 0x20
+	// suffix marks the file-server service (role=server), and the broadcast
+	// carries the host's real default TTL (128 → Windows), demonstrating
+	// TTL-based OS fingerprinting from NBT-NS, the other TTL source.
+	out = append(out, nbtns(mac("00:14:22:00:00:60"), net.IP{10, 0, 0, 60}, "FILESRV01", 0x20))
+
 	// HSRP: the virtual gateway 10.0.0.1, announced by router 10.0.0.2.
 	out = append(out, hsrp(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 1}))
 
@@ -156,6 +162,38 @@ func mdnsA(src net.HardwareAddr, ip net.IP, host, svc string) []byte {
 		{Name: []byte(svc), Type: layers.DNSTypePTR, Class: layers.DNSClassIN, TTL: 120, PTR: []byte(host)},
 	}}
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, dns)
+}
+
+// encodeNB first-level-encodes a 16-byte NetBIOS name (15 chars space-padded
+// plus a 1-byte service suffix) into the 32-byte on-the-wire form.
+func encodeNB(name string, suffix byte) []byte {
+	raw := make([]byte, 16)
+	for i := range raw {
+		raw[i] = ' '
+	}
+	copy(raw, name)
+	raw[15] = suffix
+	enc := make([]byte, 32)
+	for i, b := range raw {
+		enc[2*i] = (b >> 4) + 'A'
+		enc[2*i+1] = (b & 0xF) + 'A'
+	}
+	return enc
+}
+
+// nbtns builds a broadcast NBT-NS name registration (UDP 137, opcode 5)
+// announcing name with the given service suffix. The broadcast carries the
+// host's own default TTL, which is a real OS signal (128 → Windows).
+func nbtns(src net.HardwareAddr, ip net.IP, name string, suffix byte) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 128, SrcIP: ip, DstIP: net.IP{10, 0, 0, 255}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 137, DstPort: 137}
+	_ = udp.SetNetworkLayerForChecksum(l3)
+	p := []byte{0x00, 0x01, 0x28, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+	p = append(p, 0x20) // name length (32)
+	p = append(p, encodeNB(name, suffix)...)
+	p = append(p, 0x00)                   // scope terminator
+	p = append(p, 0x00, 0x20, 0x00, 0x01) // qtype NB, qclass IN
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, gopacket.Payload(p))
 }
 
 // ssdp builds an SSDP NOTIFY (UDP 1900 to 239.255.255.250): a UPnP device
