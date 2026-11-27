@@ -186,14 +186,25 @@ func lldpTLV(typ byte, val []byte) []byte {
 func lldp(src net.HardwareAddr, mgmt net.IP, name string, vlan uint16) []byte {
 	v4 := mgmt.To4()
 	var p []byte
+	// Each TLV is on its own line with a leading comment (not a trailing one):
+	// gofmt column-aligns trailing comments, and that alignment differs between
+	// Go toolchain versions, so a trailing-comment block here is clean under one
+	// gofmt and flagged by another. Leading comments are never column-aligned.
 	for _, tlv := range [][]byte{
-		lldpTLV(1, append([]byte{4}, src...)),      // chassis = MAC
-		lldpTLV(2, append([]byte{3}, src...)),      // port = MAC
-		lldpTLV(3, []byte{0x00, 0x78}),             // TTL 120s
-		lldpTLV(5, []byte(name)),                   // system name
-		lldpTLV(7, []byte{0x00, 0x14, 0x00, 0x14}), // bridge+router caps
-		lldpTLV(8, []byte{0x05, 0x01, v4[0], v4[1], v4[2], v4[3], 0x02, 0, 0, 0, 1, 0x00}), // mgmt IPv4
-		lldpTLV(127, []byte{0x00, 0x80, 0xc2, 0x01, byte(vlan >> 8), byte(vlan)}),          // 802.1 port VLAN
+		// chassis = MAC
+		lldpTLV(1, append([]byte{4}, src...)),
+		// port = MAC
+		lldpTLV(2, append([]byte{3}, src...)),
+		// TTL 120s
+		lldpTLV(3, []byte{0x00, 0x78}),
+		// system name
+		lldpTLV(5, []byte(name)),
+		// bridge+router caps
+		lldpTLV(7, []byte{0x00, 0x14, 0x00, 0x14}),
+		// mgmt IPv4
+		lldpTLV(8, []byte{0x05, 0x01, v4[0], v4[1], v4[2], v4[3], 0x02, 0, 0, 0, 1, 0x00}),
+		// 802.1 port VLAN
+		lldpTLV(127, []byte{0x00, 0x80, 0xc2, 0x01, byte(vlan >> 8), byte(vlan)}),
 		lldpTLV(0, nil),
 	} {
 		p = append(p, tlv...)
