@@ -47,7 +47,7 @@ func TestAuditLogRecords(t *testing.T) {
 	a.SessionStart(r)
 	a.SweepStart("ACME-2026", 42)
 	a.SweepStop(40)
-	a.SessionStop(100, 5, 60)
+	a.SessionStop(100, 5, 60, "deadline")
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestAuditLogRecords(t *testing.T) {
 		t.Errorf("active_sweep_stop = %+v", recs[2])
 	}
 	if recs[3]["event"] != "session_stop" || recs[3]["frames"].(float64) != 100 ||
-		recs[3]["dropped"].(float64) != 5 || recs[3]["events"].(float64) != 60 {
+		recs[3]["dropped"].(float64) != 5 || recs[3]["events"].(float64) != 60 || recs[3]["reason"] != "deadline" {
 		t.Errorf("session_stop = %+v", recs[3])
 	}
 }
@@ -92,14 +92,14 @@ func TestAuditLogAppends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.SessionStop(1, 0, 1)
+	a.SessionStop(1, 0, 1, "source_exhausted")
 	a.Close()
 
 	b, err := NewAuditLog(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.SessionStop(2, 0, 2)
+	b.SessionStop(2, 0, 2, "source_exhausted")
 	b.Close()
 
 	if recs := readAuditLines(t, path); len(recs) != 2 {

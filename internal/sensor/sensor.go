@@ -9,6 +9,7 @@ package sensor
 
 import (
 	"context"
+	"errors"
 	"net"
 	"time"
 
@@ -86,6 +87,15 @@ func safeParse(p Parser, f Frame) (ev *model.Event, matched bool) {
 	return p.Parse(f)
 }
 
+// stopReason maps the context error that ended a capture to an audit reason:
+// a deadline (the ROE time-box or expiry) versus an operator interrupt.
+func stopReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "deadline"
+	}
+	return "interrupted"
+}
+
 // Run captures until the context is cancelled or the ROE time-box elapses,
 // whichever comes first, then closes the event channel.
 func (s *Sensor) Run(ctx context.Context) error {
@@ -98,15 +108,17 @@ func (s *Sensor) Run(ctx context.Context) error {
 	defer cancel()
 
 	var frames, dropped, events uint64
+	reason := "source_exhausted"
 	s.audit.SessionStart(s.roe)
 	defer func() {
 		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events}
-		s.audit.SessionStop(frames, dropped, events)
+		s.audit.SessionStop(frames, dropped, events, reason)
 	}()
 
 	for {
 		select {
 		case <-ctx.Done():
+			reason = stopReason(ctx.Err())
 			return nil
 		case f, ok := <-s.source.Frames():
 			if !ok {
@@ -132,6 +144,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 				select {
 				case s.out <- *ev:
 				case <-ctx.Done():
+					reason = stopReason(ctx.Err())
 					return nil
 				}
 			}

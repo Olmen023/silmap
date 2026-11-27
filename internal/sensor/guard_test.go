@@ -73,7 +73,8 @@ func TestSensorStopsAtExpiry(t *testing.T) {
 		MaxCaptureMinutes: 30,                                     // time-box far longer than expiry
 		ExpiresAt:         time.Now().Add(150 * time.Millisecond), // the real bound
 	}
-	audit, err := NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
+	auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	audit, err := NewAuditLog(auditPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +92,13 @@ func TestSensorStopsAtExpiry(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not stop at the ROE expiry (capture outlived the authorized window)")
+	}
+
+	// The audit trail must attribute the stop to the deadline, not a source end.
+	recs := readAuditLines(t, auditPath)
+	stop := recs[len(recs)-1]
+	if stop["event"] != "session_stop" || stop["reason"] != "deadline" {
+		t.Errorf("session_stop reason = %v, want deadline: %+v", stop["reason"], stop)
 	}
 }
 
