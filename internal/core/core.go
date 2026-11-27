@@ -126,7 +126,7 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 			// locally-administered (typically randomized) MAC, so its real
 			// vendor is hidden. Surface that rather than leaving the vendor
 			// blank, which would read the same as a merely-unknown OUI.
-			_ = c.store.SetVendor(id, "locally administered")
+			_ = c.store.SetVendor(id, fingerprint.LocallyAdministered)
 		}
 		if e.Query != "" {
 			_ = c.store.AddWantedName(e.SrcIP, e.Query)

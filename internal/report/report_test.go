@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"silmap/internal/fingerprint"
 	"silmap/internal/model"
 	"silmap/internal/store"
 )
@@ -337,6 +338,7 @@ func TestSummary(t *testing.T) {
 		{IP: "10.0.0.70", OS: "Windows"},
 		{IP: "10.0.0.2", Hostnames: []string{"switch01"}, Role: "network-device"},
 		{IP: "10.0.0.30", Hostnames: []string{"deskphone"}, Role: "phone"},
+		{IP: "10.0.0.66", Hostnames: []string{"ghost"}, Vendor: fingerprint.LocallyAdministered},
 	}
 	var b bytes.Buffer
 	facts := []store.NetFact{
@@ -360,7 +362,8 @@ func TestSummary(t *testing.T) {
 	out := b.String()
 
 	for _, want := range []string{
-		"5 host(s)",
+		"6 host(s)",
+		"Randomized / locally-administered MACs: 10.0.0.66 ghost (locally administered)",
 		"Observed: 2026-11-20T08:00:00Z to 2026-11-20T08:15:00Z",
 		"Findings: 1 poisoning candidate, 1 IP conflict, 1 silent host",
 		"Virtual machines: 10.0.0.20 (VMware)",

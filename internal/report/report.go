@@ -76,7 +76,7 @@ func annotations(h model.Host) []string {
 func Summary(w io.Writer, inv Inventory) {
 	hosts := inv.Hosts
 	osCount := map[string]int{}
-	var dcs, servers, netDevices, phones, vms []model.Host
+	var dcs, servers, netDevices, phones, vms, randomized []model.Host
 	for _, h := range hosts {
 		os := h.OS
 		if os == "" {
@@ -96,6 +96,13 @@ func Summary(w io.Writer, inv Inventory) {
 		if fingerprint.IsVirtualVendor(h.Vendor) {
 			vms = append(vms, h)
 		}
+		// A locally-administered (typically randomized) MAC hides the real NIC
+		// vendor — a modern privacy-randomizing client, or a forged/spoofed
+		// address. Group these so an operator can see which hosts conceal their
+		// hardware identity.
+		if h.Vendor == fingerprint.LocallyAdministered {
+			randomized = append(randomized, h)
+		}
 	}
 	fmt.Fprintf(w, "\nSummary — %d host(s)\n", len(hosts))
 	if from, to, ok := captureWindow(hosts); ok {
@@ -110,6 +117,7 @@ func Summary(w io.Writer, inv Inventory) {
 	groupIfAny(w, "Network devices", netDevices)
 	groupIfAny(w, "Phones", phones)
 	group(w, "Virtual machines", vms)
+	groupIfAny(w, "Randomized / locally-administered MACs", randomized)
 
 	// Infrastructure leaked passively by DHCP. Each IP is cross-referenced
 	// against the host graph, so an infrastructure address that also announced

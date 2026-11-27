@@ -40,6 +40,12 @@ func Vendor(mac string) string {
 	return ouiVendors[strings.ToUpper(mac[:8])]
 }
 
+// LocallyAdministered is the vendor label recorded for a host whose MAC has no
+// IEEE OUI to look up because it is locally administered (see
+// IsLocallyAdministered). It is a shared constant so the correlator that sets
+// it and the report that groups on it cannot drift apart.
+const LocallyAdministered = "locally administered"
+
 // IsLocallyAdministered reports whether a unicast MAC is locally administered:
 // the U/L bit (0x02) of the first octet is set, so the address was assigned
 // locally rather than drawn from an IEEE OUI block. On a host's own source MAC
