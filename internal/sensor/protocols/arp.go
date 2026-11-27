@@ -39,8 +39,10 @@ func (ARP) Parse(f sensor.Frame) (*model.Event, bool) {
 		op = "reply"
 	} else {
 		// An ARP request "who-has <target>" names an IP the sender is trying to
-		// reach. If that IP never announces itself, it is a silent host.
-		if t := net.IP(a.DstProtAddress); !t.IsUnspecified() && t.To4() != nil {
+		// reach. If that IP never announces itself, it is a silent host. A
+		// gratuitous ARP (target == sender) is an announcement, not a query, so
+		// it names no wanted host — the sender is announcing its own address.
+		if t := net.IP(a.DstProtAddress); !t.IsUnspecified() && t.To4() != nil && !t.Equal(ip) {
 			wantedIP = t.String()
 		}
 	}

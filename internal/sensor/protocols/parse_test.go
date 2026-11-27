@@ -80,6 +80,23 @@ func TestARPRequestTarget(t *testing.T) {
 	if ev2.WantedIP != "" {
 		t.Errorf("reply WantedIP = %q, want empty", ev2.WantedIP)
 	}
+
+	// A gratuitous ARP request (target == sender) is an announcement, not a
+	// who-has: the sender still registers as a host, but names no wanted IP —
+	// otherwise a host's own address would look like a silent-host candidate.
+	grat := &layers.ARP{
+		AddrType: layers.LinkTypeEthernet, Protocol: layers.EthernetTypeIPv4,
+		HwAddressSize: 6, ProtAddressSize: 4, Operation: layers.ARPRequest,
+		SourceHwAddress: []byte(srcMAC), SourceProtAddress: net.IP{10, 0, 0, 10}.To4(),
+		DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{10, 0, 0, 10}.To4(),
+	}
+	ev3, ok := ARP{}.Parse(sensor.Frame{Iface: "eth0", Data: serialize(t, eth, grat)})
+	if !ok || ev3.SrcIP != "10.0.0.10" {
+		t.Fatalf("gratuitous ARP = %+v, want it parsed with SrcIP 10.0.0.10", ev3)
+	}
+	if ev3.WantedIP != "" {
+		t.Errorf("gratuitous ARP WantedIP = %q, want empty (announcement, not a query)", ev3.WantedIP)
+	}
 }
 
 func TestMDNSParse(t *testing.T) {
