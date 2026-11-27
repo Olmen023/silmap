@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +70,11 @@ func TestCorrelatorCorroboratesOS(t *testing.T) {
 	// Three distinct signals back the family: dhcp, browser and ttl:128.
 	if len(h.OSSignals) != 3 {
 		t.Errorf("OS signals = %v, want 3 (dhcp, browser, ttl:128)", h.OSSignals)
+	}
+	// The vendor-class/version detail is kept in the signal, not flattened.
+	joined := strings.Join(h.OSSignals, " ")
+	if !strings.Contains(joined, "dhcp:MSFT 5.0") || !strings.Contains(joined, "browser:Windows 7") {
+		t.Errorf("OS signals = %v, want the vendor class and OS version kept in the signal", h.OSSignals)
 	}
 	// Noisy-OR of agreeing signals must exceed any single one (0.9).
 	if h.OSConfidence <= 0.9 {

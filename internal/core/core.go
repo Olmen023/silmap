@@ -61,7 +61,15 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 			_ = c.store.AddService(id, e.Protocol, e.Service)
 		}
 		if fam, conf := fingerprint.OS(e.OSHint); fam != "" {
-			_ = c.store.AddOSGuess(id, fam, conf, string(e.Protocol))
+			// Keep the raw hint in the signal, like the ttl/mdns/model signals do,
+			// so the vendor class or specific OS version (e.g. a DHCP
+			// "android-dhcp-11" or a Browser "Windows 7 / Server 2008 R2") is
+			// visible in os_signals, not flattened to just the protocol name.
+			signal := string(e.Protocol)
+			if e.OSHint != "" {
+				signal += ":" + e.OSHint
+			}
+			_ = c.store.AddOSGuess(id, fam, conf, signal)
 		}
 		if fam, conf := fingerprint.OSFromTTL(e.TTL); fam != "" {
 			_ = c.store.AddOSGuess(id, fam, conf, "ttl:"+strconv.Itoa(int(e.TTL)))
