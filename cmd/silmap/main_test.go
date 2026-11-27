@@ -193,8 +193,37 @@ func TestActiveDryRunTimeBoxWarning(t *testing.T) {
 			}
 		})
 	})
-	if !strings.Contains(warn, "exceeds the ROE time-box") {
+	if !strings.Contains(warn, "exceeds the remaining ROE window") || !strings.Contains(warn, "time-box") {
 		t.Errorf("dry run did not warn about the time-box:\n%s", warn)
+	}
+}
+
+// TestActiveDryRunExpiryWarning checks that when the engagement expires sooner
+// than the time-box, the preview warns against the expiry window (the real
+// bound), not the longer time-box.
+func TestActiveDryRunExpiryWarning(t *testing.T) {
+	// A /24 (254 targets) with a 30-minute time-box but an expiry one minute
+	// out: at 1s/probe the ~4min sweep fits the time-box yet overruns the expiry.
+	p := filepath.Join(t.TempDir(), "roe.json")
+	content := `{"engagement":"CMD-TEST","operator":"t","interfaces":["eth0"],` +
+		`"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,` +
+		`"expires_at":"` + time.Now().Add(time.Minute).UTC().Format(time.RFC3339) + `"}`
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := roe.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warn := captureStderr(t, func() {
+		_ = captureStdout(t, func() {
+			if err := activeDryRun(r, options{activeARP: true, activeDryRun: true, activeMax: 1024, activeDelay: time.Second}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+	if !strings.Contains(warn, "exceeds the remaining ROE window") || !strings.Contains(warn, "engagement expiry") {
+		t.Errorf("dry run did not warn about the engagement expiry:\n%s", warn)
 	}
 }
 
