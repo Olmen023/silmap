@@ -158,7 +158,7 @@ func TestGraphMLParses(t *testing.T) {
 		}
 		byFor[k.ID] = true
 	}
-	for _, want := range []string{"type", "ip", "mac", "hostnames", "os", "os_confidence", "vendor", "device", "role", "domain", "services", "sources", "infra", "name", "high_value", "kind", "gateway", "engagement", "operator", "generated_at"} {
+	for _, want := range []string{"type", "ip", "mac", "hostnames", "os", "os_confidence", "vendor", "device", "role", "domain", "services", "sources", "infra", "name", "high_value", "kind", "gateway", "expected", "engagement", "operator", "generated_at"} {
 		if _, ok := keys[want]; !ok {
 			t.Errorf("missing key %q in:\n%s", want, out)
 		}
@@ -343,5 +343,52 @@ func TestGraphClaimFromHostUnderOtherIP(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("missing claims edges from %v", want)
+	}
+}
+
+// TestGraphClaimsExpectedAttribute checks that a claims edge whose MAC is an
+// FHRP virtual MAC (in Expected) carries expected="true", that the other
+// claimant does not, and that the gateway attribute is unaffected.
+func TestGraphClaimsExpectedAttribute(t *testing.T) {
+	inv := Inventory{
+		Hosts: []model.Host{
+			{IP: "10.0.0.1", MAC: "66:66:66:66:66:66"},
+			{IP: "10.0.0.2", MAC: "00:00:0c:07:ac:0a"},
+		},
+		Gateways: []string{"10.0.0.1"},
+		Conflicts: []store.IPConflict{{
+			IP:       "10.0.0.1",
+			MACs:     []string{"00:00:0c:07:ac:0a", "66:66:66:66:66:66"},
+			Expected: []string{"00:00:0c:07:ac:0a"},
+		}},
+	}
+	g := BuildGraph(inv)
+
+	fhrp, other := 0, 0
+	for _, e := range g.Edges {
+		if e.Type != "claims" {
+			continue
+		}
+		switch e.Source {
+		case "host:10.0.0.2|00:00:0c:07:ac:0a":
+			fhrp++
+			if e.Attr["expected"] != "true" {
+				t.Errorf("FHRP claim edge missing expected=true: %+v", e)
+			}
+			if e.Attr["gateway"] != "true" {
+				t.Errorf("FHRP claim edge on the gateway missing gateway=true: %+v", e)
+			}
+		case "host:10.0.0.1|66:66:66:66:66:66":
+			other++
+			if e.Attr["expected"] == "true" {
+				t.Errorf("non-FHRP claim edge should not carry expected=true: %+v", e)
+			}
+			if e.Attr["gateway"] != "true" {
+				t.Errorf("gateway claim edge missing gateway=true: %+v", e)
+			}
+		}
+	}
+	if fhrp != 1 || other != 1 {
+		t.Errorf("claims edges = %d FHRP / %d other, want 1 each", fhrp, other)
 	}
 }

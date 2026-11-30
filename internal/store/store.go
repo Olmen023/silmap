@@ -165,6 +165,11 @@ type NetFact struct {
 type IPConflict struct {
 	IP   string   `json:"ip"`
 	MACs []string `json:"macs"`
+	// Expected lists the MACs in this conflict that are a first-hop redundancy
+	// protocol (FHRP) virtual MAC — the legitimate address a standby group
+	// answers for the virtual gateway IP. When non-empty, every other MAC in
+	// the conflict is suspect. Populated by the report layer, never the store.
+	Expected []string `json:"expected_macs,omitempty"`
 }
 
 // conflictsFrom builds the IP-conflict list from a set of (ip → macs) seen

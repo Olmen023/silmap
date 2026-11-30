@@ -206,6 +206,32 @@ func TestCorrelatorVendorFromMAC(t *testing.T) {
 	}
 }
 
+// TestCorrelatorFHRPVendor checks that a host whose source MAC is a first-hop
+// redundancy virtual MAC is tagged with the FHRP label rather than the OUI
+// vendor (which would just read "Cisco" and hide that this is the expected
+// claimant of a gateway address).
+func TestCorrelatorFHRPVendor(t *testing.T) {
+	st := store.NewMemory()
+	c := New(st)
+	now := time.Now()
+
+	ch := make(chan model.Event, 1)
+	ch <- model.Event{Protocol: model.ProtoARP, Iface: "eth0", SrcIP: "10.0.0.1", SrcMAC: "00:00:0c:07:ac:0a", Timestamp: now}
+	close(ch)
+
+	if err := c.Consume(ch); err != nil {
+		t.Fatal(err)
+	}
+
+	h := findHost(st.Hosts(), "10.0.0.1")
+	if h == nil {
+		t.Fatal("host 10.0.0.1 not found")
+	}
+	if want := "HSRP virtual, group 10"; h.Vendor != want {
+		t.Errorf("vendor = %q, want %q (FHRP label, not the Cisco OUI)", h.Vendor, want)
+	}
+}
+
 // TestCorrelatorProjects feeds a stream of events through the correlator and
 // checks that hostnames, services, sources and queried names land on the
 // right places in the host graph.

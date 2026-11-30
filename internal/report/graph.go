@@ -213,6 +213,10 @@ func BuildGraph(inv Inventory) Graph {
 	for _, c := range inv.Conflicts {
 		target := "ip:" + c.IP
 		gw := containsString(inv.Gateways, c.IP)
+		expected := map[string]bool{}
+		for _, mac := range c.Expected {
+			expected[mac] = true
+		}
 		for _, mac := range c.MACs {
 			if mac == "" {
 				continue
@@ -222,8 +226,15 @@ func BuildGraph(inv Inventory) Graph {
 				src = "mac:" + mac
 			}
 			e := Edge{Source: src, Target: target, Type: "claims"}
+			attr := map[string]string{}
 			if gw {
-				e.Attr = map[string]string{"gateway": "true"}
+				attr["gateway"] = "true"
+			}
+			if expected[mac] {
+				attr["expected"] = "true"
+			}
+			if len(attr) > 0 {
+				e.Attr = attr
 			}
 			edges = append(edges, e)
 		}
@@ -286,7 +297,7 @@ var nodeAttrKeys = []string{
 	"type", "vendor",
 }
 
-var edgeAttrKeys = []string{"gateway", "type"}
+var edgeAttrKeys = []string{"expected", "gateway", "type"}
 
 // graphml types -------------------------------------------------------------
 

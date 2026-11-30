@@ -59,6 +59,15 @@ not yet versioned, so changes are grouped under *Unreleased*.
   (`deadline`, `interrupted` or `source_exhausted`), so the append-only log
   answers "what scope and window was this authorized for, and did it close
   cleanly?" without reference to an ROE file that may have changed since.
+- **FHRP-aware IP-conflict triage.** First-hop redundancy virtual MACs
+  (HSRPv1/v2, VRRP v4/v6, GLBP) are now recognized: a host answering for a
+  virtual gateway IP with such a MAC is labelled `HSRP virtual, group N` (etc.)
+  instead of the plain Cisco OUI, and in an IP conflict the virtual MAC is
+  annotated `— expected` while every other claimant is marked `(suspect)`, so
+  an operator sees at a glance which MAC is the legitimate FHRP answer and which
+  one to scrutinize. The JSON report carries the expected MACs
+  (`expected_macs`), and the host-graph claims edges flag them with
+  `expected="true"`.
 - **Tooling.** `make demo` (synthetic showcase capture), `make fuzz`, local
   verification targets (gofmt/vet/test/`-race`/live-build via the `Makefile`),
   build-version stamping, `.gitattributes`. Tests cover 81–100% of every

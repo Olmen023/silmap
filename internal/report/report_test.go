@@ -446,3 +446,106 @@ func TestSummary(t *testing.T) {
 		}
 	}
 }
+
+// TestFHRPConflictAnnotations checks that a conflict whose MACs include an
+// FHRP virtual MAC is annotated in all three renderings: the virtual MAC is
+// "… — expected" and the other claimant is "(suspect)".
+func TestFHRPConflictAnnotations(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.2", MAC: "00:00:0c:07:ac:0a"}}
+	facts := []store.NetFact{{Kind: "gateway", Value: "10.0.0.1"}}
+	conflicts := []store.IPConflict{
+		{IP: "10.0.0.1", MACs: []string{"00:00:0c:07:ac:0a", "66:66:66:66:66:66"}},
+	}
+	inv := BuildInventory(hosts, nil, nil, facts, conflicts)
+
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if want := "IP conflict (gateway!): 10.0.0.1 claimed by 00:00:0c:07:ac:0a (HSRP virtual, group 10 — expected), 66:66:66:66:66:66 (suspect)"; !strings.Contains(sum.String(), want) {
+		t.Errorf("summary missing FHRP annotation %q in:\n%s", want, sum.String())
+	}
+
+	var warn bytes.Buffer
+	if err := Render(&warn, "text", inv, hosts, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := "WARNING: IP conflict (possible ARP spoofing): 10.0.0.1 claimed by 00:00:0c:07:ac:0a (HSRP virtual, group 10 — expected), 66:66:66:66:66:66 (suspect)"; !strings.Contains(warn.String(), want) {
+		t.Errorf("warning line missing FHRP annotation %q in:\n%s", want, warn.String())
+	}
+
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if want := "- `10.0.0.1` **(gateway!)** claimed by 00:00:0c:07:ac:0a (HSRP virtual, group 10 — expected), 66:66:66:66:66:66 (suspect)"; !strings.Contains(md.String(), want) {
+		t.Errorf("markdown missing FHRP annotation %q in:\n%s", want, md.String())
+	}
+}
+
+// TestConflictWithoutFHRPKeepsPlainRendering checks a conflict with no virtual
+// MAC renders exactly as before (no "expected"/"suspect" annotations).
+func TestConflictWithoutFHRPKeepsPlainRendering(t *testing.T) {
+	conflicts := []store.IPConflict{
+		{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}},
+	}
+	inv := BuildInventory(nil, nil, nil, nil, conflicts)
+
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if want := "IP conflict: 10.0.0.1 claimed by aa:aa:aa:aa:aa:aa, bb:bb:bb:bb:bb:bb"; !strings.Contains(sum.String(), want) {
+		t.Errorf("plain conflict should keep plain rendering, got:\n%s", sum.String())
+	}
+	if strings.Contains(sum.String(), "(suspect)") || strings.Contains(sum.String(), "(expected)") {
+		t.Errorf("conflict without an FHRP MAC should not be annotated:\n%s", sum.String())
+	}
+}
+
+// TestBuildInventoryExpectedMACs checks that Expected is filled only for
+// conflicts with an FHRP virtual MAC, that it is sorted, that the caller's
+// input is not mutated, and that JSON omits expected_macs when absent.
+func TestBuildInventoryExpectedMACs(t *testing.T) {
+	conflicts := []store.IPConflict{
+		{IP: "10.0.0.1", MACs: []string{"66:66:66:66:66:66", "00:00:0c:07:ac:0a"}},
+		{IP: "10.0.0.2", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}},
+	}
+	origMACs := append([]string(nil), conflicts[0].MACs...)
+
+	inv := BuildInventory(nil, nil, nil, nil, conflicts)
+
+	if len(inv.Conflicts) != 2 {
+		t.Fatalf("conflicts = %d, want 2", len(inv.Conflicts))
+	}
+	if got := inv.Conflicts[0].Expected; !equalStrings(got, []string{"00:00:0c:07:ac:0a"}) {
+		t.Errorf("expected_macs = %v, want [00:00:0c:07:ac:0a]", got)
+	}
+	if inv.Conflicts[1].Expected != nil {
+		t.Errorf("conflict without an FHRP MAC should have nil Expected, got %v", inv.Conflicts[1].Expected)
+	}
+
+	// The caller's slice must be untouched.
+	if conflicts[0].Expected != nil {
+		t.Errorf("input conflict was mutated: Expected = %v", conflicts[0].Expected)
+	}
+	if !equalStrings(conflicts[0].MACs, origMACs) {
+		t.Errorf("input conflict MACs were mutated: %v", conflicts[0].MACs)
+	}
+
+	var b bytes.Buffer
+	if err := JSON(&b, inv); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Conflicts []struct {
+			IP       string   `json:"ip"`
+			Expected []string `json:"expected_macs"`
+		} `json:"conflicts"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &got); err != nil {
+		t.Fatalf("output is not valid JSON: %v\n%s", err, b.String())
+	}
+	if len(got.Conflicts[0].Expected) != 1 || got.Conflicts[0].Expected[0] != "00:00:0c:07:ac:0a" {
+		t.Errorf("json expected_macs = %v, want [00:00:0c:07:ac:0a]", got.Conflicts[0].Expected)
+	}
+	if got.Conflicts[1].Expected != nil {
+		t.Errorf("json expected_macs should be omitted when empty, got %v", got.Conflicts[1].Expected)
+	}
+}

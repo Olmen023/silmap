@@ -170,7 +170,7 @@ func Summary(w io.Writer, inv Inventory) {
 		if gws[c.IP] {
 			warn = " (gateway!)"
 		}
-		fmt.Fprintf(w, "  IP conflict%s: %s claimed by %s\n", warn, c.IP, strings.Join(c.MACs, ", "))
+		fmt.Fprintf(w, "  IP conflict%s: %s claimed by %s\n", warn, c.IP, strings.Join(conflictMACs(c), ", "))
 	}
 
 	// Names hosts queried for but that we never saw announce: hosts the
@@ -215,7 +215,7 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 			// for. The full analysis still lives behind -summary.
 			for _, c := range inv.Conflicts {
 				fmt.Fprintf(w, "WARNING: IP conflict (possible ARP spoofing): %s claimed by %s\n",
-					c.IP, strings.Join(c.MACs, ", "))
+					c.IP, strings.Join(conflictMACs(c), ", "))
 			}
 		}
 		return nil
@@ -543,6 +543,19 @@ type Meta struct {
 // each queried name to the hosts that asked for it (store.WantedQueriers);
 // wantedIPs are the IPs that were ARP-requested (store.WantedIPs).
 func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict) Inventory {
+	// Fill each conflict's Expected with the FHRP virtual MACs on a copy, so
+	// the caller's store snapshot is never mutated.
+	out := make([]store.IPConflict, 0, len(conflicts))
+	for _, c := range conflicts {
+		cc := c
+		for _, mac := range c.MACs {
+			if _, ok := fingerprint.FHRPVirtual(mac); ok {
+				cc.Expected = append(cc.Expected, mac)
+			}
+		}
+		sort.Strings(cc.Expected)
+		out = append(out, cc)
+	}
 	return Inventory{
 		Hosts:         hosts,
 		Gateways:      sortIPs(factValues(facts, "gateway")),
@@ -553,8 +566,34 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		STPRoots:      factValues(facts, "stp-root"),
 		QueriedUnseen: unresolvedNames(hosts, queriers),
 		SilentHosts:   sortIPs(silentHosts(hosts, wantedIPs)),
-		Conflicts:     conflicts,
+		Conflicts:     out,
 	}
+}
+
+// conflictMACs renders the claiming MACs of one conflict with their FHRP
+// annotations: a first-hop-redundancy virtual MAC — the expected claimant of a
+// gateway IP — is tagged "… — expected", and when such an expected MAC is
+// present every other MAC is tagged "suspect". A conflict with no virtual MAC
+// keeps today's plain rendering.
+func conflictMACs(c store.IPConflict) []string {
+	hasExpected := false
+	for _, mac := range c.MACs {
+		if _, ok := fingerprint.FHRPVirtual(mac); ok {
+			hasExpected = true
+			break
+		}
+	}
+	out := make([]string, 0, len(c.MACs))
+	for _, mac := range c.MACs {
+		if label, ok := fingerprint.FHRPVirtual(mac); ok {
+			out = append(out, mac+" ("+label+" — expected)")
+		} else if hasExpected {
+			out = append(out, mac+" (suspect)")
+		} else {
+			out = append(out, mac)
+		}
+	}
+	return out
 }
 
 // JSON writes the full inventory as indented JSON to w.
@@ -631,7 +670,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 			if gws[c.IP] {
 				warn = " **(gateway!)**"
 			}
-			p("- `%s`%s claimed by %s\n", c.IP, warn, strings.Join(c.MACs, ", "))
+			p("- `%s`%s claimed by %s\n", c.IP, warn, strings.Join(conflictMACs(c), ", "))
 		}
 		p("\n")
 	}

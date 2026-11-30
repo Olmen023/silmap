@@ -63,7 +63,12 @@ the crashing inputs it has found kept as regression seeds.
   the domain) leaked by DHCP — each cross-referenced against the host graph, so
   an infrastructure IP that also announced itself is shown with its identity,
   and IP-conflict warnings (one IP on several MACs — possible ARP spoofing,
-  flagged when the IP is a known gateway).
+  flagged when the IP is a known gateway). First-hop redundancy virtual MACs
+  (HSRP/VRRP/GLBP) are recognized and labelled, so in a gateway conflict the
+  legitimate virtual MAC is annotated *expected* and the other claimant
+  *suspect* — at a glance you know which MAC is the standby group and which one
+  to scrutinize. *Expected* means the MAC has the reserved virtual format, not
+  proof of legitimacy: an attacker can also forge the virtual MAC itself.
 - Output as text, JSON, Markdown or CSV, to stdout or a file. The Markdown
   report is engagement-ready: it leads with a ranked "Priority targets"
   shortlist (DCs, gateways, DHCP/DNS servers, network devices, servers), then
@@ -218,7 +223,7 @@ parsers) and `make fuzz` (fuzz the parsers).
 ```
 Passive inventory — 12 host(s)
 10.0.0.1        66:66:66:66:66:66  [vendor=locally administered]
-10.0.0.2        00:00:0c:07:ac:0a  [vendor=Cisco role=network-device svc=ospf-area-0.0.0.0/auth-none via=3]
+10.0.0.2        00:00:0c:07:ac:0a  [vendor=HSRP virtual, group 10 role=network-device svc=ospf-area-0.0.0.0/auth-none via=3]
 10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device via=3]
 10.0.0.4        4c:5e:0c:00:00:04 edge-rtr  [os=network-device(90%) model=RB951Ui-2HnD vendor=MikroTik role=network-device svc=routeros-6.49.10]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
@@ -235,7 +240,7 @@ Summary — 12 host(s)
   OS: Apple=1 Linux=1 Windows=3 network-device=1 unknown=6
   Domain controllers: (none)
   Servers: 10.0.0.60 FILESRV01 (Dell)
-  Network devices: 10.0.0.2 (Cisco), 10.0.0.3 core-sw, 10.0.0.4 edge-rtr (MikroTik), 10.0.1.2 (QEMU/KVM)
+  Network devices: 10.0.0.2 (HSRP virtual, group 10), 10.0.0.3 core-sw, 10.0.0.4 edge-rtr (MikroTik), 10.0.1.2 (QEMU/KVM)
   Virtual machines: 10.0.0.20 (VMware), 10.0.1.2 (QEMU/KVM)
   Randomized / locally-administered MACs: 10.0.0.1 (locally administered)
   Gateways: 10.0.0.1, 10.0.1.1
@@ -244,7 +249,7 @@ Summary — 12 host(s)
   DHCP domain: corp.local
   VLANs: 10
   STP root bridge: 00:1b:0d:00:00:03 (priority 32768)
-  IP conflict (gateway!): 10.0.0.1 claimed by 00:00:0c:07:ac:0a, 66:66:66:66:66:66
+  IP conflict (gateway!): 10.0.0.1 claimed by 00:00:0c:07:ac:0a (HSRP virtual, group 10 — expected), 66:66:66:66:66:66 (suspect)
   Poisoning candidate (queried, unseen): BACKUP01 (asked by 10.0.0.70)
   Poisoning candidate (queried, unseen): WPAD [HIGH-VALUE: WPAD → NTLM relay] (asked by 10.0.0.70)
   Silent hosts (ARP-requested, unseen): 10.0.0.42

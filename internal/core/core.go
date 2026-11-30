@@ -119,7 +119,14 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if e.Domain != "" || e.Role != "" {
 			_ = c.store.AddDomainRel(id, e.Domain, e.Role)
 		}
-		if v := fingerprint.Vendor(e.SrcMAC); v != "" {
+		// A first-hop redundancy virtual MAC is not a NIC vendor: it is the
+		// well-known address a standby group answers for the virtual gateway
+		// IP. Label it as such (e.g. "HSRP virtual, group 10") instead of the
+		// OUI vendor, which would just read "Cisco" and hide the fact that
+		// this is the *expected* claimant of a gateway address.
+		if label, ok := fingerprint.FHRPVirtual(e.SrcMAC); ok {
+			_ = c.store.SetVendor(id, label)
+		} else if v := fingerprint.Vendor(e.SrcMAC); v != "" {
 			_ = c.store.SetVendor(id, v)
 		} else if fingerprint.IsLocallyAdministered(e.SrcMAC) {
 			// No OUI match and the U/L bit is set: the host is using a
