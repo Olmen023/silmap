@@ -151,7 +151,7 @@ func TestRIPV1Classful(t *testing.T) {
 	if want := "rip-v1/auth-none"; ev.Service != want {
 		t.Errorf("Service = %q, want %q", ev.Service, want)
 	}
-	want := []string{"10.0.0.1/8", "172.16.0.1/16", "192.168.0.1/24"}
+	want := []string{"10.0.0.0/8", "172.16.0.0/16", "192.168.0.0/24"} // canonical network prefixes
 	if fmt.Sprint(ev.Routes) != fmt.Sprint(want) {
 		t.Errorf("Routes = %v, want classful %v", ev.Routes, want)
 	}
