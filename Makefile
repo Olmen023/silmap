@@ -38,10 +38,16 @@ vet:
 fmt:
 	gofmt -l -w .
 
-# Fuzz the parsers (they process untrusted network data) for panics. Bounded by
-# default; raise -fuzztime to search harder.
+# Fuzz the parsers (they process untrusted network data) for panics. Each
+# per-protocol Fuzz* target runs in turn, seeded with valid frames; raise
+# FUZZTIME to search harder.
+FUZZTIME ?= 10s
+
 fuzz:
-	go test ./internal/sensor/protocols/ -run '^$$' -fuzz FuzzParsers -fuzztime 30s
+	@for t in ARP MDNS LLMNR NBTNS DHCP Browser SSDP WSD LLDP CDP HSRP VRRP STP; do \
+		echo "=== Fuzz$$t ($(FUZZTIME)) ==="; \
+		go test ./internal/sensor/protocols/ -run '^$$' -fuzz "^Fuzz$$t$$" -fuzztime $(FUZZTIME) || exit 1; \
+	done
 
 # Live-capture build. Linux only: requires libpcap and a cgo toolchain. On
 # Linux with CGO enabled the live_linux.go backend is compiled in.

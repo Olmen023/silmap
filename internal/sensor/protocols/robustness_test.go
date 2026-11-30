@@ -69,6 +69,13 @@ func FuzzParsers(f *testing.F) {
 	f.Add([]byte{})
 	f.Add(make([]byte, 64))
 	f.Add(bytes.Repeat([]byte{0xaa}, 128))
+	// Seed with every parser's valid frames so the fuzzer mutates realistic
+	// protocol traffic, not only zero/garbage bytes.
+	for _, c := range fuzzCases(f) {
+		for _, s := range c.seeds {
+			f.Add(s)
+		}
+	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, p := range allParsers() {
 			p.Parse(sensor.Frame{Iface: "eth0", Data: data})
