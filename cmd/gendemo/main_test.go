@@ -8,6 +8,9 @@ import (
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcapgo"
+
+	"silmap/internal/sensor"
+	"silmap/internal/sensor/protocols"
 )
 
 // TestFramesAreValidEthernet checks every demo frame decodes as an Ethernet
@@ -26,6 +29,22 @@ func TestFramesAreValidEthernet(t *testing.T) {
 			t.Errorf("frame %d has a decode error: %v", i, pkt.ErrorLayer().Error())
 		}
 	}
+}
+
+// TestFramesContainOSPFHello checks the demo capture includes an OSPFv2 Hello
+// that the real OSPF parser accepts, so make demo exercises that parser too.
+func TestFramesContainOSPFHello(t *testing.T) {
+	for i, f := range frames() {
+		ev, ok := (protocols.OSPF{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
+		if !ok {
+			continue
+		}
+		if want := "ospf-area-0.0.0.0/auth-none"; ev.Service != want {
+			t.Errorf("frame %d Service = %q, want %q", i, ev.Service, want)
+		}
+		return
+	}
+	t.Fatal("no demo frame parsed as an OSPF Hello")
 }
 
 // TestWriteProducesReadablePcap writes the demo capture and reads it back with

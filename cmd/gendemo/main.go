@@ -109,6 +109,11 @@ func frames() [][]byte {
 	// HSRP: the virtual gateway 10.0.0.1, announced by router 10.0.0.2.
 	out = append(out, hsrp(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 1}))
 
+	// OSPF: router 10.0.0.2 (MAC 00:00:0c:07:ac:0a, the same HSRP router) as
+	// router-id 10.0.0.2, DR 10.0.0.2, area 0, no authentication — a
+	// route-injection finding.
+	out = append(out, ospf(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 2}))
+
 	// VRRP: the open-standard FHRP guarding the second in-scope subnet. Router
 	// 10.0.1.2 advertises the virtual gateway 10.0.1.1 for 10.0.1.0/24.
 	out = append(out, vrrp(mac("52:54:00:00:01:02"), net.IP{10, 0, 1, 2}, net.IP{10, 0, 1, 1}))
@@ -236,6 +241,27 @@ func vrrp(src net.HardwareAddr, real, virtual net.IP) []byte {
 	body := []byte{0x21, 0x01, 0x64, 0x01, 0x00, 0x01, 0x00, 0x00}
 	body = append(body, virtual.To4()...)
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x12}, EthernetType: layers.EthernetTypeIPv4}, l3, gopacket.Payload(body))
+}
+
+// ospf builds an OSPFv2 Hello (IP proto 89, multicast 224.0.0.5) advertising a
+// router in area 0 with authentication disabled — a route-injection finding.
+func ospf(src net.HardwareAddr, ip, routerID, dr net.IP) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 1, SrcIP: ip, DstIP: net.IP{224, 0, 0, 5}, Protocol: layers.IPProtocolOSPF}
+	b := make([]byte, 44)
+	b[0] = 2                               // OSPF version 2
+	b[1] = 1                               // type Hello
+	binary.BigEndian.PutUint16(b[2:4], 44) // packet length
+	copy(b[4:8], routerID.To4())           // router ID
+	// b[8:12] area 0.0.0.0, b[12:14] checksum 0, b[14:16] AuType none,
+	// b[16:24] authentication zeros are all left zero.
+	copy(b[24:28], net.IP{255, 255, 255, 0}.To4()) // network mask
+	binary.BigEndian.PutUint16(b[28:30], 10)       // hello interval
+	b[30] = 0x02                                   // options (E bit)
+	b[31] = 1                                      // router priority
+	binary.BigEndian.PutUint32(b[32:36], 40)       // dead interval
+	copy(b[36:40], dr.To4())                       // designated router
+	// b[40:44] backup DR 0.0.0.0 left zero.
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x05}, EthernetType: layers.EthernetTypeIPv4}, l3, gopacket.Payload(b))
 }
 
 // cdpTLV encodes one CDP TLV: 2-byte type, 2-byte length (incl. the 4-byte

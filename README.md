@@ -214,7 +214,7 @@ parsers) and `make fuzz` (fuzz the parsers).
 ```
 Passive inventory — 11 host(s)
 10.0.0.1        66:66:66:66:66:66  [vendor=locally administered]
-10.0.0.2        00:00:0c:07:ac:0a  [vendor=Cisco role=network-device via=2]
+10.0.0.2        00:00:0c:07:ac:0a  [vendor=Cisco role=network-device svc=ospf-area-0.0.0.0/auth-none via=3]
 10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device via=3]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
 10.0.0.45       00:17:c8:00:00:45  [svc=printer]
