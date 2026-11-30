@@ -95,9 +95,8 @@ func mdnsDevice(d *layers.DNS) string {
 		}
 		for _, txt := range rr.TXTs {
 			kv := string(txt)
-			lower := strings.ToLower(kv)
 			for _, key := range []string{"model=", "md="} {
-				if strings.HasPrefix(lower, key) {
+				if hasPrefixFold(kv, key) {
 					if v := strings.TrimSpace(kv[len(key):]); v != "" {
 						return v
 					}

@@ -65,8 +65,7 @@ func (WSD) Parse(f sensor.Frame) (*model.Event, bool) {
 // wsdTypes returns the text content of the first <Types> element (namespace
 // prefix ignored), e.g. "pub:Computer wsdp:Device" or "wprt:PrintDeviceType".
 func wsdTypes(payload string) string {
-	low := strings.ToLower(payload)
-	i := strings.Index(low, "types>")
+	i := indexFold(payload, "types>")
 	if i < 0 {
 		return ""
 	}

@@ -45,3 +45,53 @@ func srcAddrs(pkt gopacket.Packet) (mac, ip string, ttl uint8) {
 	}
 	return mac, ip, ttl
 }
+
+// asciiEqualFold reports whether the two equal-length strings are byte-equal
+// except that ASCII letters compare case-insensitively (A-Z == a-z). Every
+// other byte — including multi-byte UTF-8 sequences and invalid bytes — must
+// match exactly. It is length-preserving by construction: it never case-folds
+// a whole string, so no index derived from a folded copy can be reused to slice
+// the original at the wrong position.
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if 'A' <= ca && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if 'A' <= cb && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
+// hasPrefixFold reports whether s starts with prefix, comparing ASCII letters
+// case-insensitively and all other bytes exactly. Unlike
+// strings.HasPrefix(strings.ToLower(s), prefix), it does not case-fold a copy,
+// so len(prefix) remains a valid byte index into s.
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && asciiEqualFold(s[:len(prefix)], prefix)
+}
+
+// indexFold returns the byte index of the first occurrence of substr in s,
+// comparing ASCII letters case-insensitively and all other bytes exactly. The
+// returned index is into s itself and is safe to use to slice s; it returns -1
+// when substr is absent. Unlike strings.Index(strings.ToLower(s), substr), the
+// index is never computed on a case-folded copy whose byte length may differ.
+func indexFold(s, substr string) int {
+	if substr == "" {
+		return 0
+	}
+	for i := 0; i+len(substr) <= len(s); i++ {
+		if asciiEqualFold(s[i:i+len(substr)], substr) {
+			return i
+		}
+	}
+	return -1
+}

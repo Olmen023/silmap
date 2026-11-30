@@ -76,10 +76,10 @@ func (SSDP) Parse(f sensor.Frame) (*model.Event, bool) {
 // ssdpHeader returns the value of an HTTP-style header (case-insensitive) in
 // an SSDP payload, or "".
 func ssdpHeader(payload, name string) string {
-	prefix := strings.ToLower(name) + ":"
+	prefix := name + ":"
 	for _, line := range strings.Split(payload, "\n") {
 		l := strings.TrimRight(line, "\r")
-		if strings.HasPrefix(strings.ToLower(l), prefix) {
+		if hasPrefixFold(l, prefix) {
 			return strings.TrimSpace(l[len(prefix):])
 		}
 	}

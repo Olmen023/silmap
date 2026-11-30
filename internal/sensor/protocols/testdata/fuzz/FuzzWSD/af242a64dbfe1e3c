@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("000000000000\b\x00%00000\x00\x000\x110000000000\x0ev000000envelope\x80TYpes>")
