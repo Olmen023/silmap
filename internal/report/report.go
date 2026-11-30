@@ -3,6 +3,7 @@ package report
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -157,6 +158,9 @@ func Summary(w io.Writer, inv Inventory) {
 	}
 	if len(inv.STPRoots) > 0 {
 		fmt.Fprintf(w, "  STP root bridge: %s\n", strings.Join(inv.STPRoots, ", "))
+	}
+	if len(inv.Routes) > 0 {
+		fmt.Fprintf(w, "  Advertised routes (RIP): %s\n", strings.Join(inv.Routes, ", "))
 	}
 
 	// IPs claimed by more than one MAC: a classic ARP-spoofing / impersonation
@@ -461,6 +465,36 @@ func priorityTargets(inv Inventory) []string {
 	return out
 }
 
+// sortRoutes orders advertised route prefixes numerically by address, then by
+// mask length, so 10.20.0.0/16 precedes 10.30.5.0/24 and 172.16.0.0/12. The
+// input is not mutated.
+func sortRoutes(routes []string) []string {
+	out := append([]string(nil), routes...)
+	sort.Slice(out, func(i, j int) bool {
+		ai, am := routeKey(out[i])
+		bi, bm := routeKey(out[j])
+		if ai != bi {
+			return ai < bi
+		}
+		return am < bm
+	})
+	return out
+}
+
+// routeKey returns the numeric address and prefix length of a route string.
+func routeKey(prefix string) (uint32, int) {
+	ip, plen := prefix, 0
+	if slash := strings.LastIndexByte(prefix, '/'); slash >= 0 {
+		ip = prefix[:slash]
+		plen, _ = strconv.Atoi(prefix[slash+1:])
+	}
+	var addr uint32
+	if v4 := net.ParseIP(ip).To4(); v4 != nil {
+		addr = binary.BigEndian.Uint32(v4)
+	}
+	return addr, plen
+}
+
 // factValues returns the values of the facts of a given kind, in input order
 // (NetFacts arrives sorted by kind then value).
 func factValues(facts []store.NetFact, kind string) []string {
@@ -525,6 +559,7 @@ type Inventory struct {
 	Domains       []string           `json:"domains,omitempty"`
 	VLANs         []string           `json:"vlans,omitempty"`
 	STPRoots      []string           `json:"stp_roots,omitempty"`
+	Routes        []string           `json:"routes,omitempty"`
 	QueriedUnseen []UnseenName       `json:"queried_unseen,omitempty"`
 	SilentHosts   []string           `json:"silent_hosts,omitempty"`
 	Conflicts     []store.IPConflict `json:"conflicts,omitempty"`
@@ -564,6 +599,7 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		Domains:       factValues(facts, "domain"),
 		VLANs:         sortNumeric(factValues(facts, "vlan")),
 		STPRoots:      factValues(facts, "stp-root"),
+		Routes:        sortRoutes(factValues(facts, "route")),
 		QueriedUnseen: unresolvedNames(hosts, queriers),
 		SilentHosts:   sortIPs(silentHosts(hosts, wantedIPs)),
 		Conflicts:     out,
@@ -646,7 +682,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("\n")
 
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
-	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.STPRoots) > 0 {
+	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.STPRoots) > 0 || len(inv.Routes) > 0 {
 		p("## Infrastructure\n\n")
 		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv.Hosts))
 		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv.Hosts))
@@ -654,6 +690,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 		mdList(w, "DHCP domain", inv.Domains)
 		mdList(w, "VLANs", inv.VLANs)
 		mdList(w, "STP root bridge", inv.STPRoots)
+		mdList(w, "Advertised routes", inv.Routes)
 		p("\n")
 	}
 

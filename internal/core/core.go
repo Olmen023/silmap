@@ -77,6 +77,11 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if e.STPRoot != "" {
 			_ = c.store.AddNetFact("stp-root", e.STPRoot)
 		}
+		// Advertised routes (RIP) are network-wide too: the subnets a router
+		// says are reachable beyond this segment.
+		for _, r := range e.Routes {
+			_ = c.store.AddNetFact("route", cleanText(r))
+		}
 		if e.SrcIP == "" && e.SrcMAC == "" {
 			continue
 		}

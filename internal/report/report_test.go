@@ -499,6 +499,42 @@ func TestConflictWithoutFHRPKeepsPlainRendering(t *testing.T) {
 	}
 }
 
+// TestAdvertisedRoutes checks the "route" facts are sorted numerically by
+// address then mask length and surface in the inventory, the text summary
+// (after the STP root line) and the Markdown infrastructure list.
+func TestAdvertisedRoutes(t *testing.T) {
+	facts := []store.NetFact{
+		{Kind: "route", Value: "172.16.0.0/12"},
+		{Kind: "route", Value: "10.30.5.0/24"},
+		{Kind: "route", Value: "10.20.0.0/16"},
+		{Kind: "stp-root", Value: "aa:bb:cc:00:00:01 (priority 32768)"},
+	}
+	inv := BuildInventory(nil, nil, nil, facts, nil)
+
+	want := []string{"10.20.0.0/16", "10.30.5.0/24", "172.16.0.0/12"}
+	if !equalStrings(inv.Routes, want) {
+		t.Errorf("Routes = %v, want numeric %v", inv.Routes, want)
+	}
+
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	out := sum.String()
+	if want := "  Advertised routes (RIP): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12"; !strings.Contains(out, want) {
+		t.Errorf("summary missing advertised routes %q in:\n%s", want, out)
+	}
+	if strings.Index(out, "  STP root bridge:") > strings.Index(out, "  Advertised routes") {
+		t.Errorf("advertised routes should follow the STP root line in:\n%s", out)
+	}
+
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if want := "- **Advertised routes:** 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12"; !strings.Contains(md.String(), want) {
+		t.Errorf("markdown missing advertised routes %q in:\n%s", want, md.String())
+	}
+}
+
 // TestBuildInventoryExpectedMACs checks that Expected is filled only for
 // conflicts with an FHRP virtual MAC, that it is sorted, that the caller's
 // input is not mutated, and that JSON omits expected_macs when absent.

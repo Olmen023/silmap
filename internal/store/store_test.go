@@ -62,6 +62,64 @@ func TestMemoryCapsPerHostNames(t *testing.T) {
 	}
 }
 
+// netFactCap checks that a flood of distinct values of one infrastructure-fact
+// kind is bounded at maxFactsPerKind, that another kind is unaffected, and that
+// re-adding an existing value at the cap is fine. Run against both backends for
+// parity.
+func netFactCap(t *testing.T, s Store) {
+	t.Helper()
+	// 300 distinct route facts: far more than the per-kind cap.
+	for i := 0; i < 300; i++ {
+		v := fmt.Sprintf("10.%d.%d.0/24", i/256, i%256)
+		if err := s.AddNetFact("route", v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A second kind stays unaffected by the route cap.
+	for i := 0; i < 5; i++ {
+		if err := s.AddNetFact("gateway", fmt.Sprintf("10.9.0.%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	facts := s.NetFacts()
+	var routes, gateways int
+	for _, f := range facts {
+		switch f.Kind {
+		case "route":
+			routes++
+		case "gateway":
+			gateways++
+		}
+	}
+	if routes != maxFactsPerKind {
+		t.Errorf("route facts = %d, want capped at %d", routes, maxFactsPerKind)
+	}
+	if gateways != 5 {
+		t.Errorf("gateway facts = %d, want 5 (another kind must be unaffected)", gateways)
+	}
+
+	// Re-adding an existing value at the cap is fine (dedupe, no error).
+	if err := s.AddNetFact("route", "10.0.0.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	after := s.NetFacts()
+	if len(after) != len(facts) {
+		t.Errorf("re-adding an existing fact changed the count from %d to %d", len(facts), len(after))
+	}
+}
+
+func TestMemoryNetFactCap(t *testing.T) { netFactCap(t, NewMemory()) }
+
+func TestSQLiteNetFactCap(t *testing.T) {
+	db, err := OpenSQLite(filepath.Join(t.TempDir(), "cap-facts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	netFactCap(t, db)
+}
+
 func TestSQLiteMergesByMAC(t *testing.T) {
 	db, err := OpenSQLite(filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {

@@ -4,7 +4,7 @@ Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
 Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF,
-EIGRP, MNDP and STP — and correlates it into a host graph, **without ever
+EIGRP, MNDP, RIP and STP — and correlates it into a host graph, **without ever
 putting a packet on the wire**.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
@@ -35,15 +35,16 @@ the crashing inputs it has found kept as regression seeds.
 
 ## Features
 
-- Sixteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Seventeen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
   CDP also carries the exact platform/model string), HSRP + VRRP (the virtual
   gateway IP clients route through, Cisco and open-standard), OSPF (router-id,
   area and authentication mode), EIGRP (autonomous-system number, IOS/EIGRP
   release and authentication mode), MNDP (MikroTik routers: identity, exact
-  board model and RouterOS version), and STP (the spanning-tree root bridge —
-  the core of the switched segment).
+  board model and RouterOS version), RIP (routers advertising the prefixes
+  reachable beyond the segment and whether RIP authentication is on), and STP
+  (the spanning-tree root bridge — the core of the switched segment).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
   IP TTL and the Windows version in a Browser announcement; independent signals
@@ -58,6 +59,9 @@ the crashing inputs it has found kept as regression seeds.
   missing names.
 - Silent hosts: IPs the segment ARP-requests (who-has) that never announce
   themselves — silent or down hosts, and candidate targets, found passively.
+- Advertised routes: RIP responses reveal the prefixes a router advertises — the
+  subnets reachable beyond this segment — useful context for planning; a
+  prefix outside the ROE's in-scope CIDRs stays out of scope.
 - Grouped targets summary (`-summary`): DCs, servers, network devices, phones,
   VMs, an OS breakdown,
   the segment infrastructure (gateways, DNS servers, the DHCP server itself and
@@ -111,7 +115,7 @@ the `PacketSource` seam:
 - **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
   (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
 
-Sixteen passive parsers feed the correlator:
+Seventeen passive parsers feed the correlator:
 
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
@@ -142,6 +146,11 @@ Sixteen passive parsers feed the correlator:
 - **MNDP** (UDP 5678) — MikroTik Neighbor Discovery Protocol broadcasts leak a
   RouterOS device's identity, exact board model and RouterOS version; the
   version maps straight to known RouterOS/Winbox CVEs.
+- **RIP** (UDP 520) — RIP v1/v2 routing responses leak a router and the
+  prefixes it advertises (the subnets reachable beyond the segment), and
+  whether RIP authentication is on (`none`/`simple`/`md5`); only the
+  authentication *type* is recorded, never the password or digest, and `none`
+  or `simple` (cleartext) flags a route-injection risk.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS
@@ -220,7 +229,7 @@ sudo ./silmap -roe configs/roe.json -live eth0
 Requires Go 1.26+ (the pinned `modernc.org/sqlite` sets the floor). Live
 capture additionally requires libpcap and a cgo build.
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
-`make demo` (the one-command showcase above, which exercises all sixteen
+`make demo` (the one-command showcase above, which exercises all seventeen
 parsers) and `make fuzz` (fuzz the parsers).
 
 ## Example output
@@ -238,7 +247,7 @@ Passive inventory — 12 host(s)
 10.0.0.60       00:14:22:00:00:60 FILESRV01  [os=Windows(50%) vendor=Dell role=server svc=FILESRV01<20>]
 10.0.0.65       00:14:22:00:00:65 DESKTOP07  [os=Windows(95%)[browser:Windows 10/11 / Server 2016++ttl:128] vendor=Dell role=workstation@CORP]
 10.0.0.70       00:14:22:00:00:70 laptop01  [os=Windows(90%) vendor=Dell via=3]
-10.0.1.2        52:54:00:00:01:02  [vendor=QEMU/KVM role=network-device]
+10.0.1.2        52:54:00:00:01:02  [vendor=QEMU/KVM role=network-device svc=rip-v2/auth-none via=2]
 
 Summary — 12 host(s)
   Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host
@@ -254,6 +263,7 @@ Summary — 12 host(s)
   DHCP domain: corp.local
   VLANs: 10
   STP root bridge: 00:1b:0d:00:00:03 (priority 32768)
+  Advertised routes (RIP): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12
   IP conflict (gateway!): 10.0.0.1 claimed by 00:00:0c:07:ac:0a (HSRP virtual, group 10 — expected), 66:66:66:66:66:66 (suspect)
   Poisoning candidate (queried, unseen): BACKUP01 (asked by 10.0.0.70)
   Poisoning candidate (queried, unseen): WPAD [HIGH-VALUE: WPAD → NTLM relay] (asked by 10.0.0.70)

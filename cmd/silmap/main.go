@@ -125,7 +125,7 @@ func run(o options) error {
 		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
 		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
 		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.VRRP{},
-		protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{},
+		protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{}, protocols.RIP{},
 	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

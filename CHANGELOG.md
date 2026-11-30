@@ -8,7 +8,7 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Added
 
-- **Passive parsers (now sixteen).** Beyond the original ARP, mDNS, LLMNR,
+- **Passive parsers (now seventeen).** Beyond the original ARP, mDNS, LLMNR,
   NBT-NS, DHCP and Windows Browser:
   - **SSDP/UPnP** (UDP 1900) and **WS-Discovery** (UDP 3702) — media servers,
     routers, printers, NAS boxes and IP cameras, classified by device type.
@@ -28,6 +28,11 @@ not yet versioned, so changes are grouped under *Unreleased*.
   - **MNDP** (UDP 5678) — MikroTik Neighbor Discovery Protocol broadcasts leak a
     RouterOS device's identity, exact board model and RouterOS version; the
     version maps straight to known RouterOS/Winbox CVEs.
+  - **RIP** (UDP 520) — RIP v1/v2 routing responses leak a router and the
+    prefixes it advertises (the subnets reachable beyond the segment), and
+    whether RIP authentication is on (`none`/`simple`/`md5`); only the
+    authentication *type* is recorded, never the password or digest, and
+    `none`/`simple` (cleartext) flags a route-injection risk.
 - **Richer host intelligence.** OS family with multi-signal corroboration
   (DHCP vendor class, mDNS service/device model, Browser Windows version,
   NetBIOS-broadcast TTL); NBT-NS suffix → DC/file-server roles; passive VLAN
@@ -121,6 +126,11 @@ not yet versioned, so changes are grouped under *Unreleased*.
   backend; its inserts were unbounded, so crafted input (many distinct
   hostnames/services for one host) grew the database file without limit. The
   SQLite inserts are now capped per host at write time too.
+- **Infrastructure facts bounded per kind.** Network-wide facts (gateways, DNS
+  servers, advertised routes, …) were unbounded in both store backends, so a
+  crafted DHCP/RIP flood could grow memory or the database without limit. Each
+  kind is now capped at `maxFactsPerKind` distinct values — existing values
+  still dedupe, but a new value at the cap is silently dropped.
 - **gofmt-clean across Go toolchain versions.** Column-aligned trailing comments
   in the demo generator were formatted differently by the gofmt of the go.mod
   floor version and a newer one, failing the CI gofmt gate; the comments were

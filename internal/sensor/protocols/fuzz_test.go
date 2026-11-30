@@ -40,6 +40,7 @@ func fuzzCases(tb testing.TB) []fuzzCase {
 		{name: "ospf", parser: OSPF{}, seeds: ospfSeeds(tb)},
 		{name: "eigrp", parser: EIGRP{}, seeds: eigrpSeeds(tb)},
 		{name: "mndp", parser: MNDP{}, seeds: mndpSeeds(tb)},
+		{name: "rip", parser: RIP{}, seeds: ripSeeds(tb)},
 	}
 }
 
@@ -266,6 +267,16 @@ func mndpSeeds(tb testing.TB) [][]byte {
 	}
 }
 
+func ripSeeds(tb testing.TB) [][]byte {
+	srcMAC, _ := net.ParseMAC("52:54:00:00:01:02")
+	return [][]byte{
+		ripFrame(tb, srcMAC, net.IP{10, 0, 1, 2}, ripV2Response(
+			ripEntry(2, net.IP{10, 20, 0, 0}, net.IP{255, 255, 0, 0}, 2),
+			ripEntry(2, net.IP{172, 16, 0, 0}, net.IP{255, 240, 0, 0}, 4),
+		)),
+	}
+}
+
 func stpSeeds(tb testing.TB) [][]byte {
 	rootMAC, _ := net.ParseMAC("aa:bb:cc:00:00:01")
 	sendMAC, _ := net.ParseMAC("aa:bb:cc:00:00:02")
@@ -362,3 +373,4 @@ func FuzzSTP(f *testing.F)     { fuzzOne(f, "stp") }
 func FuzzOSPF(f *testing.F)    { fuzzOne(f, "ospf") }
 func FuzzEIGRP(f *testing.F)   { fuzzOne(f, "eigrp") }
 func FuzzMNDP(f *testing.F)    { fuzzOne(f, "mndp") }
+func FuzzRIP(f *testing.F)     { fuzzOne(f, "rip") }

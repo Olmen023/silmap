@@ -28,6 +28,7 @@ const (
 	ProtoOSPF    Protocol = "ospf"
 	ProtoEIGRP   Protocol = "eigrp"
 	ProtoMNDP    Protocol = "mndp"
+	ProtoRIP     Protocol = "rip"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows
@@ -54,7 +55,11 @@ type Event struct {
 	// Segment-level infrastructure (network-wide, not tied to the source host):
 	// default gateways — DHCP routers (opt 3) or an HSRP virtual IP — plus DNS
 	// servers (DHCP opt 6) and the DHCP domain name (opt 15).
-	Routers   []string
+	Routers []string
+	// Routes are the prefixes a router advertises (RIP), e.g. "10.20.0.0/16":
+	// the subnets reachable beyond this segment, network-wide intel for planning
+	// an authorized engagement.
+	Routes    []string
 	Resolvers []string
 	NetDomain string
 	// DHCPServer is the DHCP server's own IP (option 54), a high-value target

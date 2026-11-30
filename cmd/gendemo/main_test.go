@@ -89,6 +89,23 @@ func TestFramesContainMNDP(t *testing.T) {
 	t.Fatal("no demo frame parsed as MNDP")
 }
 
+// TestFramesContainRIPResponse checks the demo capture includes a RIP v2
+// response that the real RIP parser accepts, so make demo exercises that parser
+// too.
+func TestFramesContainRIPResponse(t *testing.T) {
+	for i, f := range frames() {
+		ev, ok := (protocols.RIP{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
+		if !ok {
+			continue
+		}
+		if want := "rip-v2/auth-none"; ev.Service != want {
+			t.Errorf("frame %d Service = %q, want %q", i, ev.Service, want)
+		}
+		return
+	}
+	t.Fatal("no demo frame parsed as a RIP v2 response")
+}
+
 // TestWriteProducesReadablePcap writes the demo capture and reads it back with
 // a pcap reader, asserting the packet count round-trips.
 func TestWriteProducesReadablePcap(t *testing.T) {

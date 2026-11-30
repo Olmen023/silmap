@@ -118,6 +118,11 @@ func frames() [][]byte {
 	// 10.0.1.2 advertises the virtual gateway 10.0.1.1 for 10.0.1.0/24.
 	out = append(out, vrrp(mac("52:54:00:00:01:02"), net.IP{10, 0, 1, 2}, net.IP{10, 0, 1, 1}))
 
+	// RIP v2: the same router multicasts its routing table (224.0.0.9),
+	// advertising the prefixes reachable beyond the segment and a default route
+	// — with no authentication, a route-injection finding.
+	out = append(out, ripv2(mac("52:54:00:00:01:02"), net.IP{10, 0, 1, 2}))
+
 	// LLDP: a core switch (10.0.0.3) advertising its name, capabilities and VLAN.
 	out = append(out, lldp(mac("00:1b:0d:00:00:03"), net.IP{10, 0, 0, 3}, "core-sw", 10))
 
@@ -470,6 +475,36 @@ func eigrp(src net.HardwareAddr, ip net.IP, asn uint16, iosMajor, iosMinor, tlvM
 	// Software version TLV: IOS 15.2, EIGRP TLV version 2.0.
 	b = append(b, eigrpTLV(0x0004, []byte{iosMajor, iosMinor, tlvMajor, tlvMinor})...)
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x0a}, EthernetType: layers.EthernetTypeIPv4}, l3, gopacket.Payload(b))
+}
+
+// ripEntry builds one RIP v2 route entry (20 bytes): address family 2 (IPv4),
+// route tag 0, the address, subnet mask, zero next hop, then the metric.
+func ripEntry(addr, mask net.IP, metric uint32) []byte {
+	e := make([]byte, 20)
+	binary.BigEndian.PutUint16(e[0:2], 2) // AF_INET
+	copy(e[4:8], addr.To4())
+	copy(e[8:12], mask.To4())
+	binary.BigEndian.PutUint32(e[16:20], metric)
+	return e
+}
+
+// ripv2 builds a RIP v2 response (UDP 520, multicast 224.0.0.9) advertising
+// several prefixes and a default route, with no authentication — a
+// route-injection finding.
+func ripv2(src net.HardwareAddr, ip net.IP) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 2, SrcIP: ip, DstIP: net.IP{224, 0, 0, 9}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 520, DstPort: 520}
+	_ = udp.SetNetworkLayerForChecksum(l3)
+	p := []byte{2, 2, 0, 0} // command response, version 2, reserved zero
+	for _, e := range [][]byte{
+		ripEntry(net.IP{10, 20, 0, 0}, net.IP{255, 255, 0, 0}, 2),
+		ripEntry(net.IP{10, 30, 5, 0}, net.IP{255, 255, 255, 0}, 3),
+		ripEntry(net.IP{172, 16, 0, 0}, net.IP{255, 240, 0, 0}, 4),
+		ripEntry(net.IP{0, 0, 0, 0}, net.IP{0, 0, 0, 0}, 1), // default route
+	} {
+		p = append(p, e...)
+	}
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x09}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, gopacket.Payload(p))
 }
 
 func llmnrQuery(src net.HardwareAddr, ip net.IP, name string) []byte {

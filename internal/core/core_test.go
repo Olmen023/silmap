@@ -168,6 +168,36 @@ func TestCorrelatorInfraAndDevice(t *testing.T) {
 	}
 }
 
+// TestCorrelatorRoutesFact checks advertised routes (RIP) are projected into
+// the network-wide "route" facts, with each value cleaned of control characters
+// first.
+func TestCorrelatorRoutesFact(t *testing.T) {
+	st := store.NewMemory()
+	c := New(st)
+	ch := make(chan model.Event, 1)
+	ch <- model.Event{Protocol: model.ProtoRIP, Iface: "eth0", SrcIP: "10.0.1.2", SrcMAC: "52:54:00:00:01:02",
+		Routes: []string{"10.20.0.0/16", "10.30.5.0/24", "172.16.0.0/12\r\n"}, Timestamp: time.Now()}
+	close(ch)
+	if err := c.Consume(ch); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, f := range st.NetFacts() {
+		if f.Kind == "route" {
+			got[f.Value] = true
+		}
+	}
+	if len(got) != 3 {
+		t.Fatalf("route facts = %v, want 3", got)
+	}
+	if !got["10.20.0.0/16"] || !got["10.30.5.0/24"] {
+		t.Errorf("route facts = %v, missing advertised prefixes", got)
+	}
+	if !got["172.16.0.0/12"] {
+		t.Errorf("route fact = %v, want the control characters stripped (172.16.0.0/12)", got)
+	}
+}
+
 // TestCorrelatorVendorFromMAC checks the NIC-vendor projection: a known OUI
 // maps to its vendor, while an unknown-OUI host whose MAC is locally
 // administered is flagged as randomized rather than left blank (which would

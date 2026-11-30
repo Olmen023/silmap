@@ -288,14 +288,36 @@ func (m *Memory) WantedIPs() []string {
 	return out
 }
 
-// AddNetFact records a segment-level infrastructure fact.
+// AddNetFact records a segment-level infrastructure fact. Like the per-host
+// lists, each kind is bounded: once a kind already holds maxFactsPerKind
+// distinct values, a NEW value is silently dropped (existing values still
+// dedupe), so a crafted DHCP/RIP flood cannot grow memory without limit.
 func (m *Memory) AddNetFact(kind, value string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if kind != "" && value != "" {
-		m.facts[NetFact{Kind: kind, Value: value}] = true
+	if kind == "" || value == "" {
+		return nil
 	}
+	nf := NetFact{Kind: kind, Value: value}
+	if m.facts[nf] {
+		return nil // already present (dedupe)
+	}
+	if m.countKind(kind) >= maxFactsPerKind {
+		return nil // at the cap: a new value is dropped
+	}
+	m.facts[nf] = true
 	return nil
+}
+
+// countKind returns how many distinct values of kind are already stored.
+func (m *Memory) countKind(kind string) int {
+	n := 0
+	for f := range m.facts {
+		if f.Kind == kind {
+			n++
+		}
+	}
+	return n
 }
 
 // NetFacts returns the infrastructure facts, sorted by kind then value.
@@ -484,6 +506,11 @@ func (m *Memory) Close() error { return nil }
 // flooding distinct names cannot bloat memory or the report. Well above what a
 // real host announces.
 const maxPerHost = 64
+
+// maxFactsPerKind bounds the distinct values stored per infrastructure-fact
+// kind (gateway, dns, route, …), so a crafted DHCP/RIP flood cannot grow memory
+// or the database without limit. Well above what a real segment advertises.
+const maxFactsPerKind = 256
 
 func addUnique(s []string, v string) []string {
 	if v == "" {
