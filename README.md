@@ -3,9 +3,9 @@
 Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
-Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP and STP —
-and correlates it into a host graph, **without ever putting a packet on the
-wire**.
+Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF and
+STP — and correlates it into a host graph, **without ever putting a packet on
+the wire**.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
 > Rules of Engagement file that pins it to specific interfaces and in-scope
@@ -35,12 +35,13 @@ the crashing inputs it has found kept as regression seeds.
 
 ## Features
 
-- Thirteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Fourteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
   CDP also carries the exact platform/model string), HSRP + VRRP (the virtual
-  gateway IP clients route through, Cisco and open-standard), and STP (the
-  spanning-tree root bridge — the core of the switched segment).
+  gateway IP clients route through, Cisco and open-standard), OSPF (router-id,
+  area and authentication mode), and STP (the spanning-tree root bridge — the
+  core of the switched segment).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
   IP TTL and the Windows version in a Browser announcement; independent signals
@@ -103,7 +104,7 @@ the `PacketSource` seam:
 - **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
   (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
 
-Thirteen passive parsers feed the correlator:
+Fourteen passive parsers feed the correlator:
 
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
@@ -124,6 +125,9 @@ Thirteen passive parsers feed the correlator:
   clients route through, Cisco-proprietary and open-standard respectively.
 - **STP** (802.1D Config and 802.1w/MSTP BPDUs) — the spanning-tree root
   bridge, the logical center of the switched segment.
+- **OSPF** (IP proto 89) — OSPFv2 Hello packets leak a router's router-id, area
+  and whether OSPF authentication is off (`none`), cleartext (`simple`) or
+  cryptographic (`crypto`); no/plaintext auth flags a route-injection risk.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS
@@ -202,7 +206,7 @@ sudo ./silmap -roe configs/roe.json -live eth0
 Requires Go 1.26+ (the pinned `modernc.org/sqlite` sets the floor). Live
 capture additionally requires libpcap and a cgo build.
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
-`make demo` (the one-command showcase above, which exercises all thirteen
+`make demo` (the one-command showcase above, which exercises all fourteen
 parsers) and `make fuzz` (fuzz the parsers).
 
 ## Example output

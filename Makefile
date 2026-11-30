@@ -44,7 +44,7 @@ fmt:
 FUZZTIME ?= 10s
 
 fuzz:
-	@for t in ARP MDNS LLMNR NBTNS DHCP Browser SSDP WSD LLDP CDP HSRP VRRP STP; do \
+	@for t in ARP MDNS LLMNR NBTNS DHCP Browser SSDP WSD LLDP CDP HSRP VRRP STP OSPF; do \
 		echo "=== Fuzz$$t ($(FUZZTIME)) ==="; \
 		go test ./internal/sensor/protocols/ -run '^$$' -fuzz "^Fuzz$$t$$" -fuzztime $(FUZZTIME) || exit 1; \
 	done

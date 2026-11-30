@@ -8,7 +8,7 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Added
 
-- **Passive parsers (now thirteen).** Beyond the original ARP, mDNS, LLMNR,
+- **Passive parsers (now fourteen).** Beyond the original ARP, mDNS, LLMNR,
   NBT-NS, DHCP and Windows Browser:
   - **SSDP/UPnP** (UDP 1900) and **WS-Discovery** (UDP 3702) — media servers,
     routers, printers, NAS boxes and IP cameras, classified by device type.
@@ -17,6 +17,10 @@ not yet versioned, so changes are grouped under *Unreleased*.
   - **HSRP** (UDP 1985) and **VRRP** (IP proto 112) — the virtual gateway IP
     clients actually route through.
   - **STP** (802.1D BPDUs) — the spanning-tree root bridge.
+  - **OSPF** (IP proto 89) — OSPFv2 Hello packets leak a router's router-id,
+    area and OSPF authentication mode (`none`/`simple`/`crypto`); only the
+    authentication *type* is recorded, never the key or digest, and no/plaintext
+    auth flags a route-injection risk.
 - **Richer host intelligence.** OS family with multi-signal corroboration
   (DHCP vendor class, mDNS service/device model, Browser Windows version,
   NetBIOS-broadcast TTL); NBT-NS suffix → DC/file-server roles; passive VLAN
@@ -67,6 +71,13 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **WS-Discovery parser panic found by per-parser fuzzing.** `<Types>` was
+  located in a lower-cased copy of the payload and the original sliced with
+  that index; lower-casing changes byte length (an invalid UTF-8 byte becomes
+  the 3-byte U+FFFD), so a crafted frame drove it out of range. Matching now
+  uses ASCII-only, length-preserving helpers, which also fix the same offset
+  slip (no panic, but a mis-cut value) in the SSDP header and mDNS model TXT
+  lookups; the crashing input is kept as a regression seed.
 - **Query vs announcement.** mDNS, SSDP and WS-Discovery attributed a *searched-
   for* service or name to the host doing the searching; now a browse/query only
   records liveness, and identity is taken only from announcements/responses.

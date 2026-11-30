@@ -37,6 +37,7 @@ func fuzzCases(tb testing.TB) []fuzzCase {
 		{name: "hsrp", parser: HSRP{}, seeds: hsrpSeeds(tb)},
 		{name: "vrrp", parser: VRRP{}, seeds: vrrpSeeds(tb)},
 		{name: "stp", parser: STP{}, seeds: stpSeeds(tb)},
+		{name: "ospf", parser: OSPF{}, seeds: ospfSeeds(tb)},
 	}
 }
 
@@ -240,6 +241,14 @@ func vrrpSeeds(tb testing.TB) [][]byte {
 	return [][]byte{serialize(tb, eth, ip, gopacket.Payload(vrrp))}
 }
 
+func ospfSeeds(tb testing.TB) [][]byte {
+	srcMAC, _ := net.ParseMAC("00:1c:73:00:00:05")
+	return [][]byte{
+		ospfFrame(tb, srcMAC, net.IP{10, 0, 0, 2}, ospfHello(0, nil)),
+		ospfFrame(tb, srcMAC, net.IP{10, 0, 0, 3}, ospfHello(1, []byte("s3cr3t!!"))),
+	}
+}
+
 func stpSeeds(tb testing.TB) [][]byte {
 	rootMAC, _ := net.ParseMAC("aa:bb:cc:00:00:01")
 	sendMAC, _ := net.ParseMAC("aa:bb:cc:00:00:02")
@@ -333,3 +342,4 @@ func FuzzCDP(f *testing.F)     { fuzzOne(f, "cdp") }
 func FuzzHSRP(f *testing.F)    { fuzzOne(f, "hsrp") }
 func FuzzVRRP(f *testing.F)    { fuzzOne(f, "vrrp") }
 func FuzzSTP(f *testing.F)     { fuzzOne(f, "stp") }
+func FuzzOSPF(f *testing.F)    { fuzzOne(f, "ospf") }
