@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/gopacket"
@@ -25,8 +26,13 @@ func TestFramesAreValidEthernet(t *testing.T) {
 		if pkt.Layer(layers.LayerTypeEthernet) == nil {
 			t.Errorf("frame %d does not decode as Ethernet", i)
 		}
-		if pkt.ErrorLayer() != nil {
-			t.Errorf("frame %d has a decode error: %v", i, pkt.ErrorLayer().Error())
+		if err := pkt.ErrorLayer(); err != nil {
+			// gopacket has no EIGRP decoder, so the EIGRP Hello's IPv4 payload
+			// (protocol 88) reports "Layer type not currently supported" — that
+			// is a missing decoder, not a malformed frame.
+			if !strings.Contains(err.Error().Error(), "not currently supported") {
+				t.Errorf("frame %d has a decode error: %v", i, err.Error())
+			}
 		}
 	}
 }
@@ -45,6 +51,22 @@ func TestFramesContainOSPFHello(t *testing.T) {
 		return
 	}
 	t.Fatal("no demo frame parsed as an OSPF Hello")
+}
+
+// TestFramesContainEIGRPHello checks the demo capture includes an EIGRP Hello
+// that the real EIGRP parser accepts, so make demo exercises that parser too.
+func TestFramesContainEIGRPHello(t *testing.T) {
+	for i, f := range frames() {
+		ev, ok := (protocols.EIGRP{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
+		if !ok {
+			continue
+		}
+		if want := "eigrp-as-100/auth-none"; ev.Service != want {
+			t.Errorf("frame %d Service = %q, want %q", i, ev.Service, want)
+		}
+		return
+	}
+	t.Fatal("no demo frame parsed as an EIGRP Hello")
 }
 
 // TestFramesContainMNDP checks the demo capture includes a MikroTik MNDP

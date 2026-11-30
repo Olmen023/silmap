@@ -128,6 +128,11 @@ func frames() [][]byte {
 	// STP: the switch announcing itself as the spanning-tree root bridge.
 	out = append(out, stp(mac("00:1b:0d:00:00:03")))
 
+	// EIGRP: the core switch also runs EIGRP, advertising AS 100, its K-values
+	// and hold time, and its IOS/EIGRP release — with no authentication TLV, a
+	// route-injection finding.
+	out = append(out, eigrp(mac("00:1b:0d:00:00:03"), net.IP{10, 0, 0, 3}, 100, 15, 2, 2, 0))
+
 	// MNDP: a MikroTik router (10.0.0.4) broadcasting its identity, exact board
 	// model and RouterOS version — the version maps straight to known
 	// RouterOS/Winbox CVEs.
@@ -440,6 +445,31 @@ func stp(src net.HardwareAddr) []byte {
 	bpdu = append(bpdu, src...)                 // bridge MAC
 	bpdu = append(bpdu, 0x80, 0x01, 0, 0, 0, 0x14, 0, 2, 0, 0xf)
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x80, 0xc2, 0x00, 0x00, 0x00}, EthernetType: layers.EthernetTypeLLC}, gopacket.Payload(append([]byte{0x42, 0x42, 0x03}, bpdu...)))
+}
+
+// eigrpTLV encodes one EIGRP TLV: 2-byte type, 2-byte length (incl. the 4-byte
+// header), then the value.
+func eigrpTLV(typ uint16, val []byte) []byte {
+	out := make([]byte, 4)
+	binary.BigEndian.PutUint16(out[0:], typ)
+	binary.BigEndian.PutUint16(out[2:], uint16(4+len(val)))
+	return append(out, val...)
+}
+
+// eigrp builds an EIGRP Hello (IP proto 88, multicast 224.0.0.10) from a Cisco
+// router advertising its autonomous-system number, K-values/hold time and the
+// IOS/EIGRP release — with no authentication TLV, a route-injection finding.
+func eigrp(src net.HardwareAddr, ip net.IP, asn uint16, iosMajor, iosMinor, tlvMajor, tlvMinor byte) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 2, SrcIP: ip, DstIP: net.IP{224, 0, 0, 10}, Protocol: layers.IPProtocol(88)}
+	b := make([]byte, 20)
+	b[0] = 2 // version 2
+	b[1] = 5 // Hello
+	binary.BigEndian.PutUint16(b[18:20], asn)
+	// Parameters TLV: K1=1, K3=1 (the classic metric weights), hold time 15s.
+	b = append(b, eigrpTLV(0x0001, []byte{1, 0, 1, 0, 0, 0, 0x00, 0x0f})...)
+	// Software version TLV: IOS 15.2, EIGRP TLV version 2.0.
+	b = append(b, eigrpTLV(0x0004, []byte{iosMajor, iosMinor, tlvMajor, tlvMinor})...)
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x0a}, EthernetType: layers.EthernetTypeIPv4}, l3, gopacket.Payload(b))
 }
 
 func llmnrQuery(src net.HardwareAddr, ip net.IP, name string) []byte {

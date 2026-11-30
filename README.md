@@ -4,8 +4,8 @@ Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
 Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF,
-MNDP and STP — and correlates it into a host graph, **without ever putting a
-packet on the wire**.
+EIGRP, MNDP and STP — and correlates it into a host graph, **without ever
+putting a packet on the wire**.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
 > Rules of Engagement file that pins it to specific interfaces and in-scope
@@ -35,14 +35,15 @@ the crashing inputs it has found kept as regression seeds.
 
 ## Features
 
-- Fifteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Sixteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
   CDP also carries the exact platform/model string), HSRP + VRRP (the virtual
   gateway IP clients route through, Cisco and open-standard), OSPF (router-id,
-  area and authentication mode), MNDP (MikroTik routers: identity, exact board
-  model and RouterOS version), and STP (the spanning-tree root bridge — the
-  core of the switched segment).
+  area and authentication mode), EIGRP (autonomous-system number, IOS/EIGRP
+  release and authentication mode), MNDP (MikroTik routers: identity, exact
+  board model and RouterOS version), and STP (the spanning-tree root bridge —
+  the core of the switched segment).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
   IP TTL and the Windows version in a Browser announcement; independent signals
@@ -110,7 +111,7 @@ the `PacketSource` seam:
 - **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
   (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
 
-Fifteen passive parsers feed the correlator:
+Sixteen passive parsers feed the correlator:
 
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
@@ -134,6 +135,10 @@ Fifteen passive parsers feed the correlator:
 - **OSPF** (IP proto 89) — OSPFv2 Hello packets leak a router's router-id, area
   and whether OSPF authentication is off (`none`), cleartext (`simple`) or
   cryptographic (`crypto`); no/plaintext auth flags a route-injection risk.
+- **EIGRP** (IP proto 88) — Cisco EIGRP Hello packets leak a router's
+  autonomous-system number, its IOS/EIGRP release and whether EIGRP
+  authentication is on (`none`/`md5`/`sha256`); only the authentication *type*
+  is recorded, never the key or digest, and `none` flags a route-injection risk.
 - **MNDP** (UDP 5678) — MikroTik Neighbor Discovery Protocol broadcasts leak a
   RouterOS device's identity, exact board model and RouterOS version; the
   version maps straight to known RouterOS/Winbox CVEs.
@@ -215,7 +220,7 @@ sudo ./silmap -roe configs/roe.json -live eth0
 Requires Go 1.26+ (the pinned `modernc.org/sqlite` sets the floor). Live
 capture additionally requires libpcap and a cgo build.
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
-`make demo` (the one-command showcase above, which exercises all fifteen
+`make demo` (the one-command showcase above, which exercises all sixteen
 parsers) and `make fuzz` (fuzz the parsers).
 
 ## Example output
@@ -224,7 +229,7 @@ parsers) and `make fuzz` (fuzz the parsers).
 Passive inventory — 12 host(s)
 10.0.0.1        66:66:66:66:66:66  [vendor=locally administered]
 10.0.0.2        00:00:0c:07:ac:0a  [vendor=HSRP virtual, group 10 role=network-device svc=ospf-area-0.0.0.0/auth-none via=3]
-10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device via=3]
+10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device svc=eigrp-as-100/auth-none via=4]
 10.0.0.4        4c:5e:0c:00:00:04 edge-rtr  [os=network-device(90%) model=RB951Ui-2HnD vendor=MikroTik role=network-device svc=routeros-6.49.10]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
 10.0.0.45       00:17:c8:00:00:45  [svc=printer]

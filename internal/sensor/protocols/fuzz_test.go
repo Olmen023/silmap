@@ -38,6 +38,7 @@ func fuzzCases(tb testing.TB) []fuzzCase {
 		{name: "vrrp", parser: VRRP{}, seeds: vrrpSeeds(tb)},
 		{name: "stp", parser: STP{}, seeds: stpSeeds(tb)},
 		{name: "ospf", parser: OSPF{}, seeds: ospfSeeds(tb)},
+		{name: "eigrp", parser: EIGRP{}, seeds: eigrpSeeds(tb)},
 		{name: "mndp", parser: MNDP{}, seeds: mndpSeeds(tb)},
 	}
 }
@@ -250,6 +251,14 @@ func ospfSeeds(tb testing.TB) [][]byte {
 	}
 }
 
+func eigrpSeeds(tb testing.TB) [][]byte {
+	srcMAC, _ := net.ParseMAC("00:1b:0d:00:00:03")
+	return [][]byte{
+		eigrpFrame(tb, srcMAC, net.IP{10, 0, 0, 3},
+			eigrpHello(100, eigrpParameters(1, 0, 1, 0, 0, 15), eigrpSoftware(15, 2, 2, 0))),
+	}
+}
+
 func mndpSeeds(tb testing.TB) [][]byte {
 	srcMAC, _ := net.ParseMAC("4c:5e:0c:00:00:04")
 	return [][]byte{
@@ -351,4 +360,5 @@ func FuzzHSRP(f *testing.F)    { fuzzOne(f, "hsrp") }
 func FuzzVRRP(f *testing.F)    { fuzzOne(f, "vrrp") }
 func FuzzSTP(f *testing.F)     { fuzzOne(f, "stp") }
 func FuzzOSPF(f *testing.F)    { fuzzOne(f, "ospf") }
+func FuzzEIGRP(f *testing.F)   { fuzzOne(f, "eigrp") }
 func FuzzMNDP(f *testing.F)    { fuzzOne(f, "mndp") }

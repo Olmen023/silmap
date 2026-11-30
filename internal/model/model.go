@@ -26,6 +26,7 @@ const (
 	ProtoVRRP    Protocol = "vrrp"
 	ProtoSTP     Protocol = "stp"
 	ProtoOSPF    Protocol = "ospf"
+	ProtoEIGRP   Protocol = "eigrp"
 	ProtoMNDP    Protocol = "mndp"
 )
 
