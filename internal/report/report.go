@@ -194,7 +194,7 @@ func Summary(w io.Writer, inv Inventory) {
 // a mistyped -format can be rejected before a capture starts rather than after.
 func ValidFormat(name string) bool {
 	switch name {
-	case "text", "json", "md", "markdown", "csv":
+	case "text", "json", "md", "markdown", "csv", "graph", "graphml":
 		return true
 	}
 	return false
@@ -225,8 +225,12 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 		return Markdown(w, inv)
 	case "csv":
 		return CSV(w, hosts)
+	case "graph":
+		return GraphJSON(w, inv)
+	case "graphml":
+		return GraphML(w, inv)
 	default:
-		return fmt.Errorf("unknown output format %q (want text, json, md or csv)", format)
+		return fmt.Errorf("unknown output format %q (want text, json, md, csv, graph or graphml)", format)
 	}
 }
 

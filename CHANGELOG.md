@@ -56,6 +56,14 @@ not yet versioned, so changes are grouped under *Unreleased*.
   verification targets (gofmt/vet/test/`-race`/live-build via the `Makefile`),
   build-version stamping, `.gitattributes`. Tests cover 81–100% of every
   internal package.
+- **Host-graph export for analysis tools.** Two new `-format` values export the
+  correlated host graph as a node-link structure — hosts, queried-but-unseen
+  names, infrastructure/silent/contested IPs and orphan MACs as nodes, and the
+  queried / IP-claim relationships as edges — as GraphML (`graphml`, loadable by
+  Gephi, yEd, Cytoscape and `networkx.read_graphml`) and as node-link JSON
+  (`graph`). Output is deterministic (sorted nodes/edges), and all values taken
+  off the wire are XML-escaped and stripped of XML-1.0-invalid characters, so a
+  crafted hostname cannot corrupt the export.
 
 ### Fixed
 

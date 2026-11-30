@@ -182,11 +182,14 @@ cp configs/roe.example.json configs/roe.json     # edit for your engagement
 # grouped targets summary (DCs, servers, VMs, OS breakdown)
 ./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -summary
 
-# export the inventory (text | json | md | csv) to a file
+# export the inventory (text | json | md | csv | graph | graphml) to a file
 ./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -format csv -o inventory.csv
 
 # engagement-ready Markdown report (host table + infrastructure + conflicts)
 ./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -format md -o inventory.md
+
+# host graph for analysis tools (Gephi, yEd, Cytoscape, networkx)
+./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -format graphml -o inventory.graphml
 
 # a plain target list for the next (authorized) tool, via the JSON output
 ./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -json | jq -r '.hosts[].ip'
@@ -248,7 +251,7 @@ Summary — 11 host(s)
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
 | `-db` | | SQLite file to persist the inventory (default: in-memory) |
 | `-out` | `.` | Directory for the SQLite store and the audit log |
-| `-format` | `text` | Output format: `text`, `json`, `md` or `csv` |
+| `-format` | `text` | Output format: `text`, `json`, `md`, `csv`, `graph` or `graphml` |
 | `-json` | `false` | Shortcut for `-format json` |
 | `-o` | | Write the report to a file instead of stdout |
 | `-summary` | `false` | Print a grouped targets summary after a text report |
