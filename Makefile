@@ -5,7 +5,7 @@ BIN := silmap
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: build test vet fmt fmtcheck cover fuzz live demo check clean
+.PHONY: build test vet fmt fmtcheck cover fuzz lint live demo check clean
 
 # Run the pure-Go verification gates locally (the project has no CI): gofmt
 # cleanliness, go vet, the full test suite and a build. The race detector is
@@ -37,6 +37,17 @@ vet:
 
 fmt:
 	gofmt -l -w .
+
+# Static analysis beyond vet (staticcheck). Kept out of `check` so the default
+# verification works without network-installed tools; if staticcheck is not on
+# PATH, print how to install it and fail.
+lint:
+	@if ! command -v staticcheck >/dev/null 2>&1; then \
+		echo "staticcheck not found on PATH. Install it with:"; \
+		echo "  go install honnef.co/go/tools/cmd/staticcheck@latest"; \
+		exit 1; \
+	fi
+	staticcheck ./...
 
 # Fuzz the parsers (they process untrusted network data) for panics. Each
 # per-protocol Fuzz* target runs in turn, seeded with valid frames; raise

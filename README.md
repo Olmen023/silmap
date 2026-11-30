@@ -255,6 +255,79 @@ Summary — 12 host(s)
   Silent hosts (ARP-requested, unseen): 10.0.0.42
 ```
 
+## Graph export
+
+Two `-format` values export the correlated host graph for analysis tools:
+
+- `-format graphml` — GraphML, loadable by **Gephi**, **yEd**, **Cytoscape** and
+  `networkx.read_graphml`.
+- `-format graph` — node-link JSON (`{"nodes":[...],"edges":[...]}` plus an
+  optional `meta`), with each node's attributes flattened onto the node object.
+
+Both are the same model; only the serialization differs. Output is
+deterministic: nodes are sorted by id and edges by `(source, target, type)`, so
+a given inventory always yields the same graph.
+
+### Node types
+
+Every node also carries a `type` attribute (`n_type` in GraphML). Attributes are
+omitted when empty.
+
+| Type | id pattern | Attributes |
+|------|-----------|------------|
+| `host` | `host:<ip>\|<mac>` | `ip`, `mac`, `hostnames`, `os`, `os_confidence`, `vendor`, `device`, `role`, `domain`, `services`, `sources`, `infra` |
+| `name` | `name:<lowercased name>` | `name`, `high_value` |
+| `ip` | `ip:<ip>` | `ip`, `kind` |
+| `mac` | `mac:<mac>` | _(none)_ |
+
+An `ip` node is materialized only for an address that no host owns but still
+plays a role (`kind` = `gateway`, `dns`, `dhcp-server`, `silent`, `querier`,
+`contested`), or for a contested IP. A `mac` node is materialized only for a
+conflict MAC no host carries.
+
+### Edge types
+
+Edges are directed.
+
+| Type | Direction | Attributes |
+|------|-----------|------------|
+| `queried` | `host` (or `ip:`) → `name:` | _(none)_ |
+| `claims` | `host` (or `mac:`) → `ip:` | `gateway`, `expected` (each `"true"` when set) |
+
+In GraphML the key ids are scoped (`n_` node, `e_` edge, `g_` graph) so they stay
+unique across the document, while `attr.name` is the plain attribute name (e.g.
+key id `n_os_confidence`, `attr.name="os_confidence"`). Values taken off the
+wire are XML-escaped and stripped of XML-1.0-invalid characters (control
+characters other than tab/LF/CR), so a crafted hostname cannot corrupt the
+export.
+
+Hosts that queried WPAD, from the GraphML export:
+
+```python
+import networkx as nx
+G = nx.read_graphml("inventory.graphml")
+wpad = [n for n, d in G.nodes(data=True) if d.get("name", "").lower().removesuffix(".local") == "wpad"]
+print(sorted({u for w in wpad for u, _, d in G.in_edges(w, data=True) if d.get("type") == "queried"}))
+```
+
+## Verification
+
+```sh
+make check   # gofmt, go vet, the full test suite and a build
+make lint    # staticcheck (install it first, see below)
+make fuzz    # one fuzz target per parser; FUZZTIME raises the search budget
+```
+
+`make check` runs locally with no network-installed tools. `make lint` needs
+`staticcheck` on `PATH` — install it with
+`go install honnef.co/go/tools/cmd/staticcheck@latest`. `make fuzz` runs each
+per-parser fuzz target for `FUZZTIME` (default `10s`); any crashing input it
+finds is kept as a regression seed under
+`internal/sensor/protocols/testdata/fuzz/`.
+
+The race detector (`go test -race ./...`) needs cgo and a C toolchain, so it is
+**not** part of `make check`; run it on a cgo-capable machine.
+
 ## Flags
 
 | Flag | Default | Meaning |

@@ -68,10 +68,10 @@ not yet versioned, so changes are grouped under *Unreleased*.
   one to scrutinize. The JSON report carries the expected MACs
   (`expected_macs`), and the host-graph claims edges flag them with
   `expected="true"`.
-- **Tooling.** `make demo` (synthetic showcase capture), `make fuzz`, local
-  verification targets (gofmt/vet/test/`-race`/live-build via the `Makefile`),
-  build-version stamping, `.gitattributes`. Tests cover 81–100% of every
-  internal package.
+- **Tooling.** `make demo` (synthetic showcase capture), per-parser fuzz targets
+  (`make fuzz`), `make lint` (staticcheck), local verification targets
+  (`make check`: gofmt/vet/test/build; `make live`; `-race` needs a cgo
+  toolchain and is run separately), build-version stamping, `.gitattributes`. Tests cover 81–100% of every internal package.
 - **Host-graph export for analysis tools.** Two new `-format` values export the
   correlated host graph as a node-link structure — hosts, queried-but-unseen
   names, infrastructure/silent/contested IPs and orphan MACs as nodes, and the
