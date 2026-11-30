@@ -8,7 +8,7 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Added
 
-- **Passive parsers (now fourteen).** Beyond the original ARP, mDNS, LLMNR,
+- **Passive parsers (now fifteen).** Beyond the original ARP, mDNS, LLMNR,
   NBT-NS, DHCP and Windows Browser:
   - **SSDP/UPnP** (UDP 1900) and **WS-Discovery** (UDP 3702) — media servers,
     routers, printers, NAS boxes and IP cameras, classified by device type.
@@ -21,6 +21,9 @@ not yet versioned, so changes are grouped under *Unreleased*.
     area and OSPF authentication mode (`none`/`simple`/`crypto`); only the
     authentication *type* is recorded, never the key or digest, and no/plaintext
     auth flags a route-injection risk.
+  - **MNDP** (UDP 5678) — MikroTik Neighbor Discovery Protocol broadcasts leak a
+    RouterOS device's identity, exact board model and RouterOS version; the
+    version maps straight to known RouterOS/Winbox CVEs.
 - **Richer host intelligence.** OS family with multi-signal corroboration
   (DHCP vendor class, mDNS service/device model, Browser Windows version,
   NetBIOS-broadcast TTL); NBT-NS suffix → DC/file-server roles; passive VLAN

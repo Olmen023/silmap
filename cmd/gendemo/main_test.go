@@ -47,6 +47,26 @@ func TestFramesContainOSPFHello(t *testing.T) {
 	t.Fatal("no demo frame parsed as an OSPF Hello")
 }
 
+// TestFramesContainMNDP checks the demo capture includes a MikroTik MNDP
+// announcement that the real MNDP parser accepts, so make demo exercises that
+// parser too.
+func TestFramesContainMNDP(t *testing.T) {
+	for i, f := range frames() {
+		ev, ok := (protocols.MNDP{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
+		if !ok {
+			continue
+		}
+		if ev.Hostname != "edge-rtr" {
+			t.Errorf("frame %d Hostname = %q, want edge-rtr", i, ev.Hostname)
+		}
+		if ev.Device != "RB951Ui-2HnD" {
+			t.Errorf("frame %d Device = %q, want RB951Ui-2HnD", i, ev.Device)
+		}
+		return
+	}
+	t.Fatal("no demo frame parsed as MNDP")
+}
+
 // TestWriteProducesReadablePcap writes the demo capture and reads it back with
 // a pcap reader, asserting the packet count round-trips.
 func TestWriteProducesReadablePcap(t *testing.T) {

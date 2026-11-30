@@ -17,6 +17,7 @@ func TestOS(t *testing.T) {
 		{"Darwin/21.6.0", "macOS", 0.7, false},
 		{"MacBookAir", "macOS", 0.7, false},
 		{"udhcp 1.30", "Linux", 0.7, false},
+		{"RouterOS 6.49.10 (long-term)", "network-device", 0.9, false},
 		{"", "", 0, false},
 		{"AcmeThermostat/2", "AcmeThermostat/2", 0.3, true},
 	}

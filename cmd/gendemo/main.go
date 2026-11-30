@@ -128,6 +128,11 @@ func frames() [][]byte {
 	// STP: the switch announcing itself as the spanning-tree root bridge.
 	out = append(out, stp(mac("00:1b:0d:00:00:03")))
 
+	// MNDP: a MikroTik router (10.0.0.4) broadcasting its identity, exact board
+	// model and RouterOS version — the version maps straight to known
+	// RouterOS/Winbox CVEs.
+	out = append(out, mndp(mac("4c:5e:0c:00:00:04"), net.IP{10, 0, 0, 4}, "edge-rtr", "6.49.10 (long-term)", "RB951Ui-2HnD"))
+
 	// IP conflict: a second MAC also claims the gateway 10.0.0.1 (ARP spoofing).
 	// The attacker's MAC (66:...) is locally administered — the U/L bit is set,
 	// a randomized/forged address with no real OUI — which silmap surfaces as a
@@ -262,6 +267,34 @@ func ospf(src net.HardwareAddr, ip, routerID, dr net.IP) []byte {
 	copy(b[36:40], dr.To4())                       // designated router
 	// b[40:44] backup DR 0.0.0.0 left zero.
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x05}, EthernetType: layers.EthernetTypeIPv4}, l3, gopacket.Payload(b))
+}
+
+// mndpTLV encodes one MNDP TLV: 2-byte type, 2-byte length (value only), then
+// the value.
+func mndpTLV(typ uint16, val []byte) []byte {
+	out := make([]byte, 4)
+	binary.BigEndian.PutUint16(out[0:2], typ)
+	binary.BigEndian.PutUint16(out[2:4], uint16(len(val)))
+	return append(out, val...)
+}
+
+// mndp builds a MikroTik Neighbor Discovery Protocol announcement (UDP 5678 to
+// 255.255.255.255) leaking the router's identity, platform, exact board model
+// and RouterOS version.
+func mndp(src net.HardwareAddr, ip net.IP, identity, version, board string) []byte {
+	l3 := &layers.IPv4{Version: 4, TTL: 255, SrcIP: ip, DstIP: net.IP{255, 255, 255, 255}, Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 5678, DstPort: 5678}
+	_ = udp.SetNetworkLayerForChecksum(l3)
+	p := make([]byte, 4) // header + sequence (both ignored)
+	for _, tlv := range [][]byte{
+		mndpTLV(5, []byte(identity)),
+		mndpTLV(7, []byte(version)),
+		mndpTLV(8, []byte("MikroTik")), // platform
+		mndpTLV(12, []byte(board)),
+	} {
+		p = append(p, tlv...)
+	}
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeIPv4}, l3, udp, gopacket.Payload(p))
 }
 
 // cdpTLV encodes one CDP TLV: 2-byte type, 2-byte length (incl. the 4-byte

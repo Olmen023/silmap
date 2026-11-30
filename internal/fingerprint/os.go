@@ -29,6 +29,8 @@ func OS(hint string) (family string, confidence float64) {
 	case strings.Contains(h, "dhcpcd"), strings.Contains(h, "udhcp"),
 		strings.Contains(h, "linux"):
 		return "Linux", 0.7
+	case strings.HasPrefix(h, "routeros"):
+		return "network-device", 0.9
 	}
 	return hint, 0.3
 }

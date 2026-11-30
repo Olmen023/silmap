@@ -3,9 +3,9 @@
 Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
-Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF and
-STP — and correlates it into a host graph, **without ever putting a packet on
-the wire**.
+Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF,
+MNDP and STP — and correlates it into a host graph, **without ever putting a
+packet on the wire**.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
 > Rules of Engagement file that pins it to specific interfaces and in-scope
@@ -35,12 +35,13 @@ the crashing inputs it has found kept as regression seeds.
 
 ## Features
 
-- Fourteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Fifteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
   CDP also carries the exact platform/model string), HSRP + VRRP (the virtual
   gateway IP clients route through, Cisco and open-standard), OSPF (router-id,
-  area and authentication mode), and STP (the spanning-tree root bridge — the
+  area and authentication mode), MNDP (MikroTik routers: identity, exact board
+  model and RouterOS version), and STP (the spanning-tree root bridge — the
   core of the switched segment).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
@@ -104,7 +105,7 @@ the `PacketSource` seam:
 - **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
   (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
 
-Fourteen passive parsers feed the correlator:
+Fifteen passive parsers feed the correlator:
 
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
@@ -128,6 +129,9 @@ Fourteen passive parsers feed the correlator:
 - **OSPF** (IP proto 89) — OSPFv2 Hello packets leak a router's router-id, area
   and whether OSPF authentication is off (`none`), cleartext (`simple`) or
   cryptographic (`crypto`); no/plaintext auth flags a route-injection risk.
+- **MNDP** (UDP 5678) — MikroTik Neighbor Discovery Protocol broadcasts leak a
+  RouterOS device's identity, exact board model and RouterOS version; the
+  version maps straight to known RouterOS/Winbox CVEs.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS
@@ -206,16 +210,17 @@ sudo ./silmap -roe configs/roe.json -live eth0
 Requires Go 1.26+ (the pinned `modernc.org/sqlite` sets the floor). Live
 capture additionally requires libpcap and a cgo build.
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
-`make demo` (the one-command showcase above, which exercises all fourteen
+`make demo` (the one-command showcase above, which exercises all fifteen
 parsers) and `make fuzz` (fuzz the parsers).
 
 ## Example output
 
 ```
-Passive inventory — 11 host(s)
+Passive inventory — 12 host(s)
 10.0.0.1        66:66:66:66:66:66  [vendor=locally administered]
 10.0.0.2        00:00:0c:07:ac:0a  [vendor=Cisco role=network-device svc=ospf-area-0.0.0.0/auth-none via=3]
 10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device via=3]
+10.0.0.4        4c:5e:0c:00:00:04 edge-rtr  [os=network-device(90%) model=RB951Ui-2HnD vendor=MikroTik role=network-device svc=routeros-6.49.10]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
 10.0.0.45       00:17:c8:00:00:45  [svc=printer]
 10.0.0.50       00:03:93:00:00:50 nas.local  [os=Apple(60%) vendor=Apple svc=afp via=2]
@@ -225,12 +230,12 @@ Passive inventory — 11 host(s)
 10.0.0.70       00:14:22:00:00:70 laptop01  [os=Windows(90%) vendor=Dell via=3]
 10.0.1.2        52:54:00:00:01:02  [vendor=QEMU/KVM role=network-device]
 
-Summary — 11 host(s)
+Summary — 12 host(s)
   Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host
-  OS: Apple=1 Linux=1 Windows=3 unknown=6
+  OS: Apple=1 Linux=1 Windows=3 network-device=1 unknown=6
   Domain controllers: (none)
   Servers: 10.0.0.60 FILESRV01 (Dell)
-  Network devices: 10.0.0.2 (Cisco), 10.0.0.3 core-sw, 10.0.1.2 (QEMU/KVM)
+  Network devices: 10.0.0.2 (Cisco), 10.0.0.3 core-sw, 10.0.0.4 edge-rtr (MikroTik), 10.0.1.2 (QEMU/KVM)
   Virtual machines: 10.0.0.20 (VMware), 10.0.1.2 (QEMU/KVM)
   Randomized / locally-administered MACs: 10.0.0.1 (locally administered)
   Gateways: 10.0.0.1, 10.0.1.1
