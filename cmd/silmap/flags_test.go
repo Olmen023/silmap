@@ -1,0 +1,267 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"silmap/internal/model"
+	"silmap/internal/report"
+	"silmap/internal/roe"
+	"silmap/internal/sensor"
+)
+
+// writeROEContent writes an arbitrary ROE document (valid or not) to a temp file.
+func writeROEContent(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "roe.json")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestRunROEFailures: any ROE that fails to load or validate must make run()
+// fail before a source is built, and nothing may be captured or audited.
+func TestRunROEFailures(t *testing.T) {
+	const ok = `"engagement":"E","operator":"o","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30`
+	cases := []struct {
+		name, content, want string
+	}{
+		{"expired", `{` + ok + `,"expires_at":"2000-01-01T00:00:00Z"}`, "expired"},
+		{"invalid json", `{not json`, "parse roe"},
+		{"trailing data", `{` + ok + `,"expires_at":"2099-12-31T23:59:59Z"} {}`, "trailing data"},
+		{"no interfaces", `{"engagement":"E","operator":"o","interfaces":[],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`, "interface"},
+		{"bad cidr", `{"engagement":"E","operator":"o","interfaces":["eth0"],"in_scope_cidrs":["nope"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`, "in_scope_cidr"},
+		{"zero minutes", `{"engagement":"E","operator":"o","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":0,"expires_at":"2099-12-31T23:59:59Z"}`, "max_capture_minutes"},
+	}
+	pcap := writeDemoPcap(t)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			outDir, outFile := t.TempDir(), filepath.Join(t.TempDir(), "o.json")
+			err := run(options{roePath: writeROEContent(t, c.content), pcapPath: pcap, iface: "eth0", format: "json", outFile: outFile, outDir: outDir})
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, c.want)
+			}
+			if _, e := os.Stat(filepath.Join(outDir, "silmap-audit.jsonl")); e == nil {
+				t.Error("audit log created although the ROE was rejected")
+			}
+			if _, e := os.Stat(outFile); e == nil {
+				t.Error("report written although the ROE was rejected")
+			}
+		})
+	}
+}
+
+// TestRunUnknownFormatMessage: the error names the bad format and lists the valid ones.
+func TestRunUnknownFormatMessage(t *testing.T) {
+	err := run(options{roePath: writeROE(t), iface: "eth0", format: "xml", outDir: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), `"xml"`) || !strings.Contains(err.Error(), "graphml") {
+		t.Fatalf("err = %v, want it to name xml and list the valid formats", err)
+	}
+}
+
+// TestRunValidFormatsAccepted: every documented format renders via -o.
+func TestRunValidFormatsAccepted(t *testing.T) {
+	r, p := writeROE(t), writeDemoPcap(t)
+	for _, f := range []string{"text", "json", "md", "csv", "graph", "graphml"} {
+		out := filepath.Join(t.TempDir(), "o")
+		if err := run(options{roePath: r, pcapPath: p, iface: "eth0", format: f, outFile: out, outDir: t.TempDir()}); err != nil {
+			t.Errorf("format %s: %v", f, err)
+			continue
+		}
+		if fi, err := os.Stat(out); err != nil || fi.Size() == 0 {
+			t.Errorf("format %s: output missing or empty (%v)", f, err)
+		}
+	}
+}
+
+// TestRunWritesAuditLog: a successful run leaves its audit log in outDir.
+func TestRunWritesAuditLog(t *testing.T) {
+	outDir := t.TempDir()
+	o := options{roePath: writeROE(t), pcapPath: writeDemoPcap(t), iface: "eth0", format: "json", outFile: filepath.Join(t.TempDir(), "o.json"), outDir: outDir}
+	if err := run(o); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "silmap-audit.jsonl")); err != nil {
+		t.Errorf("audit log not created: %v", err)
+	}
+}
+
+// TestRunOutDirMissing: an unusable output dir (audit log cannot be opened) is an error.
+func TestRunOutDirMissing(t *testing.T) {
+	o := options{roePath: writeROE(t), iface: "eth0", format: "json", outDir: filepath.Join(t.TempDir(), "no", "such")}
+	if err := run(o); err == nil {
+		t.Error("run with a nonexistent -out dir should fail")
+	}
+}
+
+// TestRunOutputFileUncreatable: emit's os.Create failure propagates out of run.
+func TestRunOutputFileUncreatable(t *testing.T) {
+	o := options{roePath: writeROE(t), pcapPath: writeDemoPcap(t), iface: "eth0", format: "json",
+		outFile: filepath.Join(t.TempDir(), "missing-dir", "o.json"), outDir: t.TempDir()}
+	if err := run(o); err == nil {
+		t.Error("run with an uncreatable -o path should fail")
+	}
+}
+
+// TestRunBadDBPath: a database path that cannot be opened is an error, not a silent in-memory fallback.
+func TestRunBadDBPath(t *testing.T) {
+	o := options{roePath: writeROE(t), iface: "eth0", format: "json", outDir: t.TempDir(),
+		dbPath: filepath.Join(t.TempDir(), "missing-dir", "x.sqlite")}
+	if err := run(o); err == nil {
+		t.Error("run with an unopenable -db should fail")
+	}
+}
+
+// TestRunMissingPcapWarns: a missing capture file does not abort; the source
+// error surfaces as a warning and the report is empty (not mistaken for success silently).
+func TestRunMissingPcapWarns(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "o.json")
+	var err error
+	stderr := captureStderr(t, func() {
+		err = run(options{roePath: writeROE(t), pcapPath: filepath.Join(t.TempDir(), "nope.pcap"), iface: "eth0", format: "json", outFile: outFile, outDir: t.TempDir()})
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(stderr, "capture source error") {
+		t.Errorf("stderr lacks the capture-source warning:\n%s", stderr)
+	}
+	b, _ := os.ReadFile(outFile)
+	var inv struct {
+		Hosts []struct{ IP string } `json:"hosts"`
+	}
+	if err := json.Unmarshal(b, &inv); err != nil || len(inv.Hosts) != 0 {
+		t.Errorf("want valid empty report, got err=%v hosts=%v", err, inv.Hosts)
+	}
+}
+
+// TestRunLiveUnavailable: -live on a build without linux+cgo fails and nothing is audited.
+func TestRunLiveUnavailable(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("live capture may be available on linux+cgo builds")
+	}
+	outDir := t.TempDir()
+	err := run(options{roePath: writeROE(t), live: "eth0", iface: "eth0", format: "json", outDir: outDir})
+	if err == nil || !strings.Contains(err.Error(), "live capture requires") {
+		t.Fatalf("err = %v, want the live-capture-unavailable error", err)
+	}
+	if _, e := os.Stat(filepath.Join(outDir, "silmap-audit.jsonl")); e == nil {
+		t.Error("audit log created although the source failed to build")
+	}
+}
+
+// TestBuildSource covers the three backends' selection (live is checked above).
+func TestBuildSource(t *testing.T) {
+	var src sensor.PacketSource
+	var err error
+	captureStderr(t, func() {
+		src, err = buildSource("", "", "eth0")
+	})
+	if err != nil || src == nil {
+		t.Fatalf("stub source: %v, %v", src, err)
+	}
+	src.Close()
+
+	captureStderr(t, func() {
+		src, err = buildSource("", writeDemoPcap(t), "eth0")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := src.(*sensor.PcapFileSource); !ok {
+		t.Errorf("pcap path gave %T, want *sensor.PcapFileSource", src)
+	}
+	src.Close()
+
+	// -live takes precedence over -pcap: with both set, a live failure is reported
+	// rather than silently falling back to the file.
+	if runtime.GOOS != "linux" {
+		if _, err := buildSource("eth0", writeDemoPcap(t), "eth0"); err == nil {
+			t.Error("-live must win over -pcap and fail on a non-live build")
+		}
+	}
+}
+
+// TestStartActiveSweepRequiresLive: -active-arp without -live is refused before any transmit setup.
+func TestStartActiveSweepRequiresLive(t *testing.T) {
+	r, err := roe.Load(writeROE(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, err := sensor.NewAuditLog(filepath.Join(t.TempDir(), "a.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Close()
+	err = startActiveSweep(context.Background(), r, options{activeARP: true}, audit)
+	if err == nil || !strings.Contains(err.Error(), "-live") {
+		t.Errorf("err = %v, want one requiring -live", err)
+	}
+}
+
+// TestProtoBreakdown: stable, sorted one-line summary; empty for no events.
+func TestProtoBreakdown(t *testing.T) {
+	cases := []struct {
+		name string
+		in   map[model.Protocol]uint64
+		want string
+	}{
+		{"nil", nil, ""},
+		{"empty", map[model.Protocol]uint64{}, ""},
+		{"sorted", map[model.Protocol]uint64{"mdns": 2, "arp": 3, "dhcp": 1}, "arp:3 dhcp:1 mdns:2"},
+	}
+	for _, c := range cases {
+		if got := protoBreakdown(c.in); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestBuildStore: in-memory by default, SQLite file when a path is given, error on a bad path.
+func TestBuildStore(t *testing.T) {
+	st, err := buildStore("")
+	if err != nil || st == nil {
+		t.Fatalf("memory store: %v", err)
+	}
+	st.Close()
+
+	db := filepath.Join(t.TempDir(), "x.sqlite")
+	captureStderr(t, func() { st, err = buildStore(db) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if _, err := os.Stat(db); err != nil {
+		t.Errorf("db file not created: %v", err)
+	}
+
+	if _, err := buildStore(filepath.Join(t.TempDir(), "missing", "x.sqlite")); err == nil {
+		t.Error("buildStore with an unopenable path should fail")
+	}
+}
+
+// TestEmitToFileAndErrors: emit writes the rendered report to -o, and an
+// unknown format surfaces the renderer's error.
+func TestEmitToFileAndErrors(t *testing.T) {
+	meta := report.Meta{Tool: "silmap test", Engagement: "E-EMIT", Operator: "op"}
+	out := filepath.Join(t.TempDir(), "emit.json")
+	if err := emit(options{format: "json", outFile: out}, meta, nil, nil, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "E-EMIT") {
+		t.Errorf("emitted report lacks the engagement metadata:\n%s", b)
+	}
+	if err := emit(options{format: "xml", outFile: filepath.Join(t.TempDir(), "x")}, meta, nil, nil, nil, nil, nil); err == nil {
+		t.Error("emit with an unknown format should error")
+	}
+}
