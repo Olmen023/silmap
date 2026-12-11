@@ -29,7 +29,7 @@ func TestSafeDecodeRecovers(t *testing.T) {
 }
 
 func allParsers() []sensor.Parser {
-	return []sensor.Parser{ARP{}, MDNS{}, LLMNR{}, NBTNS{}, DHCP{}, Browser{}, SSDP{}, WSD{}, LLDP{}, CDP{}, HSRP{}, VRRP{}, STP{}, OSPF{}, EIGRP{}, MNDP{}, RIP{}}
+	return []sensor.Parser{ARP{}, MDNS{}, LLMNR{}, NBTNS{}, DHCP{}, Browser{}, SSDP{}, WSD{}, LLDP{}, CDP{}, HSRP{}, VRRP{}, STP{}, OSPF{}, EIGRP{}, MNDP{}, RIP{}, DTP{}}
 }
 
 // TestParsersDoNotPanicOnMalformedInput feeds truncated and garbage frames to

@@ -29,8 +29,11 @@ func TestFramesAreValidEthernet(t *testing.T) {
 		if err := pkt.ErrorLayer(); err != nil {
 			// gopacket has no EIGRP decoder, so the EIGRP Hello's IPv4 payload
 			// (protocol 88) reports "Layer type not currently supported" — that
-			// is a missing decoder, not a malformed frame.
-			if !strings.Contains(err.Error().Error(), "not currently supported") {
+			// is a missing decoder, not a malformed frame. Likewise gopacket has
+			// no decoder for the DTP SNAP protocol 0x2004 (8196), reported as
+			// "Unable to decode EthernetType 8196".
+			msg := err.Error().Error()
+			if !strings.Contains(msg, "not currently supported") && !strings.Contains(msg, "Unable to decode EthernetType 8196") {
 				t.Errorf("frame %d has a decode error: %v", i, err.Error())
 			}
 		}
@@ -104,6 +107,22 @@ func TestFramesContainRIPResponse(t *testing.T) {
 		return
 	}
 	t.Fatal("no demo frame parsed as a RIP v2 response")
+}
+
+// TestFramesContainDTP checks the demo capture includes a Cisco DTP frame that
+// the real DTP parser accepts, so make demo exercises that parser too.
+func TestFramesContainDTP(t *testing.T) {
+	for i, f := range frames() {
+		ev, ok := (protocols.DTP{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
+		if !ok {
+			continue
+		}
+		if want := "dtp-desirable/access"; ev.Service != want {
+			t.Errorf("frame %d Service = %q, want %q", i, ev.Service, want)
+		}
+		return
+	}
+	t.Fatal("no demo frame parsed as DTP")
 }
 
 // TestWriteProducesReadablePcap writes the demo capture and reads it back with

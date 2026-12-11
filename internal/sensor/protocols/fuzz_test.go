@@ -41,6 +41,7 @@ func fuzzCases(tb testing.TB) []fuzzCase {
 		{name: "eigrp", parser: EIGRP{}, seeds: eigrpSeeds(tb)},
 		{name: "mndp", parser: MNDP{}, seeds: mndpSeeds(tb)},
 		{name: "rip", parser: RIP{}, seeds: ripSeeds(tb)},
+		{name: "dtp", parser: DTP{}, seeds: dtpSeeds(tb)},
 	}
 }
 
@@ -277,6 +278,24 @@ func ripSeeds(tb testing.TB) [][]byte {
 	}
 }
 
+func dtpSeeds(tb testing.TB) [][]byte {
+	srcMAC, _ := net.ParseMAC("00:1b:0d:00:00:03")
+	full := dtpBody(
+		cdpTLV(0x0001, []byte("LAB")),
+		cdpTLV(0x0002, []byte{0x03}),
+		cdpTLV(0x0003, []byte{0xa5}),
+		cdpTLV(0x0004, srcMAC),
+	)
+	trunk := dtpBody(
+		cdpTLV(0x0001, []byte("LAB\x00\x00\x00\x00\x00")),
+		cdpTLV(0x0002, []byte{0x81}),
+	)
+	return [][]byte{
+		dtpFrame(tb, srcMAC, 0x2004, full),
+		dtpFrame(tb, srcMAC, 0x2004, trunk),
+	}
+}
+
 func stpSeeds(tb testing.TB) [][]byte {
 	rootMAC, _ := net.ParseMAC("aa:bb:cc:00:00:01")
 	sendMAC, _ := net.ParseMAC("aa:bb:cc:00:00:02")
@@ -374,3 +393,4 @@ func FuzzOSPF(f *testing.F)    { fuzzOne(f, "ospf") }
 func FuzzEIGRP(f *testing.F)   { fuzzOne(f, "eigrp") }
 func FuzzMNDP(f *testing.F)    { fuzzOne(f, "mndp") }
 func FuzzRIP(f *testing.F)     { fuzzOne(f, "rip") }
+func FuzzDTP(f *testing.F)     { fuzzOne(f, "dtp") }

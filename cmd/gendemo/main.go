@@ -138,6 +138,11 @@ func frames() [][]byte {
 	// route-injection finding.
 	out = append(out, eigrp(mac("00:1b:0d:00:00:03"), net.IP{10, 0, 0, 3}, 100, 15, 2, 2, 0))
 
+	// DTP: an access port of the core switch left in desirable mode, offering
+	// to negotiate a trunk with anyone (switch spoofing / VLAN hopping) and
+	// leaking its VTP domain "LAB".
+	out = append(out, dtp(mac("00:1b:0d:00:00:03"), "LAB", 0x03, 0xa5))
+
 	// MNDP: a MikroTik router (10.0.0.4) broadcasting its identity, exact board
 	// model and RouterOS version — the version maps straight to known
 	// RouterOS/Winbox CVEs.
@@ -329,6 +334,20 @@ func cdp(src net.HardwareAddr, mgmt net.IP, devID, platform string, vlan uint16)
 	body = append(body, cdpTLV(0x000a, []byte{byte(vlan >> 8), byte(vlan)})...)
 	// LLC/SNAP: AA AA 03, OUI 00:00:0c, protocol 0x2000 (CDP).
 	payload := append([]byte{0xAA, 0xAA, 0x03, 0x00, 0x00, 0x0C, 0x20, 0x00}, body...)
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x0c, 0xcc, 0xcc, 0xcc}, EthernetType: layers.EthernetTypeLLC}, gopacket.Payload(payload))
+}
+
+// dtp builds an 802.3/LLC/SNAP Cisco DTP frame (SNAP 0x2004) carrying the VTP
+// domain, the status byte (admin mode + trunk bit), the DTP type and the
+// sender's own MAC as the neighbor TLV. DTP TLVs share CDP's encoding.
+func dtp(src net.HardwareAddr, domain string, status, typ byte) []byte {
+	body := []byte{0x01} // version 1
+	body = append(body, cdpTLV(0x0001, []byte(domain))...)
+	body = append(body, cdpTLV(0x0002, []byte{status})...)
+	body = append(body, cdpTLV(0x0003, []byte{typ})...)
+	body = append(body, cdpTLV(0x0004, src)...)
+	// LLC/SNAP: AA AA 03, OUI 00:00:0c, protocol 0x2004 (DTP).
+	payload := append([]byte{0xAA, 0xAA, 0x03, 0x00, 0x00, 0x0C, 0x20, 0x04}, body...)
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x0c, 0xcc, 0xcc, 0xcc}, EthernetType: layers.EthernetTypeLLC}, gopacket.Payload(payload))
 }
 
