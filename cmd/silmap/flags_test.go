@@ -118,13 +118,52 @@ func TestRunBadDBPath(t *testing.T) {
 	}
 }
 
-// TestRunMissingPcapWarns: a missing capture file does not abort; the source
-// error surfaces as a warning and the report is empty (not mistaken for success silently).
-func TestRunMissingPcapWarns(t *testing.T) {
+// TestRunUnreadablePcapFails: a capture file that yields no frame (missing or
+// not a pcap) is an error, and no report is written: an empty report would be
+// mistaken for a quiet segment.
+func TestRunUnreadablePcapFails(t *testing.T) {
+	garbage := filepath.Join(t.TempDir(), "garbage.pcap")
+	if err := os.WriteFile(garbage, []byte("not a pcap file at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]string{
+		"missing": filepath.Join(t.TempDir(), "nope.pcap"),
+		"garbage": garbage,
+	} {
+		t.Run(name, func(t *testing.T) {
+			outFile := filepath.Join(t.TempDir(), "o.json")
+			var err error
+			captureStderr(t, func() {
+				err = run(options{roePath: writeROE(t), pcapPath: p, iface: "eth0", format: "json", outFile: outFile, outDir: t.TempDir()})
+			})
+			if err == nil || !strings.Contains(err.Error(), "no frame read") {
+				t.Fatalf("err = %v, want the no-frame capture error", err)
+			}
+			if _, e := os.Stat(outFile); e == nil {
+				t.Error("report written although nothing was read")
+			}
+		})
+	}
+}
+
+// TestRunTruncatedPcapWarns: a capture cut short after some frames keeps the
+// results read so far and warns that they may be incomplete.
+func TestRunTruncatedPcapWarns(t *testing.T) {
+	b, err := os.ReadFile(writeDemoPcap(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The demo capture holds one record after the 24-byte file header: append a
+	// copy of it, cut short, so one whole frame is read before the error.
+	rec := b[24:]
+	data := append(append([]byte{}, b...), rec[:len(rec)-5]...)
+	cut := filepath.Join(t.TempDir(), "cut.pcap")
+	if err := os.WriteFile(cut, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	outFile := filepath.Join(t.TempDir(), "o.json")
-	var err error
 	stderr := captureStderr(t, func() {
-		err = run(options{roePath: writeROE(t), pcapPath: filepath.Join(t.TempDir(), "nope.pcap"), iface: "eth0", format: "json", outFile: outFile, outDir: t.TempDir()})
+		err = run(options{roePath: writeROE(t), pcapPath: cut, iface: "eth0", format: "json", outFile: outFile, outDir: t.TempDir()})
 	})
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -132,12 +171,12 @@ func TestRunMissingPcapWarns(t *testing.T) {
 	if !strings.Contains(stderr, "capture source error") {
 		t.Errorf("stderr lacks the capture-source warning:\n%s", stderr)
 	}
-	b, _ := os.ReadFile(outFile)
+	out, _ := os.ReadFile(outFile)
 	var inv struct {
 		Hosts []struct{ IP string } `json:"hosts"`
 	}
-	if err := json.Unmarshal(b, &inv); err != nil || len(inv.Hosts) != 0 {
-		t.Errorf("want valid empty report, got err=%v hosts=%v", err, inv.Hosts)
+	if err := json.Unmarshal(out, &inv); err != nil || len(inv.Hosts) == 0 {
+		t.Errorf("want the hosts read before the cut, got err=%v hosts=%v", err, inv.Hosts)
 	}
 }
 
@@ -202,6 +241,22 @@ func TestStartActiveSweepRequiresLive(t *testing.T) {
 	err = startActiveSweep(context.Background(), r, options{activeARP: true}, audit)
 	if err == nil || !strings.Contains(err.Error(), "-live") {
 		t.Errorf("err = %v, want one requiring -live", err)
+	}
+}
+
+// TestRunActiveARPWithoutLive: run() refuses -active-arp on a pcap run, writes
+// no report, and returns (the correlator is not started before the check).
+func TestRunActiveARPWithoutLive(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "o.json")
+	var err error
+	captureStderr(t, func() {
+		err = run(options{roePath: writeROE(t), pcapPath: writeDemoPcap(t), iface: "eth0", format: "json", outFile: outFile, outDir: t.TempDir(), activeARP: true})
+	})
+	if err == nil || !strings.Contains(err.Error(), "-live") {
+		t.Fatalf("err = %v, want one requiring -live", err)
+	}
+	if _, e := os.Stat(outFile); e == nil {
+		t.Error("report written although -active-arp was refused")
 	}
 }
 

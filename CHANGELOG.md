@@ -92,6 +92,11 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **Unreadable capture file fails instead of reporting an empty segment.** A
+  `-pcap` that yields no frame (missing, unreadable or not a pcap) now exits
+  non-zero with no report; a capture cut short after some frames still warns
+  and keeps what was read. Also, a refused `-active-arp` no longer leaves the
+  correlator goroutine blocked: the sweep is checked before it starts.
 - **WS-Discovery parser panic found by per-parser fuzzing.** `<Types>` was
   located in a lower-cased copy of the payload and the original sliced with
   that index; lower-casing changes byte length (an invalid UTF-8 byte becomes

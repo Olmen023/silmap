@@ -137,15 +137,19 @@ func run(o options) error {
 	ctx, cancel := context.WithDeadline(ctx, r.CaptureDeadline(time.Now()))
 	defer cancel()
 
-	corr := core.New(st)
-	errc := make(chan error, 1)
-	go func() { errc <- corr.Consume(s.Events()) }()
-
+	// Start the (opt-in) active sweep before the correlator: if the sweep is
+	// refused, run returns without leaving a Consume goroutine blocked on an
+	// event channel that s.Run would never close. The capture handle is already
+	// open, so replies elicited before s.Run starts are buffered, not lost.
 	if o.activeARP {
 		if err := startActiveSweep(ctx, r, o, audit); err != nil {
 			return err
 		}
 	}
+
+	corr := core.New(st)
+	errc := make(chan error, 1)
+	go func() { errc <- corr.Consume(s.Events()) }()
 
 	if err := s.Run(ctx); err != nil {
 		return err
@@ -160,10 +164,14 @@ func run(o options) error {
 	if b := protoBreakdown(st2.ByProtocol); b != "" {
 		fmt.Fprintf(os.Stderr, "silmap: by protocol: %s\n", b)
 	}
-	// Surface a capture read error (e.g. a truncated or corrupt pcap) as a
-	// warning: the results so far still stand, but the operator should know the
-	// capture was incomplete rather than mistake it for an empty segment.
+	// A capture read error with no frame read at all (missing, unreadable or
+	// non-pcap file) is a failure: an empty report would look like a quiet
+	// segment. After at least one frame (e.g. a truncated pcap) it is a warning:
+	// the results so far still stand, but the capture was incomplete.
 	if cerr := src.Close(); cerr != nil {
+		if st2.Frames == 0 {
+			return fmt.Errorf("capture source error, no frame read: %w", cerr)
+		}
 		fmt.Fprintf(os.Stderr, "silmap: warning: capture source error (results may be incomplete): %v\n", cerr)
 	}
 
