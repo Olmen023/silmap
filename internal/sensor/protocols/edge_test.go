@@ -8,6 +8,7 @@ package protocols
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -1072,8 +1073,8 @@ func edgeNBNSAnswer(name string, suffix byte, rrType uint16, ips ...net.IP) []by
 func TestEdgeNBTNSResponseOwnership(t *testing.T) {
 	self := net.IP{10, 9, 0, 5}
 	other := net.IP{10, 9, 0, 77}
-	neg := edgeNBNSAnswer("PC9", 0x00, 0x0020, other)
-	neg[3] |= 0x03 // RCODE NAM_ERR
+	neg := edgeNBNSAnswer("PC9", 0x00, 0x0020, self) // own IP: only RCODE rejects it
+	neg[3] |= 0x03                                   // RCODE NAM_ERR
 	cases := []struct {
 		name    string
 		payload []byte
@@ -1083,7 +1084,10 @@ func TestEdgeNBTNSResponseOwnership(t *testing.T) {
 		{"owner answers for itself", edgeNBNSAnswer("PC9", 0x00, 0x0020, self), "PC9", "nbt-ns announce PC9<00>"},
 		{"multi-homed owner", edgeNBNSAnswer("PC9", 0x20, 0x0020, other, self), "PC9", "nbt-ns announce PC9<20>"},
 		{"WINS answers for another host", edgeNBNSAnswer("PC9", 0x00, 0x0020, other), "", "nbt-ns response PC9<00>"},
-		{"node status from the host", edgeNBNSAnswer("PC9", 0x00, 0x0021), "PC9", "nbt-ns announce PC9<00>"},
+		// nbtstat -A: the wildcard "*" is queried; the name comes from the table.
+		{"node status from the host", edgeNBStat("*", edgeNBStatEntry("CORP", 0x00, 0x8000), edgeNBStatEntry("PC9", 0x20, 0), edgeNBStatEntry("PC9", 0x00, 0)), "PC9", "nbt-ns announce PC9<00>"},
+		{"node status without a unique <00>", edgeNBStat("*", edgeNBStatEntry("CORP", 0x00, 0x8000)), "", "nbt-ns response *<00>"},
+		{"answer with a NetBIOS scope", edgeNBNSScoped("PC9", self), "PC9", "nbt-ns announce PC9<00>"},
 		{"negative answer", neg, "", "nbt-ns response PC9<00>"},
 		{"registration response", edgeNBNS(0x8000|5<<11, "PC9", 0x00), "", "nbt-ns response PC9<00>"},
 		{"truncated answer", edgeNBNSAnswer("PC9", 0x00, 0x0020, self)[:50], "", "nbt-ns response PC9<00>"},
@@ -1101,4 +1105,37 @@ func TestEdgeNBTNSResponseOwnership(t *testing.T) {
 			t.Errorf("%s: non-owner got domain=%q role=%q service=%q", c.name, ev.Domain, ev.Role, ev.Service)
 		}
 	}
+}
+
+// edgeNBStatEntry is one 18-byte NBSTAT node-name-table entry.
+func edgeNBStatEntry(name string, suffix byte, flags uint16) []byte {
+	e := make([]byte, 18)
+	copy(e, []byte(fmt.Sprintf("%-15s", name)))
+	e[15] = suffix
+	binary.BigEndian.PutUint16(e[16:], flags)
+	return e
+}
+
+// edgeNBStat builds a node-status (NBSTAT) answer for the queried name q
+// whose RDATA is the given name-table entries.
+func edgeNBStat(q string, entries ...[]byte) []byte {
+	p := edgeNBNSAnswer(q, 0x00, 0x0021)
+	p = p[:len(p)-2] // drop the empty RDLENGTH; rebuild with the table
+	rd := []byte{byte(len(entries))}
+	for _, e := range entries {
+		rd = append(rd, e...)
+	}
+	p = binary.BigEndian.AppendUint16(p, uint16(len(rd)))
+	return append(p, rd...)
+}
+
+// edgeNBNSScoped is a positive answer for name<00> listing ip, with the
+// NetBIOS scope "corp" after the encoded name.
+func edgeNBNSScoped(name string, ip net.IP) []byte {
+	p := []byte{0x00, 0x01, 0x85, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00}
+	p = append(p, 0x20)
+	p = append(p, encodeNB(name, 0x00)...)
+	p = append(p, 4, 'c', 'o', 'r', 'p', 0x00)
+	p = append(p, 0x00, 0x20, 0x00, 0x01, 0x00, 0x00, 0x0e, 0x10, 0x00, 0x06, 0x00, 0x00)
+	return append(p, ip.To4()...)
 }

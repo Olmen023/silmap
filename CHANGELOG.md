@@ -130,7 +130,13 @@ not yet versioned, so changes are grouped under *Unreleased*.
   an NBT-NS response makes its sender the name's owner only when it is a
   positive answer listing the sender's own IP or a node-status reply: a WINS
   server answering for other hosts was taken for each of them (hostname,
-  domain controller, file server).
+  domain controller, file server). A node-status reply (`nbtstat -A`) now
+  names the host from its name table (the first unique `<00>` name) instead of
+  recording the queried wildcard `*` as its hostname, and NetBIOS scope IDs
+  are skipped. A broadcast-mode owner defending its name with a negative
+  registration response is not attributed; it has normally registered the
+  name already. A self-closing WSD `<a:Types/>` (with or without a space) has
+  no content.
 
 - **Unreadable capture file fails instead of reporting an empty segment.** A
   `-pcap` that yields no frame (missing, unreadable or not a pcap) now exits

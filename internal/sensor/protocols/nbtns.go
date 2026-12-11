@@ -58,13 +58,23 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		SrcMAC:    mac,
 		TTL:       ttl,
 	}
+	owner, statName := false, ""
+	if response {
+		owner, statName = nbnsOwnerAnswer(p, ip)
+	}
+	if statName != "" {
+		// A node-status answer: its queried name is usually "*", so report
+		// the host's own <00> name from the answer's name table.
+		name, suffix = statName, 0x00
+		label = fmt.Sprintf("%s<%02x>", name, suffix)
+	}
 	switch {
 	case opcode == 6:
 		// Name release (RFC 1002), request or response: the owner gives the
 		// name up, so it is neither a query nor a name the host still holds.
 		// Keep only the live host (IP/MAC); attribute no name.
 		ev.Summary = "nbt-ns release " + label
-	case response && !nbnsOwnerAnswer(p, ip):
+	case response && !owner:
 		// A response that does not come from the name's owner: a WINS server
 		// answering a query or a registration (positive, negative or WACK)
 		// names some other host, so attribute nothing but the live host.
@@ -110,37 +120,61 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 // record lists the sender's own IP srcIP, or a node-status (NBSTAT) answer,
 // which only the queried host itself gives. Anything else — registration
 // responses, WACKs, negative answers, or an answer naming other addresses (a
-// WINS server answering for a host) — is not the owner's. The answer record
-// must carry the full encoded name (12+34 bytes) as Windows and Samba send it;
-// a layout this does not recognise is treated as not the owner's.
-func nbnsOwnerAnswer(p []byte, srcIP string) bool {
+// WINS server answering for a host) — is not the owner's. A layout this does
+// not recognise is treated as not the owner's.
+//
+// For NBSTAT the queried name is usually the wildcard "*", so the host's own
+// name is taken from the answer's node name table instead: statName is its
+// first unique (non-group) <00> workstation name, and an NBSTAT answer
+// without one is not attributed.
+func nbnsOwnerAnswer(p []byte, srcIP string) (owner bool, statName string) {
 	opcode := byte((binary.BigEndian.Uint16(p[2:4]) >> 11) & 0xF)
 	rcode := p[3] & 0x0F
 	if opcode != 0 || rcode != 0 || binary.BigEndian.Uint16(p[6:8]) == 0 {
-		return false // not a positive query answer (ANCOUNT == 0)
+		return false, "" // not a positive query answer (ANCOUNT == 0)
 	}
-	const rr = 12 + 34 // answer RR after the 34-byte encoded name
-	if len(p) < rr+10 || p[rr-1] != 0 {
-		return false
+	// Skip the answer's name: the 32-byte encoded label plus any NetBIOS
+	// scope labels, up to the terminating zero.
+	rr := 12
+	for rr < len(p) && p[rr] != 0 {
+		if p[rr]&0xC0 != 0 {
+			return false, "" // compressed name: not a layout owners send
+		}
+		rr += 1 + int(p[rr])
 	}
-	switch binary.BigEndian.Uint16(p[rr : rr+2]) {
-	case 0x0021: // NBSTAT: the queried host answers for itself
-		return true
-	case 0x0020: // NB: flags(2) + IPv4(4) per address
-	default:
-		return false
+	rr++ // the terminating zero
+	if rr+10 > len(p) {
+		return false, ""
 	}
 	rdlen := int(binary.BigEndian.Uint16(p[rr+8 : rr+10]))
 	rdata := p[rr+10:]
 	if rdlen < len(rdata) {
 		rdata = rdata[:rdlen]
 	}
-	for i := 0; i+6 <= len(rdata); i += 6 {
-		if net.IP(rdata[i+2:i+6]).String() == srcIP {
-			return true
+	switch binary.BigEndian.Uint16(p[rr : rr+2]) {
+	case 0x0021: // NBSTAT: NUM_NAMES, then 18-byte entries (name16, flags2)
+		if len(rdata) < 1 {
+			return false, ""
+		}
+		n := int(rdata[0])
+		for i := 0; i < n && 1+18*(i+1) <= len(rdata); i++ {
+			e := rdata[1+18*i : 1+18*(i+1)]
+			if e[15] != 0x00 || e[16]&0x80 != 0 { // workstation, unique
+				continue
+			}
+			if name := nbRawName(e[:15]); name != "" {
+				return true, name
+			}
+		}
+		return false, ""
+	case 0x0020: // NB: flags(2) + IPv4(4) per address
+		for i := 0; i+6 <= len(rdata); i += 6 {
+			if net.IP(rdata[i+2:i+6]).String() == srcIP {
+				return true, ""
+			}
 		}
 	}
-	return false
+	return false, ""
 }
 
 // decodeNBName decodes a first-level-encoded NetBIOS name field. The field is
@@ -164,6 +198,11 @@ func decodeNBName(p []byte) (name string, suffix byte, ok bool) {
 		}
 		raw[i] = hi<<4 | lo
 	}
-	name = strings.TrimRight(string(raw[:15]), " \x00")
-	return name, raw[15], true
+	return nbRawName(raw[:15]), raw[15], true
+}
+
+// nbRawName turns the 15 raw name bytes of a NetBIOS name into its name,
+// without the space/NUL padding.
+func nbRawName(raw []byte) string {
+	return strings.TrimRight(string(raw), " \x00")
 }
