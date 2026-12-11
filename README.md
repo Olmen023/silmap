@@ -169,9 +169,8 @@ Nineteen passive parsers feed the correlator:
   highest revision seen; the text and Markdown reports show the first eight
   domains by name plus an "… and N more" line, the JSON keeps them all) and,
   in Subset advertisements, every Ethernet VLAN of the domain (a "VTP VLANs:"
-  line, kept
-  apart from the native VLAN CDP/LLDP report so a large or forged advert cannot
-  crowd it out). VTPv3 Summary/Subset adverts are not decoded beyond marking
+  line, kept apart from the native VLAN CDP/LLDP report so a large or forged
+  advert cannot crowd it out). VTPv3 Summary/Subset adverts are not decoded beyond marking
   the sender a VTPv3 switch. The MD5 digest is never read.
 
 The correlator projects hostnames, services, domain/role, a normalized OS

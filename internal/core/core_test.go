@@ -131,6 +131,7 @@ func TestCleanTextInvisible(t *testing.T) {
 		{"a" + u(0x80) + "b" + u(0x85) + "c" + u(0x9f) + "d", "abcd"},                          // C1, including NEL
 		{"line" + u(0x2028) + "sep" + u(0x2029) + "par", "lineseppar"},                         // LS / PS
 		{"a" + u(0x061c) + "b" + u(0x200b) + "c" + u(0x2060) + "d" + u(0xfeff) + "e", "abcde"}, // ALM, zero-width
+		{"P" + u(0x2062) + "C" + u(0x00ad) + "1" + u(0x180e) + u(0xe0041) + "!", "PC1!"},       // invisible operator, soft hyphen, MVS, tag char
 		{u(0x200e) + "ltr" + u(0x200f) + "rtl", "ltrrtl"},                                      // LRM / RLM
 		{"evil" + u(0x202e) + "gnp.exe", "evilgnp.exe"},                                        // RLO
 		{u(0x202a, 0x202b, 0x202c, 0x202d) + "x", "x"},                                         // LRE RLE PDF LRO
