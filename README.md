@@ -4,7 +4,7 @@ Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
 Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF,
-EIGRP, MNDP, RIP and STP — and correlates it into a host graph, **without ever
+EIGRP, MNDP, RIP, DTP and STP — and correlates it into a host graph, **without ever
 putting a packet on the wire**.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
@@ -35,7 +35,7 @@ the crashing inputs it has found kept as regression seeds.
 
 ## Features
 
-- Seventeen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Eighteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
   CDP also carries the exact platform/model string), HSRP + VRRP (the virtual
@@ -43,8 +43,9 @@ the crashing inputs it has found kept as regression seeds.
   area and authentication mode), EIGRP (autonomous-system number, IOS/EIGRP
   release and authentication mode), MNDP (MikroTik routers: identity, exact
   board model and RouterOS version), RIP (routers advertising the prefixes
-  reachable beyond the segment and whether RIP authentication is on), and STP
-  (the spanning-tree root bridge — the core of the switched segment).
+  reachable beyond the segment and whether RIP authentication is on), DTP
+  (switch ports negotiating trunks, and the VTP domain), and STP (the
+  spanning-tree root bridge — the core of the switched segment).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
   IP TTL and the Windows version in a Browser announcement; independent signals
@@ -62,6 +63,11 @@ the crashing inputs it has found kept as regression seeds.
 - Advertised routes: RIP responses reveal the prefixes a router advertises — the
   subnets reachable beyond this segment — useful context for planning; a
   prefix outside the ROE's in-scope CIDRs stays out of scope.
+- Layer-2 and routing findings: routers whose OSPF/EIGRP/RIP authentication is
+  `none` or cleartext (route injection) and switch ports whose DTP mode is
+  `desirable` or `auto` (a host that answers gets a trunk to every VLAN) are
+  counted in the findings line, listed in the summary and Markdown report and
+  ranked in the priority targets.
 - Grouped targets summary (`-summary`): DCs, servers, network devices, phones,
   VMs, an OS breakdown,
   the segment infrastructure (gateways, DNS servers, the DHCP server itself and
@@ -115,7 +121,7 @@ the `PacketSource` seam:
 - **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
   (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
 
-Seventeen passive parsers feed the correlator:
+Eighteen passive parsers feed the correlator:
 
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
@@ -151,6 +157,11 @@ Seventeen passive parsers feed the correlator:
   whether RIP authentication is on (`none`/`simple`/`md5`); only the
   authentication *type* is recorded, never the password or digest, and `none`
   or `simple` (cleartext) flags a route-injection risk.
+- **DTP** (SNAP 0x2004 to the Cisco multicast) — Dynamic Trunking Protocol
+  frames show a switch port's trunk-negotiation mode and leak the VTP domain;
+  a port in `desirable` or `auto` mode trunks with anyone who answers, the
+  classic switch-spoofing / VLAN-hopping finding. silmap only listens: it
+  never sends DTP.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS
@@ -229,7 +240,7 @@ sudo ./silmap -roe configs/roe.json -live eth0
 Requires Go 1.26+ (the pinned `modernc.org/sqlite` sets the floor). Live
 capture additionally requires libpcap and a cgo build.
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
-`make demo` (the one-command showcase above, which exercises all seventeen
+`make demo` (the one-command showcase above, which exercises all eighteen
 parsers) and `make fuzz` (fuzz the parsers).
 
 ## Example output
@@ -238,7 +249,7 @@ parsers) and `make fuzz` (fuzz the parsers).
 Passive inventory — 12 host(s)
 10.0.0.1        66:66:66:66:66:66  [vendor=locally administered]
 10.0.0.2        00:00:0c:07:ac:0a  [vendor=HSRP virtual, group 10 role=network-device svc=ospf-area-0.0.0.0/auth-none via=3]
-10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device svc=eigrp-as-100/auth-none via=4]
+10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device svc=eigrp-as-100/auth-none,dtp-desirable/access via=5]
 10.0.0.4        4c:5e:0c:00:00:04 edge-rtr  [os=network-device(90%) model=RB951Ui-2HnD vendor=MikroTik role=network-device svc=routeros-6.49.10]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
 10.0.0.45       00:17:c8:00:00:45  [svc=printer]
@@ -250,7 +261,7 @@ Passive inventory — 12 host(s)
 10.0.1.2        52:54:00:00:01:02  [vendor=QEMU/KVM role=network-device svc=rip-v2/auth-none via=2]
 
 Summary — 12 host(s)
-  Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host, 3 routers with weak routing auth
+  Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host, 3 routers with weak routing auth, 1 DTP port negotiating trunks
   OS: Apple=1 Linux=1 Windows=3 network-device=1 unknown=6
   Domain controllers: (none)
   Servers: 10.0.0.60 FILESRV01 (Dell)
@@ -267,6 +278,7 @@ Summary — 12 host(s)
   Weak routing auth (route injection risk): 10.0.0.2 ospf-area-0.0.0.0/auth-none
   Weak routing auth (route injection risk): 10.0.0.3 eigrp-as-100/auth-none
   Weak routing auth (route injection risk): 10.0.1.2 rip-v2/auth-none
+  DTP trunk negotiation (VLAN hopping risk): 00:1b:0d:00:00:03 (10.0.0.3) dtp-desirable/access
   IP conflict (gateway!): 10.0.0.1 claimed by 00:00:0c:07:ac:0a (HSRP virtual, group 10 — expected), 66:66:66:66:66:66 (suspect)
   Poisoning candidate (queried, unseen): BACKUP01 (asked by 10.0.0.70)
   Poisoning candidate (queried, unseen): WPAD [HIGH-VALUE: WPAD → NTLM relay] (asked by 10.0.0.70)

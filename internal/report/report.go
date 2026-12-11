@@ -169,6 +169,9 @@ func Summary(w io.Writer, inv Inventory) {
 	for _, a := range inv.WeakRoutingAuth {
 		fmt.Fprintf(w, "  Weak routing auth (route injection risk): %s %s\n", a.IP, a.Service)
 	}
+	for _, d := range inv.DTPNegotiable {
+		fmt.Fprintf(w, "  DTP trunk negotiation (VLAN hopping risk): %s %s\n", dtpWho(d), d.Service)
+	}
 
 	// IPs claimed by more than one MAC: a classic ARP-spoofing / impersonation
 	// signal, flagged especially when the IP is a known gateway.
@@ -392,6 +395,61 @@ func distinctWeakAuthIPs(auths []WeakAuth) int {
 	return len(seen)
 }
 
+// DTPPort is a switch port that offers to negotiate a trunk over DTP (admin
+// mode desirable or auto): a host that answers can form an 802.1Q trunk and
+// reach every VLAN (switch spoofing / VLAN hopping). DTP carries no IP, so the
+// port is identified by MAC; IP is set when the same MAC was seen with one.
+type DTPPort struct {
+	MAC     string `json:"mac"`
+	IP      string `json:"ip,omitempty"`
+	Service string `json:"service"`
+}
+
+// dtpNegotiable returns the hosts whose DTP service shows a negotiating admin
+// mode (desirable or auto), one entry per (MAC, service), sorted by MAC then
+// service. "on", "off" and "nonegotiate" ports do not answer a spoofed switch.
+func dtpNegotiable(hosts []model.Host) []DTPPort {
+	var out []DTPPort
+	seen := make(map[string]bool)
+	for _, h := range hosts {
+		for _, svc := range h.Services {
+			if !strings.HasPrefix(svc, "dtp-desirable/") && !strings.HasPrefix(svc, "dtp-auto/") {
+				continue
+			}
+			key := h.MAC + "\x00" + svc
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, DTPPort{MAC: h.MAC, IP: h.IP, Service: svc})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].MAC != out[j].MAC {
+			return out[i].MAC < out[j].MAC
+		}
+		return out[i].Service < out[j].Service
+	})
+	return out
+}
+
+// dtpWho renders a DTP port as its MAC, plus the IP in parentheses when known.
+func dtpWho(d DTPPort) string {
+	if d.IP == "" {
+		return d.MAC
+	}
+	return d.MAC + " (" + d.IP + ")"
+}
+
+// dtpMode returns the admin mode of a DTP service label ("dtp-auto/access" → "auto").
+func dtpMode(svc string) string {
+	m := strings.TrimPrefix(svc, "dtp-")
+	if i := strings.IndexByte(m, '/'); i >= 0 {
+		return m[:i]
+	}
+	return m
+}
+
 // findingsLine summarizes the network-wide findings as one phrase (non-zero
 // categories only), for an at-a-glance count in the report header.
 func findingsLine(inv Inventory) string {
@@ -407,6 +465,9 @@ func findingsLine(inv Inventory) string {
 	}
 	if n := distinctWeakAuthIPs(inv.WeakRoutingAuth); n > 0 {
 		parts = append(parts, plural(n, "router")+" with weak routing auth")
+	}
+	if n := len(inv.DTPNegotiable); n > 0 {
+		parts = append(parts, plural(n, "DTP port")+" negotiating trunks")
 	}
 	return strings.Join(parts, ", ")
 }
@@ -532,6 +593,9 @@ func priorityTargets(inv Inventory) []string {
 	for _, a := range inv.WeakRoutingAuth {
 		add(a.IP, "weak routing auth ("+weakRoutingProto(a.Service)+")")
 	}
+	for _, d := range inv.DTPNegotiable {
+		add(d.IP, "dtp "+dtpMode(d.Service)+" (VLAN hopping)")
+	}
 	// A contested IP (claimed by more than one MAC) is a high-signal finding —
 	// an impersonation or active ARP spoofing — so it belongs on the shortlist,
 	// not only in its own section. When it is also infrastructure (a spoofed
@@ -646,6 +710,7 @@ type Inventory struct {
 	SilentHosts     []string           `json:"silent_hosts,omitempty"`
 	Conflicts       []store.IPConflict `json:"conflicts,omitempty"`
 	WeakRoutingAuth []WeakAuth         `json:"weak_routing_auth,omitempty"`
+	DTPNegotiable   []DTPPort          `json:"dtp_negotiable,omitempty"`
 }
 
 // Meta records which engagement produced a report and when, so the exported
@@ -687,6 +752,7 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		SilentHosts:     sortIPs(silentHosts(hosts, wantedIPs)),
 		Conflicts:       out,
 		WeakRoutingAuth: weakRoutingAuth(hosts),
+		DTPNegotiable:   dtpNegotiable(hosts),
 	}
 }
 
@@ -804,6 +870,18 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("(`none`/`simple`), so an attacker can inject routes into the segment:\n\n")
 		for _, a := range inv.WeakRoutingAuth {
 			p("- `%s` `%s`\n", a.IP, a.Service)
+		}
+		p("\n")
+	}
+
+	// Switch ports that negotiate trunking over DTP: answering them forms a
+	// trunk that reaches every VLAN (switch spoofing / VLAN hopping).
+	if len(inv.DTPNegotiable) > 0 {
+		p("## DTP trunk negotiation\n\n")
+		p("Switch ports whose DTP mode is `desirable` or `auto`, so a host that\n")
+		p("answers can negotiate a trunk and reach every VLAN (VLAN hopping):\n\n")
+		for _, d := range inv.DTPNegotiable {
+			p("- `%s` `%s`\n", dtpWho(d), d.Service)
 		}
 		p("\n")
 	}

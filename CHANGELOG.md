@@ -8,7 +8,7 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Added
 
-- **Passive parsers (now seventeen).** Beyond the original ARP, mDNS, LLMNR,
+- **Passive parsers (now eighteen).** Beyond the original ARP, mDNS, LLMNR,
   NBT-NS, DHCP and Windows Browser:
   - **SSDP/UPnP** (UDP 1900) and **WS-Discovery** (UDP 3702) — media servers,
     routers, printers, NAS boxes and IP cameras, classified by device type.
@@ -33,6 +33,8 @@ not yet versioned, so changes are grouped under *Unreleased*.
     whether RIP authentication is on (`none`/`simple`/`md5`); only the
     authentication *type* is recorded, never the password or digest, and
     `none`/`simple` (cleartext) flags a route-injection risk.
+  - **DTP** (SNAP 0x2004) — Cisco Dynamic Trunking Protocol frames give a
+    switch port's trunk-negotiation mode and the VTP domain.
 - **Richer host intelligence.** OS family with multi-signal corroboration
   (DHCP vendor class, mDNS service/device model, Browser Windows version,
   NetBIOS-broadcast TTL); NBT-NS suffix → DC/file-server roles; passive VLAN
@@ -62,6 +64,10 @@ not yet versioned, so changes are grouped under *Unreleased*.
   surface as a first-class finding: counted in the findings line, listed in the
   text summary and a dedicated Markdown section, ranked in the priority-target
   shortlist, and carried in the JSON report (`weak_routing_auth`).
+- **DTP trunk negotiation as a finding.** Switch ports whose DTP mode is
+  `desirable` or `auto` (switch spoofing / VLAN hopping) are reported the same
+  way: findings line, summary, Markdown section, priority targets (when the
+  port's MAC has an IP) and JSON (`dtp_negotiable`).
 - **NIC-vendor and MAC-privacy intelligence.** The MAC OUI resolves a NIC
   vendor (flagging virtualization platforms as VMs); a locally-administered /
   randomized MAC — the U/L bit set, no real OUI — is flagged as

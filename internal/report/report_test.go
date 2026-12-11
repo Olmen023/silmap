@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -743,5 +744,77 @@ func TestBuildInventoryExpectedMACs(t *testing.T) {
 	}
 	if got.Conflicts[1].Expected != nil {
 		t.Errorf("json expected_macs should be omitted when empty, got %v", got.Conflicts[1].Expected)
+	}
+}
+
+func TestDTPNegotiable(t *testing.T) {
+	hosts := []model.Host{
+		{MAC: "00:1b:0d:00:00:03", IP: "10.0.0.3", Services: []string{"dtp-desirable/access", "eigrp-as-100/auth-none"}},
+		{MAC: "00:1b:0d:00:00:09", Services: []string{"dtp-auto/access", "dtp-auto/access"}},
+		{MAC: "00:1b:0d:00:00:01", Services: []string{"dtp-on/trunk"}},
+		{MAC: "00:1b:0d:00:00:02", Services: []string{"dtp-nonegotiate/access", "dtp-off/access", "dtp-unknown/access"}},
+	}
+	got := dtpNegotiable(hosts)
+	want := []DTPPort{
+		{MAC: "00:1b:0d:00:00:03", IP: "10.0.0.3", Service: "dtp-desirable/access"},
+		{MAC: "00:1b:0d:00:00:09", Service: "dtp-auto/access"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("dtpNegotiable = %+v, want %+v", got, want)
+	}
+	if dtpNegotiable(nil) != nil {
+		t.Error("no hosts should give a nil slice (omitted from JSON)")
+	}
+}
+
+func TestDTPNegotiableFinding(t *testing.T) {
+	inv := BuildInventory([]model.Host{
+		{MAC: "00:1b:0d:00:00:03", IP: "10.0.0.3", Services: []string{"dtp-desirable/access"}},
+		{MAC: "00:1b:0d:00:00:09", Services: []string{"dtp-auto/access"}},
+	}, nil, nil, nil, nil)
+	if want := "2 DTP ports negotiating trunks"; !strings.Contains(findingsLine(inv), want) {
+		t.Errorf("findingsLine = %q, want substring %q", findingsLine(inv), want)
+	}
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	for _, want := range []string{
+		"  DTP trunk negotiation (VLAN hopping risk): 00:1b:0d:00:00:03 (10.0.0.3) dtp-desirable/access",
+		"  DTP trunk negotiation (VLAN hopping risk): 00:1b:0d:00:00:09 dtp-auto/access",
+	} {
+		if !strings.Contains(sum.String(), want) {
+			t.Errorf("summary missing %q in:\n%s", want, sum.String())
+		}
+	}
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## DTP trunk negotiation", "- `00:1b:0d:00:00:03 (10.0.0.3)` `dtp-desirable/access`"} {
+		if !strings.Contains(md.String(), want) {
+			t.Errorf("markdown missing %q in:\n%s", want, md.String())
+		}
+	}
+	found := false
+	for _, line := range priorityTargets(inv) {
+		if strings.Contains(line, "10.0.0.3") && strings.Contains(line, "dtp desirable (VLAN hopping)") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("priorityTargets lacks the DTP reason: %v", priorityTargets(inv))
+	}
+	b, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"dtp_negotiable":[`) {
+		t.Errorf("JSON lacks dtp_negotiable: %s", b)
+	}
+	b, _ = json.Marshal(BuildInventory(nil, nil, nil, nil, nil))
+	if strings.Contains(string(b), "dtp_negotiable") {
+		t.Errorf("empty dtp_negotiable should be omitted: %s", b)
+	}
+	if one := BuildInventory([]model.Host{{MAC: "aa:aa:aa:aa:aa:aa", Services: []string{"dtp-auto/trunk"}}}, nil, nil, nil, nil); !strings.Contains(findingsLine(one), "1 DTP port negotiating trunks") {
+		t.Errorf("findingsLine(one) = %q", findingsLine(one))
 	}
 }
