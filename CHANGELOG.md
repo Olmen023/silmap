@@ -111,6 +111,15 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **Passive parser edge cases.** WS-Discovery lost a device's `<Types>` (so a
+  printer was not labelled one) when the opening tag carried attributes such
+  as `xmlns:wprt="..."`; NBT-NS treated the owner's own name in a refresh with
+  the alternate opcode 9 or a multi-homed registration (15) as a query. Both
+  are fixed, with 34 edge-case tests covering truncated, oversized and hostile
+  frames across DHCP, CDP, Browser, NBT-NS, RIP, WSD and SSDP. `cleanText`
+  also drops U+061C (Arabic letter mark), the zero-width space, word joiner
+  and BOM.
+
 - **Unreadable capture file fails instead of reporting an empty segment.** A
   `-pcap` that yields no frame (missing, unreadable or not a pcap) now exits
   non-zero with no report; a capture cut short after some frames still warns

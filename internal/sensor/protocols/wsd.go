@@ -65,15 +65,43 @@ func (WSD) Parse(f sensor.Frame) (*model.Event, bool) {
 // wsdTypes returns the text content of the first <Types> element (namespace
 // prefix ignored), e.g. "pub:Computer wsdp:Device" or "wprt:PrintDeviceType".
 func wsdTypes(payload string) string {
-	i := indexFold(payload, "types>")
-	if i < 0 {
-		return ""
+	// Find the opening <Types> element, with or without a namespace prefix and
+	// with or without attributes (<wsd:Types xmlns:wprt="...">). The closing
+	// tag also contains "types>", so match on the element name and skip
+	// "</...". Bounded: each step moves past the previous match.
+	for off := 0; off < len(payload); {
+		i := indexFold(payload[off:], "types")
+		if i < 0 {
+			return ""
+		}
+		i += off
+		off = i + len("types")
+		if off >= len(payload) {
+			return ""
+		}
+		// The name must end here (">" or whitespace), not be "TypesFoo".
+		if c := payload[off]; c != '>' && c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			continue
+		}
+		// Walk back over an optional "prefix:" to the '<' that opens the tag.
+		j := i - 1
+		for j >= 0 && payload[j] != '<' && payload[j] != '>' && payload[j] != ' ' {
+			j--
+		}
+		if j < 0 || payload[j] != '<' || (j+1 < len(payload) && payload[j+1] == '/') {
+			continue
+		}
+		gt := strings.IndexByte(payload[off:], '>')
+		if gt < 0 {
+			return ""
+		}
+		rest := payload[off+gt+1:]
+		if k := strings.IndexByte(rest, '<'); k >= 0 {
+			return strings.TrimSpace(rest[:k])
+		}
+		return strings.TrimSpace(rest)
 	}
-	rest := payload[i+len("types>"):]
-	if j := strings.IndexByte(rest, '<'); j >= 0 {
-		return strings.TrimSpace(rest[:j])
-	}
-	return strings.TrimSpace(rest)
+	return ""
 }
 
 // wsdLabel normalizes a WS-Discovery <Types> value into a short service label.

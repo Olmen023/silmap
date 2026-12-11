@@ -128,13 +128,14 @@ func TestCorrelatorSanitizesNames(t *testing.T) {
 func TestCleanTextInvisible(t *testing.T) {
 	u := func(rs ...rune) string { return string(rs) }
 	for _, tc := range []struct{ in, want string }{
-		{"a" + u(0x80) + "b" + u(0x85) + "c" + u(0x9f) + "d", "abcd"},  // C1, including NEL
-		{"line" + u(0x2028) + "sep" + u(0x2029) + "par", "lineseppar"}, // LS / PS
-		{u(0x200e) + "ltr" + u(0x200f) + "rtl", "ltrrtl"},              // LRM / RLM
-		{"evil" + u(0x202e) + "gnp.exe", "evilgnp.exe"},                // RLO
-		{u(0x202a, 0x202b, 0x202c, 0x202d) + "x", "x"},                 // LRE RLE PDF LRO
-		{u(0x2066, 0x2067, 0x2068) + "y" + u(0x2069), "y"},             // LRI RLI FSI PDI
-		{"tab" + u(0x09) + "here" + u(0x7f), "tabhere"},                // C0 and DEL still dropped
+		{"a" + u(0x80) + "b" + u(0x85) + "c" + u(0x9f) + "d", "abcd"},                          // C1, including NEL
+		{"line" + u(0x2028) + "sep" + u(0x2029) + "par", "lineseppar"},                         // LS / PS
+		{"a" + u(0x061c) + "b" + u(0x200b) + "c" + u(0x2060) + "d" + u(0xfeff) + "e", "abcde"}, // ALM, zero-width
+		{u(0x200e) + "ltr" + u(0x200f) + "rtl", "ltrrtl"},                                      // LRM / RLM
+		{"evil" + u(0x202e) + "gnp.exe", "evilgnp.exe"},                                        // RLO
+		{u(0x202a, 0x202b, 0x202c, 0x202d) + "x", "x"},                                         // LRE RLE PDF LRO
+		{u(0x2066, 0x2067, 0x2068) + "y" + u(0x2069), "y"},                                     // LRI RLI FSI PDI
+		{"tab" + u(0x09) + "here" + u(0x7f), "tabhere"},                                        // C0 and DEL still dropped
 		// Accents and the neighbours of the dropped ranges are kept.
 		{"caf" + u(0xe9, 0xa0, 0x7e, 0xa1, 0x2027, 0x202f, 0x2065, 0x206a, 0x200d), "caf" + u(0xe9, 0xa0, 0x7e, 0xa1, 0x2027, 0x202f, 0x2065, 0x206a, 0x200d)},
 	} {

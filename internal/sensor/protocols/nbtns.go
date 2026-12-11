@@ -58,8 +58,9 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		TTL:       ttl,
 	}
 	switch {
-	case opcode == 5 || opcode == 8 || response:
-		// Registration (5), refresh (8) or a response. The service suffix says
+	case opcode == 5 || opcode == 8 || opcode == 9 || opcode == 15 || response:
+		// Registration (5), refresh (8, or 9 as its alternate code), multi-homed
+		// registration (15) or a response — all sent by the name's owner. The service suffix says
 		// whether the name is the host's own name or a domain/workgroup, and
 		// what the announcing host is.
 		switch suffix {
