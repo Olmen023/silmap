@@ -34,10 +34,12 @@ not yet versioned, so changes are grouped under *Unreleased*.
     authentication *type* is recorded, never the password or digest, and
     `none`/`simple` (cleartext) flags a route-injection risk.
   - **DTP** (SNAP 0x2004) — Cisco Dynamic Trunking Protocol frames give a
-    switch port's trunk-negotiation mode and the VTP domain.
+    switch port's trunk-negotiation mode.
   - **VTP** (SNAP 0x2003) — Cisco VLAN Trunking Protocol advertisements give
-    the VTP domain, its revision, the updater's IP and the domain's VLAN IDs,
-    which join the segment's VLAN list (the MD5 digest is never read).
+    the VTP domain, its revision and the updater's IP (`VTP domain:`,
+    `vtp_domains`) and the domain's Ethernet VLAN IDs (`VTP VLANs:`,
+    `vtp_vlans`, kept apart from the native VLAN); VTPv3 Summary/Subset adverts
+    are not decoded and the MD5 digest is never read.
 - **Richer host intelligence.** OS family with multi-signal corroboration
   (DHCP vendor class, mDNS service/device model, Browser Windows version,
   NetBIOS-broadcast TTL); NBT-NS suffix → DC/file-server roles; passive VLAN
@@ -62,7 +64,7 @@ not yet versioned, so changes are grouped under *Unreleased*.
   sending.
 - **At-a-glance findings** line in the text summary and Markdown header (a count
   of poisoning candidates, IP conflicts, silent hosts, routers with weak routing
-  auth and DTP ports negotiating trunks).
+  auth and DTP ports open to trunking).
 - **Weak routing authentication as a finding.** OSPF/EIGRP/RIP services whose
   authentication is `none` or cleartext `simple` — a route-injection risk — now
   surface as a first-class finding: counted in the findings line, listed in the

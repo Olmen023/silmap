@@ -44,9 +44,9 @@ the crashing inputs it has found kept as regression seeds.
   release and authentication mode), MNDP (MikroTik routers: identity, exact
   board model and RouterOS version), RIP (routers advertising the prefixes
   reachable beyond the segment and whether RIP authentication is on), DTP
-  (switch ports negotiating trunks, and the VTP domain), VTP (the VTP domain,
-  its configuration revision and every VLAN of the domain), and STP (the
-  spanning-tree root bridge — the core of the switched segment).
+  (switch ports open to trunking), VTP (the VTP domain, its configuration
+  revision and every VLAN of the domain), and STP (the spanning-tree root
+  bridge — the core of the switched segment).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
   IP TTL and the Windows version in a Browser announcement; independent signals
@@ -160,15 +160,16 @@ Nineteen passive parsers feed the correlator:
   authentication *type* is recorded, never the password or digest, and `none`
   or `simple` (cleartext) flags a route-injection risk.
 - **DTP** (SNAP 0x2004 to the Cisco multicast) — Dynamic Trunking Protocol
-  frames show a switch port's trunk-negotiation mode and leak the VTP domain;
-  a port in `desirable` or `auto` mode trunks with anyone who answers, the
-  classic switch-spoofing / VLAN-hopping finding. silmap only listens: it
-  never sends DTP.
+  frames show a switch port's trunk-negotiation mode; a port in `desirable` or
+  `auto` mode trunks with anyone who answers, the classic switch-spoofing /
+  VLAN-hopping finding. silmap only listens: it never sends DTP.
 - **VTP** (SNAP 0x2003 to the Cisco multicast) — VLAN Trunking Protocol
   advertisements give the VTP domain, its configuration revision, the IP of
-  the switch that last updated it and, in Subset advertisements, every VLAN of
-  the domain, which joins the segment's VLAN list. The MD5 digest is never
-  read.
+  the switch that last updated it (a "VTP domain:" line) and, in Subset
+  advertisements, every Ethernet VLAN of the domain (a "VTP VLANs:" line, kept
+  apart from the native VLAN CDP/LLDP report so a large or forged advert cannot
+  crowd it out). VTPv3 Summary/Subset adverts are not decoded. The MD5 digest
+  is never read.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS
@@ -268,7 +269,7 @@ Passive inventory — 12 host(s)
 10.0.1.2        52:54:00:00:01:02  [vendor=QEMU/KVM role=network-device svc=rip-v2/auth-none via=2]
 
 Summary — 12 host(s)
-  Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host, 3 routers with weak routing auth, 1 DTP port negotiating trunks
+  Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host, 3 routers with weak routing auth, 1 DTP port open to trunking
   OS: Apple=1 Linux=1 Windows=3 network-device=1 unknown=6
   Domain controllers: (none)
   Servers: 10.0.0.60 FILESRV01 (Dell)
@@ -279,7 +280,9 @@ Summary — 12 host(s)
   DNS servers: 10.0.0.2
   DHCP servers: 10.0.0.2
   DHCP domain: corp.local
-  VLANs: 1, 10, 20, 99
+  VLANs: 10
+  VTP VLANs: 1, 10, 20, 99
+  VTP domain: LAB (revision 42, updater 10.0.0.3)
   STP root bridge: 00:1b:0d:00:00:03 (priority 32768)
   Advertised routes (RIP): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12
   Weak routing auth (route injection risk): 10.0.0.2 ospf-area-0.0.0.0/auth-none
