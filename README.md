@@ -65,7 +65,8 @@ the crashing inputs it has found kept as regression seeds.
   prefix outside the ROE's in-scope CIDRs stays out of scope.
 - Layer-2 and routing findings: routers whose OSPF/EIGRP/RIP authentication is
   `none` or cleartext (route injection) and switch ports whose DTP mode is
-  `desirable` or `auto` (a host that answers gets a trunk to every VLAN) are
+  `desirable` or `auto` (a host that answers gets a trunk to every VLAN), or
+  that already trunk on the sensor's link, are
   counted in the findings line, listed in the summary and Markdown report and
   ranked in the priority targets.
 - Grouped targets summary (`-summary`): DCs, servers, network devices, phones,

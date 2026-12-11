@@ -244,8 +244,9 @@ func TestStartActiveSweepRequiresLive(t *testing.T) {
 	}
 }
 
-// TestRunActiveARPWithoutLive: run() refuses -active-arp on a pcap run, writes
-// no report, and returns (the correlator is not started before the check).
+// TestRunActiveARPWithoutLive: run() refuses -active-arp on a pcap run and
+// writes no report. (That the correlator now starts only after this check is
+// not observable from here; see the comment in run.)
 func TestRunActiveARPWithoutLive(t *testing.T) {
 	outFile := filepath.Join(t.TempDir(), "o.json")
 	var err error

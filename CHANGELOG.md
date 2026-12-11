@@ -58,15 +58,16 @@ not yet versioned, so changes are grouped under *Unreleased*.
   time-box. `-active-dry-run` previews the exact targets on any build without
   sending.
 - **At-a-glance findings** line in the text summary and Markdown header (a count
-  of poisoning candidates, IP conflicts and silent hosts).
+  of poisoning candidates, IP conflicts, silent hosts, routers with weak routing
+  auth and DTP ports negotiating trunks).
 - **Weak routing authentication as a finding.** OSPF/EIGRP/RIP services whose
   authentication is `none` or cleartext `simple` — a route-injection risk — now
   surface as a first-class finding: counted in the findings line, listed in the
   text summary and a dedicated Markdown section, ranked in the priority-target
   shortlist, and carried in the JSON report (`weak_routing_auth`).
 - **DTP trunk negotiation as a finding.** Switch ports whose DTP mode is
-  `desirable` or `auto` (switch spoofing / VLAN hopping) are reported the same
-  way: findings line, summary, Markdown section, priority targets (when the
+  `desirable` or `auto` (switch spoofing / VLAN hopping), or that are already
+  trunking on the sensor's link, are reported the same way (counted per port): findings line, summary, Markdown section, priority targets (when the
   port's MAC has an IP) and JSON (`dtp_negotiable`).
 - **NIC-vendor and MAC-privacy intelligence.** The MAC OUI resolves a NIC
   vendor (flagging virtualization platforms as VMs); a locally-administered /

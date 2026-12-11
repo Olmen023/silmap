@@ -536,9 +536,6 @@ func TestAdvertisedRoutes(t *testing.T) {
 	}
 }
 
-// TestBuildInventoryExpectedMACs checks that Expected is filled only for
-// conflicts with an FHRP virtual MAC, that it is sorted, that the caller's
-// input is not mutated, and that JSON omits expected_macs when absent.
 // TestWeakRoutingServiceClassification checks which service labels count as
 // weak routing auth: none/simple for the three protocols are weak; md5/crypto/
 // sha256 and unrelated services are not.
@@ -666,6 +663,25 @@ func TestWeakRoutingAuthFinding(t *testing.T) {
 		t.Errorf("weak routing auth section should follow IP conflicts in:\n%s", md.String())
 	}
 
+	// Full order when every section is present: conflicts, weak routing auth,
+	// DTP, then the poisoning candidates.
+	all := BuildInventory([]model.Host{
+		{IP: "10.0.0.2", MAC: "aa:00:00:00:00:02", Services: []string{"ospf-area-0.0.0.0/auth-none", "dtp-auto/access"}},
+		{IP: "10.0.0.70", MAC: "aa:00:00:00:00:70"},
+	}, map[string][]string{"WPAD": {"10.0.0.70"}}, nil, nil, []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}})
+	md.Reset()
+	if err := Markdown(&md, all); err != nil {
+		t.Fatal(err)
+	}
+	last := -1
+	for _, h := range []string{"## IP conflicts", "## Weak routing authentication", "## DTP trunk negotiation", "## Queried but unseen"} {
+		i := strings.Index(md.String(), h)
+		if i < 0 || i < last {
+			t.Errorf("section %q missing or out of order in:\n%s", h, md.String())
+		}
+		last = i
+	}
+
 	// priorityTargets: the weak-auth IP carries a "weak routing auth (proto)" reason.
 	pt := priorityTargets(inv)
 	found := false
@@ -699,6 +715,9 @@ func TestWeakRoutingAuthFinding(t *testing.T) {
 	}
 }
 
+// TestBuildInventoryExpectedMACs checks that Expected is filled only for
+// conflicts with an FHRP virtual MAC, that it is sorted, that the caller's
+// input is not mutated, and that JSON omits expected_macs when absent.
 func TestBuildInventoryExpectedMACs(t *testing.T) {
 	conflicts := []store.IPConflict{
 		{IP: "10.0.0.1", MACs: []string{"66:66:66:66:66:66", "00:00:0c:07:ac:0a"}},
@@ -755,7 +774,10 @@ func TestDTPNegotiable(t *testing.T) {
 		{MAC: "00:1b:0d:00:00:02", Services: []string{"dtp-nonegotiate/access", "dtp-off/access", "dtp-unknown/access"}},
 	}
 	got := dtpNegotiable(hosts)
+	// desirable/auto negotiate a trunk; a trunking port (any mode) already is
+	// one on the sensor's link. on/off/nonegotiate access ports are not listed.
 	want := []DTPPort{
+		{MAC: "00:1b:0d:00:00:01", Service: "dtp-on/trunk"},
 		{MAC: "00:1b:0d:00:00:03", IP: "10.0.0.3", Service: "dtp-desirable/access"},
 		{MAC: "00:1b:0d:00:00:09", Service: "dtp-auto/access"},
 	}
@@ -814,7 +836,10 @@ func TestDTPNegotiableFinding(t *testing.T) {
 	if strings.Contains(string(b), "dtp_negotiable") {
 		t.Errorf("empty dtp_negotiable should be omitted: %s", b)
 	}
-	if one := BuildInventory([]model.Host{{MAC: "aa:aa:aa:aa:aa:aa", Services: []string{"dtp-auto/trunk"}}}, nil, nil, nil, nil); !strings.Contains(findingsLine(one), "1 DTP port negotiating trunks") {
+	// One port seen both before and after negotiating (access, then trunk)
+	// is still one port in the findings line.
+	one := BuildInventory([]model.Host{{MAC: "aa:aa:aa:aa:aa:aa", Services: []string{"dtp-auto/access", "dtp-auto/trunk"}}}, nil, nil, nil, nil)
+	if !strings.Contains(findingsLine(one), "1 DTP port negotiating trunks") {
 		t.Errorf("findingsLine(one) = %q", findingsLine(one))
 	}
 }

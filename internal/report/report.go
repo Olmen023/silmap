@@ -396,8 +396,9 @@ func distinctWeakAuthIPs(auths []WeakAuth) int {
 }
 
 // DTPPort is a switch port that offers to negotiate a trunk over DTP (admin
-// mode desirable or auto): a host that answers can form an 802.1Q trunk and
-// reach every VLAN (switch spoofing / VLAN hopping). DTP carries no IP, so the
+// mode desirable or auto) — a host that answers can form an 802.1Q trunk and
+// reach every VLAN (switch spoofing / VLAN hopping) — or whose DTP shows it is
+// already trunking on the sensor's link. DTP carries no IP, so the
 // port is identified by MAC; IP is set when the same MAC was seen with one.
 type DTPPort struct {
 	MAC     string `json:"mac"`
@@ -406,14 +407,17 @@ type DTPPort struct {
 }
 
 // dtpNegotiable returns the hosts whose DTP service shows a negotiating admin
-// mode (desirable or auto), one entry per (MAC, service), sorted by MAC then
-// service. "on", "off" and "nonegotiate" ports do not answer a spoofed switch.
+// mode (desirable or auto) or an operational trunk, one entry per (MAC,
+// service), sorted by MAC then service. An on/off/nonegotiate access port does
+// not answer a spoofed switch, so it is not listed.
 func dtpNegotiable(hosts []model.Host) []DTPPort {
 	var out []DTPPort
 	seen := make(map[string]bool)
 	for _, h := range hosts {
 		for _, svc := range h.Services {
-			if !strings.HasPrefix(svc, "dtp-desirable/") && !strings.HasPrefix(svc, "dtp-auto/") {
+			negotiates := strings.HasPrefix(svc, "dtp-desirable/") || strings.HasPrefix(svc, "dtp-auto/")
+			trunking := strings.HasPrefix(svc, "dtp-") && strings.HasSuffix(svc, "/trunk")
+			if !negotiates && !trunking {
 				continue
 			}
 			key := h.MAC + "\x00" + svc
@@ -431,6 +435,16 @@ func dtpNegotiable(hosts []model.Host) []DTPPort {
 		return out[i].Service < out[j].Service
 	})
 	return out
+}
+
+// distinctDTPMACs counts the distinct ports (MACs) among DTP entries: a port
+// seen before and after negotiating carries two services but is one port.
+func distinctDTPMACs(ports []DTPPort) int {
+	seen := make(map[string]bool, len(ports))
+	for _, d := range ports {
+		seen[d.MAC] = true
+	}
+	return len(seen)
 }
 
 // dtpWho renders a DTP port as its MAC, plus the IP in parentheses when known.
@@ -466,7 +480,7 @@ func findingsLine(inv Inventory) string {
 	if n := distinctWeakAuthIPs(inv.WeakRoutingAuth); n > 0 {
 		parts = append(parts, plural(n, "router")+" with weak routing auth")
 	}
-	if n := len(inv.DTPNegotiable); n > 0 {
+	if n := distinctDTPMACs(inv.DTPNegotiable); n > 0 {
 		parts = append(parts, plural(n, "DTP port")+" negotiating trunks")
 	}
 	return strings.Join(parts, ", ")
@@ -548,7 +562,8 @@ func sortNumeric(vals []string) []string {
 
 // priorityTargets builds the operator's ranked shortlist from the inventory:
 // domain controllers first, then gateways, DHCP and DNS servers, then other
-// network devices and servers. Each IP appears once, carrying every reason it
+// network devices and servers, routers with weak routing auth and switch ports
+// negotiating DTP trunks. Each IP appears once, carrying every reason it
 // is interesting plus its host identity when known.
 func priorityTargets(inv Inventory) []string {
 	reasons := map[string][]string{}
@@ -878,8 +893,8 @@ func Markdown(w io.Writer, inv Inventory) error {
 	// trunk that reaches every VLAN (switch spoofing / VLAN hopping).
 	if len(inv.DTPNegotiable) > 0 {
 		p("## DTP trunk negotiation\n\n")
-		p("Switch ports whose DTP mode is `desirable` or `auto`, so a host that\n")
-		p("answers can negotiate a trunk and reach every VLAN (VLAN hopping):\n\n")
+		p("Switch ports whose DTP mode is `desirable` or `auto` (a host that answers\n")
+		p("can negotiate a trunk and reach every VLAN), or already trunking on this link:\n\n")
 		for _, d := range inv.DTPNegotiable {
 			p("- `%s` `%s`\n", dtpWho(d), d.Service)
 		}
