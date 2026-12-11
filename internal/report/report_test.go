@@ -794,7 +794,7 @@ func TestDTPNegotiableFinding(t *testing.T) {
 		{MAC: "00:1b:0d:00:00:03", IP: "10.0.0.3", Services: []string{"dtp-desirable/access"}},
 		{MAC: "00:1b:0d:00:00:09", Services: []string{"dtp-auto/access"}},
 	}, nil, nil, nil, nil)
-	if want := "2 DTP ports negotiating trunks"; !strings.Contains(findingsLine(inv), want) {
+	if want := "2 DTP ports open to trunking"; !strings.Contains(findingsLine(inv), want) {
 		t.Errorf("findingsLine = %q, want substring %q", findingsLine(inv), want)
 	}
 	var sum bytes.Buffer
@@ -839,7 +839,81 @@ func TestDTPNegotiableFinding(t *testing.T) {
 	// One port seen both before and after negotiating (access, then trunk)
 	// is still one port in the findings line.
 	one := BuildInventory([]model.Host{{MAC: "aa:aa:aa:aa:aa:aa", Services: []string{"dtp-auto/access", "dtp-auto/trunk"}}}, nil, nil, nil, nil)
-	if !strings.Contains(findingsLine(one), "1 DTP port negotiating trunks") {
+	if !strings.Contains(findingsLine(one), "1 DTP port open to trunking") {
 		t.Errorf("findingsLine(one) = %q", findingsLine(one))
+	}
+	// A port already trunking is "dtp trunk", not "dtp on": it no longer negotiates.
+	trunk := BuildInventory([]model.Host{{MAC: "00:1b:0d:00:00:01", IP: "10.0.0.1", Services: []string{"dtp-on/trunk"}}}, nil, nil, nil, nil)
+	if pt := priorityTargets(trunk); len(pt) != 1 || !strings.Contains(pt[0], "dtp trunk (VLAN hopping)") || strings.Contains(pt[0], "dtp on") {
+		t.Errorf("priorityTargets(trunk) = %v, want the dtp trunk reason", pt)
+	}
+}
+
+// TestVTPInventory checks VTP VLANs and domains get their own inventory
+// fields and report lines, apart from the native VLAN, and that a hostile
+// domain name cannot inject Markdown.
+func TestVTPInventory(t *testing.T) {
+	facts := []store.NetFact{
+		{Kind: "vlan", Value: "10"},
+		{Kind: "vtp-domain", Value: "LAB (revision 42, updater 10.0.0.3)"},
+		{Kind: "vtp-vlan", Value: "20"},
+		{Kind: "vtp-vlan", Value: "99"},
+		{Kind: "vtp-vlan", Value: "1"},
+		{Kind: "vtp-vlan", Value: "10"},
+	}
+	inv := BuildInventory(nil, nil, nil, facts, nil)
+	if want := []string{"10"}; !reflect.DeepEqual(inv.VLANs, want) {
+		t.Errorf("VLANs = %v, want %v", inv.VLANs, want)
+	}
+	if want := []string{"1", "10", "20", "99"}; !reflect.DeepEqual(inv.VTPVLANs, want) {
+		t.Errorf("VTPVLANs = %v, want %v", inv.VTPVLANs, want)
+	}
+	if want := []string{"LAB (revision 42, updater 10.0.0.3)"}; !reflect.DeepEqual(inv.VTPDomains, want) {
+		t.Errorf("VTPDomains = %v, want %v", inv.VTPDomains, want)
+	}
+
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	want := "  VLANs: 10\n  VTP VLANs: 1, 10, 20, 99\n  VTP domain: LAB (revision 42, updater 10.0.0.3)\n"
+	if !strings.Contains(sum.String(), want) {
+		t.Errorf("summary missing %q in:\n%s", want, sum.String())
+	}
+
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"- **VLANs:** 10\n",
+		"- **VTP VLANs:** 1, 10, 20, 99\n",
+		"- **VTP domain:** `LAB (revision 42, updater 10.0.0.3)`\n",
+	} {
+		if !strings.Contains(md.String(), want) {
+			t.Errorf("markdown missing %q in:\n%s", want, md.String())
+		}
+	}
+
+	b, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"vtp_vlans":["1","10","20","99"]`, `"vtp_domains":["LAB (revision 42, updater 10.0.0.3)"]`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("JSON lacks %s: %s", want, b)
+		}
+	}
+	b, _ = json.Marshal(BuildInventory(nil, nil, nil, nil, nil))
+	if strings.Contains(string(b), "vtp_") {
+		t.Errorf("empty VTP fields should be omitted: %s", b)
+	}
+
+	// A domain carrying a backtick and Markdown cannot break out of its code span.
+	evil := BuildInventory(nil, nil, nil, []store.NetFact{{Kind: "vtp-domain", Value: "X` **pwn** [a](http://x) `"}}, nil)
+	md.Reset()
+	if err := Markdown(&md, evil); err != nil {
+		t.Fatal(err)
+	}
+	if want := "- **VTP domain:** `X' **pwn** [a](http://x) '`\n"; !strings.Contains(md.String(), want) {
+		t.Errorf("markdown missing escaped domain %q in:\n%s", want, md.String())
 	}
 }

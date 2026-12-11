@@ -110,6 +110,9 @@ func TestVTPSummary(t *testing.T) {
 	if want := "vtp v2 summary, domain LAB, revision 42, updater 10.0.0.3"; ev.Summary != want {
 		t.Errorf("Summary = %q, want %q", ev.Summary, want)
 	}
+	if want := "LAB (revision 42, updater 10.0.0.3)"; ev.VTPDomain != want {
+		t.Errorf("VTPDomain = %q, want %q", ev.VTPDomain, want)
+	}
 	if s := fmt.Sprintf("%+v", ev); strings.Contains(s, "s3cr3t") {
 		t.Errorf("event leaks the MD5 digest: %s", s)
 	}
@@ -122,6 +125,47 @@ func TestVTPSummaryNoUpdater(t *testing.T) {
 	ev := parseVTP(t, vtpFrame(t, body))
 	if want := "vtp v1 summary, domain LAB, revision 7"; ev.Summary != want {
 		t.Errorf("Summary = %q, want %q", ev.Summary, want)
+	}
+	if want := "LAB (revision 7)"; ev.VTPDomain != want {
+		t.Errorf("VTPDomain = %q, want %q", ev.VTPDomain, want)
+	}
+	// A Summary without a domain name carries no domain line.
+	ev = parseVTP(t, vtpFrame(t, vtpSummaryBody(2, "", 5, net.IP{10, 0, 0, 3}, "", "")))
+	if ev.VTPDomain != "" {
+		t.Errorf("VTPDomain = %q, want empty without a domain", ev.VTPDomain)
+	}
+}
+
+// TestVTPSubsetEthernetOnly checks non-Ethernet entries (the FDDI / Token Ring
+// defaults 1002–1005) are left out of the IDs and the names.
+func TestVTPSubsetEthernetOnly(t *testing.T) {
+	fddi := vtpEntry(1002, "fddi-default")
+	fddi[2] = 2 // type FDDI
+	trcrf := vtpEntry(1003, "token-ring-default")
+	trcrf[2] = 3 // type Token Ring
+	body := vtpSubsetBody(2, "LAB", 42, vtpEntry(1, "default"), fddi, trcrf, vtpEntry(10, "USERS"))
+	ev := parseVTP(t, vtpFrame(t, body))
+	if want := []uint16{1, 10}; !reflect.DeepEqual(ev.VLANs, want) {
+		t.Errorf("VLANs = %v, want %v", ev.VLANs, want)
+	}
+	if want := "vtp v2 subset, domain LAB, revision 42, 2 vlans: default, USERS"; ev.Summary != want {
+		t.Errorf("Summary = %q, want %q", ev.Summary, want)
+	}
+}
+
+// TestVTPv3AdvertsRejected checks VTPv3 Summary and Subset Advertisements,
+// whose layout differs from v1/v2, are refused while v1/v2 still parse.
+func TestVTPv3AdvertsRejected(t *testing.T) {
+	rejectVTP(t, "v3 summary", vtpFrame(t, vtpSummaryBody(3, "LAB", 42, net.IP{10, 0, 0, 3}, "251211093000", "0123456789abcdef")))
+	rejectVTP(t, "v3 subset", vtpFrame(t, vtpSubsetBody(3, "LAB", 42, vtpEntry(10, "USERS"))))
+	parseVTP(t, vtpFrame(t, vtpSummaryBody(1, "LAB", 42, net.IP{10, 0, 0, 3}, "", "")))
+	parseVTP(t, vtpFrame(t, vtpSubsetBody(1, "LAB", 42, vtpEntry(10, "USERS"))))
+	ev := parseVTP(t, vtpFrame(t, vtpHeader(3, 3, 0, "LAB")))
+	if want := "vtp v3 request, domain LAB"; ev.Summary != want {
+		t.Errorf("Summary = %q, want %q", ev.Summary, want)
+	}
+	if ev.VTPDomain != "" {
+		t.Errorf("VTPDomain = %q, want empty for a request", ev.VTPDomain)
 	}
 }
 

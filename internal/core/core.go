@@ -17,6 +17,10 @@ type Correlator struct {
 	store store.Store
 }
 
+// vtpMaxVLANFacts mirrors the store's per-kind fact cap (store.maxFactsPerKind):
+// VTP VLANs past it would be dropped anyway, so they are not written at all.
+const vtpMaxVLANFacts = 256
+
 // New returns a correlator backed by s.
 func New(s store.Store) *Correlator { return &Correlator{store: s} }
 
@@ -74,9 +78,19 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if e.VLAN != 0 {
 			_ = c.store.AddNetFact("vlan", strconv.Itoa(int(e.VLAN)))
 		}
-		// The VLANs of a VTP domain are network-wide too.
-		for _, v := range e.VLANs {
-			_ = c.store.AddNetFact("vlan", strconv.Itoa(int(v)))
+		// The VLANs of a VTP domain are network-wide too, but kept apart from
+		// the link's native VLAN ("vlan"): VTP is unauthenticated, so a large or
+		// forged Subset must not crowd the native VLAN out of its fact slots.
+		// The store keeps at most vtpMaxVLANFacts per kind, so stop there
+		// instead of amplifying writes.
+		for i, v := range e.VLANs {
+			if i >= vtpMaxVLANFacts {
+				break
+			}
+			_ = c.store.AddNetFact("vtp-vlan", strconv.Itoa(int(v)))
+		}
+		if d := cleanText(e.VTPDomain); d != "" {
+			_ = c.store.AddNetFact("vtp-domain", d)
 		}
 		if e.STPRoot != "" {
 			_ = c.store.AddNetFact("stp-root", e.STPRoot)

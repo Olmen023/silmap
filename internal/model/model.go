@@ -57,6 +57,9 @@ type Event struct {
 	// VLANs are the VLAN IDs of a domain a switch advertises (VTP): network-wide
 	// intel, not tied to the source host.
 	VLANs []uint16
+	// VTPDomain is the readable VTP domain line ("LAB (revision 42, updater
+	// 10.0.0.3)"): network-wide intel, not tied to the source host.
+	VTPDomain string
 	// Segment-level infrastructure (network-wide, not tied to the source host):
 	// default gateways — DHCP routers (opt 3) or an HSRP virtual IP — plus DNS
 	// servers (DHCP opt 6) and the DHCP domain name (opt 15).

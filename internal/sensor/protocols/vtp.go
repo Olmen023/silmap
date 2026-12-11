@@ -45,6 +45,8 @@ const (
 // passive VLAN inventory for planning an authorized engagement. A high revision
 // marks the domain a rogue "VTP bombing" switch would wipe. silmap only
 // decodes the received frame; it never sends VTP. The MD5 digest is never read.
+// VTPv3 Summary and Subset use another layout and are refused; v3 Requests and
+// Joins share the v1/v2 header and are decoded.
 type VTP struct{}
 
 // Protocol implements sensor.Parser.
@@ -74,23 +76,32 @@ func (VTP) Parse(f sensor.Frame) (*model.Event, bool) {
 	prefix := fmt.Sprintf("vtp v%d", ver)
 
 	var (
-		summary string
-		vlans   []uint16
+		summary    string
+		vtpDomLine string
+		vlans      []uint16
 	)
 	switch code {
 	case vtpSummary:
-		if len(p) < 40 {
+		// VTPv3 lays out Summary and Subset differently; only v1/v2 are decoded.
+		if ver == 3 || len(p) < 40 {
 			return nil, false
 		}
-		summary = prefix + " summary" + vtpDomainPart(vtpDomain(p))
-		summary += fmt.Sprintf(", revision %d", binary.BigEndian.Uint32(p[36:40]))
+		dom := vtpDomain(p)
+		rev := fmt.Sprintf("revision %d", binary.BigEndian.Uint32(p[36:40]))
+		summary = prefix + " summary" + vtpDomainPart(dom) + ", " + rev
+		details := []string{rev}
 		if len(p) >= 44 {
-			summary += ", updater " + net.IP(p[40:44]).String()
+			upd := "updater " + net.IP(p[40:44]).String()
+			summary += ", " + upd
+			details = append(details, upd)
+		}
+		if dom != "" {
+			vtpDomLine = dom + " (" + strings.Join(details, ", ") + ")"
 		}
 		// p[44:56] is the update timestamp and p[56:72] the MD5 digest; neither
 		// is read (the digest must never be copied out of the frame).
 	case vtpSubset:
-		if len(p) < 40 {
+		if ver == 3 || len(p) < 40 {
 			return nil, false
 		}
 		var names []string
@@ -122,6 +133,7 @@ func (VTP) Parse(f sensor.Frame) (*model.Event, bool) {
 		Role:      "network-device", // the sender is a switch
 		Service:   fmt.Sprintf("vtp-v%d", ver),
 		VLANs:     vlans,
+		VTPDomain: vtpDomLine,
 		Summary:   summary,
 	}, true
 }
@@ -153,9 +165,10 @@ func vtpDomainPart(d string) string {
 
 // vtpEntries walks the Subset VLAN-info entries. Each entry starts with its
 // total length (including that byte); a length below the 12-byte fixed part or
-// past the payload stops the walk, keeping what parsed so far. It returns the
-// VLAN IDs in 1..4094, deduplicated and sorted, and up to vtpMaxNames names of
-// those entries for the summary.
+// past the payload stops the walk, keeping what parsed so far. Only Ethernet
+// entries (type 1) are kept. It returns their VLAN IDs in 1..4094,
+// deduplicated and sorted, and up to vtpMaxNames names of those entries for
+// the summary.
 func vtpEntries(b []byte) ([]uint16, []string) {
 	seen := map[uint16]bool{}
 	var (
@@ -170,6 +183,11 @@ func vtpEntries(b []byte) ([]uint16, []string) {
 		}
 		e := b[off : off+elen]
 		off += elen
+		// Only Ethernet VLANs (type 1) count: the FDDI / Token Ring defaults
+		// (1002–1005) every Catalyst carries would otherwise show everywhere.
+		if e[2] != 1 {
+			continue
+		}
 		id := binary.BigEndian.Uint16(e[4:6])
 		if id < 1 || id > 4094 || seen[id] {
 			continue

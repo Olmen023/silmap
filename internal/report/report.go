@@ -160,6 +160,12 @@ func Summary(w io.Writer, inv Inventory) {
 	if len(inv.VLANs) > 0 {
 		fmt.Fprintf(w, "  VLANs: %s\n", strings.Join(inv.VLANs, ", "))
 	}
+	if len(inv.VTPVLANs) > 0 {
+		fmt.Fprintf(w, "  VTP VLANs: %s\n", strings.Join(inv.VTPVLANs, ", "))
+	}
+	for _, d := range inv.VTPDomains {
+		fmt.Fprintf(w, "  VTP domain: %s\n", d)
+	}
 	if len(inv.STPRoots) > 0 {
 		fmt.Fprintf(w, "  STP root bridge: %s\n", strings.Join(inv.STPRoots, ", "))
 	}
@@ -481,7 +487,7 @@ func findingsLine(inv Inventory) string {
 		parts = append(parts, plural(n, "router")+" with weak routing auth")
 	}
 	if n := distinctDTPMACs(inv.DTPNegotiable); n > 0 {
-		parts = append(parts, plural(n, "DTP port")+" negotiating trunks")
+		parts = append(parts, plural(n, "DTP port")+" open to trunking")
 	}
 	return strings.Join(parts, ", ")
 }
@@ -609,7 +615,12 @@ func priorityTargets(inv Inventory) []string {
 		add(a.IP, "weak routing auth ("+weakRoutingProto(a.Service)+")")
 	}
 	for _, d := range inv.DTPNegotiable {
-		add(d.IP, "dtp "+dtpMode(d.Service)+" (VLAN hopping)")
+		// A port already trunking does not negotiate: say so instead of its mode.
+		if strings.HasSuffix(d.Service, "/trunk") {
+			add(d.IP, "dtp trunk (VLAN hopping)")
+		} else {
+			add(d.IP, "dtp "+dtpMode(d.Service)+" (VLAN hopping)")
+		}
 	}
 	// A contested IP (claimed by more than one MAC) is a high-signal finding —
 	// an impersonation or active ARP spoofing — so it belongs on the shortlist,
@@ -719,6 +730,8 @@ type Inventory struct {
 	DHCPServers     []string           `json:"dhcp_servers,omitempty"`
 	Domains         []string           `json:"domains,omitempty"`
 	VLANs           []string           `json:"vlans,omitempty"`
+	VTPVLANs        []string           `json:"vtp_vlans,omitempty"`
+	VTPDomains      []string           `json:"vtp_domains,omitempty"`
 	STPRoots        []string           `json:"stp_roots,omitempty"`
 	Routes          []string           `json:"routes,omitempty"`
 	QueriedUnseen   []UnseenName       `json:"queried_unseen,omitempty"`
@@ -761,6 +774,8 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		DHCPServers:     sortIPs(factValues(facts, "dhcp-server")),
 		Domains:         factValues(facts, "domain"),
 		VLANs:           sortNumeric(factValues(facts, "vlan")),
+		VTPVLANs:        sortNumeric(factValues(facts, "vtp-vlan")),
+		VTPDomains:      factValues(facts, "vtp-domain"),
 		STPRoots:        factValues(facts, "stp-root"),
 		Routes:          sortRoutes(factValues(facts, "route")),
 		QueriedUnseen:   unresolvedNames(hosts, queriers),
@@ -847,13 +862,19 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("\n")
 
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
-	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.STPRoots) > 0 || len(inv.Routes) > 0 {
+	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.Routes) > 0 {
 		p("## Infrastructure\n\n")
 		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv.Hosts))
 		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv.Hosts))
 		mdList(w, "DHCP servers", annotateIPs(inv.DHCPServers, inv.Hosts))
 		mdList(w, "DHCP domain", inv.Domains)
 		mdList(w, "VLANs", inv.VLANs)
+		mdList(w, "VTP VLANs", inv.VTPVLANs)
+		// The VTP domain name comes off the wire: render it as inline code so
+		// no Markdown in it is interpreted.
+		for _, d := range inv.VTPDomains {
+			p("- **VTP domain:** %s\n", mdCode(d))
+		}
 		mdList(w, "STP root bridge", inv.STPRoots)
 		mdList(w, "Advertised routes", inv.Routes)
 		p("\n")
@@ -960,6 +981,12 @@ func roleCell(h model.Host) string {
 		return h.Domain
 	}
 	return ""
+}
+
+// mdCode renders an untrusted string as a Markdown inline code span, turning
+// any backtick into a quote so the value cannot close the span early.
+func mdCode(s string) string {
+	return "`" + strings.ReplaceAll(s, "`", "'") + "`"
 }
 
 func mdList(w io.Writer, label string, vals []string) {

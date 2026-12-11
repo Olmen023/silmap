@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -199,34 +200,74 @@ func TestCorrelatorRoutesFact(t *testing.T) {
 }
 
 // TestCorrelatorVLANsFact checks the VLANs of a VTP domain are projected into
-// the network-wide "vlan" facts, merged with a CDP native VLAN without
-// duplicates.
+// their own "vtp-vlan" facts, apart from the CDP native VLAN ("vlan"), and the
+// VTP domain line into a "vtp-domain" fact with control characters stripped.
 func TestCorrelatorVLANsFact(t *testing.T) {
 	st := store.NewMemory()
 	c := New(st)
 	now := time.Now()
-	ch := make(chan model.Event, 2)
+	ch := make(chan model.Event, 3)
 	ch <- model.Event{Protocol: model.ProtoCDP, Iface: "eth0", SrcIP: "10.0.0.5", SrcMAC: "00:11:22:33:44:55",
 		Role: "network-device", VLAN: 10, Timestamp: now}
 	ch <- model.Event{Protocol: model.ProtoVTP, Iface: "eth0", SrcMAC: "00:1b:0d:00:00:03",
 		Role: "network-device", VLANs: []uint16{1, 10, 20, 99}, Timestamp: now}
+	ch <- model.Event{Protocol: model.ProtoVTP, Iface: "eth0", SrcMAC: "00:1b:0d:00:00:03",
+		Role: "network-device", VTPDomain: "LAB\n (revision 42, updater 10.0.0.3)", Timestamp: now}
 	close(ch)
 	if err := c.Consume(ch); err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]int{}
+	got := map[string]map[string]int{}
 	for _, f := range st.NetFacts() {
-		if f.Kind == "vlan" {
-			got[f.Value]++
+		if got[f.Kind] == nil {
+			got[f.Kind] = map[string]int{}
+		}
+		got[f.Kind][f.Value]++
+	}
+	if want := map[string]int{"10": 1}; !reflect.DeepEqual(got["vlan"], want) {
+		t.Errorf("vlan facts = %v, want only the native VLAN %v", got["vlan"], want)
+	}
+	if want := map[string]int{"1": 1, "10": 1, "20": 1, "99": 1}; !reflect.DeepEqual(got["vtp-vlan"], want) {
+		t.Errorf("vtp-vlan facts = %v, want %v", got["vtp-vlan"], want)
+	}
+	if want := map[string]int{"LAB (revision 42, updater 10.0.0.3)": 1}; !reflect.DeepEqual(got["vtp-domain"], want) {
+		t.Errorf("vtp-domain facts = %v, want %v", got["vtp-domain"], want)
+	}
+}
+
+// TestCorrelatorVTPVLANsCapped checks a huge (possibly forged) VTP VLAN list
+// stops at the per-kind cap and never displaces the native VLAN.
+func TestCorrelatorVTPVLANsCapped(t *testing.T) {
+	st := store.NewMemory()
+	c := New(st)
+	now := time.Now()
+	var many []uint16
+	for v := uint16(1); v <= 1000; v++ {
+		many = append(many, v)
+	}
+	ch := make(chan model.Event, 2)
+	ch <- model.Event{Protocol: model.ProtoVTP, Iface: "eth0", SrcMAC: "00:1b:0d:00:00:03",
+		Role: "network-device", VLANs: many, Timestamp: now}
+	ch <- model.Event{Protocol: model.ProtoCDP, Iface: "eth0", SrcIP: "10.0.0.5", SrcMAC: "00:11:22:33:44:55",
+		Role: "network-device", VLAN: 77, Timestamp: now}
+	close(ch)
+	if err := c.Consume(ch); err != nil {
+		t.Fatal(err)
+	}
+	vtp, native := 0, []string(nil)
+	for _, f := range st.NetFacts() {
+		switch f.Kind {
+		case "vtp-vlan":
+			vtp++
+		case "vlan":
+			native = append(native, f.Value)
 		}
 	}
-	if len(got) != 4 {
-		t.Fatalf("vlan facts = %v, want 4 distinct", got)
+	if vtp != vtpMaxVLANFacts {
+		t.Errorf("vtp-vlan facts = %d, want capped at %d", vtp, vtpMaxVLANFacts)
 	}
-	for _, v := range []string{"1", "10", "20", "99"} {
-		if got[v] != 1 {
-			t.Errorf("vlan fact %q count = %d, want 1", v, got[v])
-		}
+	if want := []string{"77"}; !reflect.DeepEqual(native, want) {
+		t.Errorf("vlan facts = %v, want %v", native, want)
 	}
 }
 
