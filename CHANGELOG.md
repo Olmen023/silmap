@@ -57,6 +57,11 @@ not yet versioned, so changes are grouped under *Unreleased*.
   sending.
 - **At-a-glance findings** line in the text summary and Markdown header (a count
   of poisoning candidates, IP conflicts and silent hosts).
+- **Weak routing authentication as a finding.** OSPF/EIGRP/RIP services whose
+  authentication is `none` or cleartext `simple` — a route-injection risk — now
+  surface as a first-class finding: counted in the findings line, listed in the
+  text summary and a dedicated Markdown section, ranked in the priority-target
+  shortlist, and carried in the JSON report (`weak_routing_auth`).
 - **NIC-vendor and MAC-privacy intelligence.** The MAC OUI resolves a NIC
   vendor (flagging virtualization platforms as VMs); a locally-administered /
   randomized MAC — the U/L bit set, no real OUI — is flagged as

@@ -250,7 +250,7 @@ Passive inventory — 12 host(s)
 10.0.1.2        52:54:00:00:01:02  [vendor=QEMU/KVM role=network-device svc=rip-v2/auth-none via=2]
 
 Summary — 12 host(s)
-  Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host
+  Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host, 3 routers with weak routing auth
   OS: Apple=1 Linux=1 Windows=3 network-device=1 unknown=6
   Domain controllers: (none)
   Servers: 10.0.0.60 FILESRV01 (Dell)
@@ -264,6 +264,9 @@ Summary — 12 host(s)
   VLANs: 10
   STP root bridge: 00:1b:0d:00:00:03 (priority 32768)
   Advertised routes (RIP): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12
+  Weak routing auth (route injection risk): 10.0.0.2 ospf-area-0.0.0.0/auth-none
+  Weak routing auth (route injection risk): 10.0.0.3 eigrp-as-100/auth-none
+  Weak routing auth (route injection risk): 10.0.1.2 rip-v2/auth-none
   IP conflict (gateway!): 10.0.0.1 claimed by 00:00:0c:07:ac:0a (HSRP virtual, group 10 — expected), 66:66:66:66:66:66 (suspect)
   Poisoning candidate (queried, unseen): BACKUP01 (asked by 10.0.0.70)
   Poisoning candidate (queried, unseen): WPAD [HIGH-VALUE: WPAD → NTLM relay] (asked by 10.0.0.70)

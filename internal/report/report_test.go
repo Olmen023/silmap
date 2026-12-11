@@ -538,6 +538,166 @@ func TestAdvertisedRoutes(t *testing.T) {
 // TestBuildInventoryExpectedMACs checks that Expected is filled only for
 // conflicts with an FHRP virtual MAC, that it is sorted, that the caller's
 // input is not mutated, and that JSON omits expected_macs when absent.
+// TestWeakRoutingServiceClassification checks which service labels count as
+// weak routing auth: none/simple for the three protocols are weak; md5/crypto/
+// sha256 and unrelated services are not.
+func TestWeakRoutingServiceClassification(t *testing.T) {
+	weak := []string{
+		"ospf-area-0.0.0.0/auth-none",
+		"ospf-area-0.0.0.1/auth-simple",
+		"eigrp-as-100/auth-none",
+		"eigrp-as-200/auth-simple",
+		"rip-v2/auth-none",
+		"rip-v2/auth-simple",
+	}
+	for _, svc := range weak {
+		if !weakRoutingService(svc) {
+			t.Errorf("weakRoutingService(%q) = false, want true", svc)
+		}
+	}
+	notWeak := []string{
+		"ospf-area-0.0.0.0/auth-md5",
+		"ospf-area-0.0.0.0/auth-crypto",
+		"eigrp-as-100/auth-md5",
+		"eigrp-as-100/auth-sha256",
+		"rip-v2/auth-md5",
+		"rip-v2/auth-unknown",
+		"afp", // unrelated service
+		"routeros-6.49.10",
+	}
+	for _, svc := range notWeak {
+		if weakRoutingService(svc) {
+			t.Errorf("weakRoutingService(%q) = true, want false", svc)
+		}
+	}
+}
+
+// TestWeakRoutingAuth checks weakRoutingAuth returns one entry per (IP, service),
+// sorted by numeric IP then service, skips hosts without an IP, dedupes and
+// ignores unrelated/non-weak services.
+func TestWeakRoutingAuth(t *testing.T) {
+	hosts := []model.Host{
+		// Out of numeric order to prove sorting (10.0.0.20 before 10.0.0.3).
+		{IP: "10.0.0.20", Services: []string{"rip-v2/auth-simple", "rip-v2/auth-none"}},
+		{IP: "10.0.0.3", Services: []string{"eigrp-as-100/auth-none", "afp", "eigrp-as-100/auth-md5"}},
+		// Duplicate service on the same host → deduped.
+		{IP: "10.0.0.3", Services: []string{"eigrp-as-100/auth-none"}},
+		// Host without an IP → skipped.
+		{Services: []string{"ospf-area-0.0.0.0/auth-none"}},
+		{IP: "10.0.0.1", Services: []string{"ospf-area-0.0.0.0/auth-none"}},
+	}
+	got := weakRoutingAuth(hosts)
+	want := []WeakAuth{
+		{IP: "10.0.0.1", Service: "ospf-area-0.0.0.0/auth-none"},
+		{IP: "10.0.0.3", Service: "eigrp-as-100/auth-none"},
+		{IP: "10.0.0.20", Service: "rip-v2/auth-none"},
+		{IP: "10.0.0.20", Service: "rip-v2/auth-simple"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("weakRoutingAuth = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("weakRoutingAuth[%d] = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+// TestWeakRoutingAuthFinding checks the findings line wording, the summary line,
+// the Markdown section, JSON presence/absence and the priority-target reason.
+func TestWeakRoutingAuthFinding(t *testing.T) {
+	// One router (two weak services on the same IP) → "1 router with weak
+	// routing auth" in the findings line.
+	one := BuildInventory([]model.Host{
+		{IP: "10.0.0.2", Services: []string{"ospf-area-0.0.0.0/auth-none", "ospf-area-0.0.0.1/auth-simple"}},
+	}, nil, nil, nil, nil)
+	if want := "1 router with weak routing auth"; !strings.Contains(findingsLine(one), want) {
+		t.Errorf("findingsLine(one) = %q, want substring %q", findingsLine(one), want)
+	}
+
+	// Two routers → pluralized.
+	two := BuildInventory([]model.Host{
+		{IP: "10.0.0.2", Services: []string{"ospf-area-0.0.0.0/auth-none"}},
+		{IP: "10.0.0.3", Services: []string{"eigrp-as-100/auth-none"}},
+	}, nil, nil, nil, nil)
+	if want := "2 routers with weak routing auth"; !strings.Contains(findingsLine(two), want) {
+		t.Errorf("findingsLine(two) = %q, want substring %q", findingsLine(two), want)
+	}
+
+	// Summary: one line per entry after the Advertised routes line.
+	inv := BuildInventory([]model.Host{
+		{IP: "10.0.0.2", Services: []string{"ospf-area-0.0.0.0/auth-none"}},
+		{IP: "10.0.0.3", Services: []string{"eigrp-as-100/auth-none"}},
+	}, nil, nil, nil, nil)
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if want := "  Weak routing auth (route injection risk): 10.0.0.2 ospf-area-0.0.0.0/auth-none"; !strings.Contains(sum.String(), want) {
+		t.Errorf("summary missing %q in:\n%s", want, sum.String())
+	}
+	if want := "  Weak routing auth (route injection risk): 10.0.0.3 eigrp-as-100/auth-none"; !strings.Contains(sum.String(), want) {
+		t.Errorf("summary missing %q in:\n%s", want, sum.String())
+	}
+
+	// Markdown: a section with one bullet per entry, IP and service in backticks.
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"## Weak routing authentication",
+		"- `10.0.0.2` `ospf-area-0.0.0.0/auth-none`",
+		"- `10.0.0.3` `eigrp-as-100/auth-none`",
+	} {
+		if !strings.Contains(md.String(), want) {
+			t.Errorf("markdown missing %q in:\n%s", want, md.String())
+		}
+	}
+	// Placed next to the IP-conflicts section (immediately after it) when both
+	// are present.
+	confInv := BuildInventory([]model.Host{
+		{IP: "10.0.0.2", Services: []string{"ospf-area-0.0.0.0/auth-none"}},
+	}, nil, nil, nil, []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}})
+	md.Reset()
+	if err := Markdown(&md, confInv); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Index(md.String(), "## Weak routing authentication") < strings.Index(md.String(), "## IP conflicts") {
+		t.Errorf("weak routing auth section should follow IP conflicts in:\n%s", md.String())
+	}
+
+	// priorityTargets: the weak-auth IP carries a "weak routing auth (proto)" reason.
+	pt := priorityTargets(inv)
+	found := false
+	for _, line := range pt {
+		if strings.Contains(line, "10.0.0.2") && strings.Contains(line, "weak routing auth (ospf)") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("priorityTargets missing weak routing auth (ospf) reason in:\n%s", strings.Join(pt, "\n"))
+	}
+
+	// JSON: field present when non-empty, omitted when empty.
+	var b bytes.Buffer
+	if err := JSON(&b, inv); err != nil {
+		t.Fatal(err)
+	}
+	var got Inventory
+	if err := json.Unmarshal(b.Bytes(), &got); err != nil {
+		t.Fatalf("output is not valid JSON: %v\n%s", err, b.String())
+	}
+	if len(got.WeakRoutingAuth) != 2 {
+		t.Errorf("weak_routing_auth = %v, want 2 entries", got.WeakRoutingAuth)
+	}
+	var empty bytes.Buffer
+	if err := JSON(&empty, BuildInventory(nil, nil, nil, nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(empty.String(), "weak_routing_auth") {
+		t.Errorf("weak_routing_auth should be omitted when empty:\n%s", empty.String())
+	}
+}
+
 func TestBuildInventoryExpectedMACs(t *testing.T) {
 	conflicts := []store.IPConflict{
 		{IP: "10.0.0.1", MACs: []string{"66:66:66:66:66:66", "00:00:0c:07:ac:0a"}},

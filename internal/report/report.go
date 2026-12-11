@@ -25,14 +25,18 @@ import (
 // string compare. The input is not mutated.
 func sortIPs(ips []string) []string {
 	out := append([]string(nil), ips...)
-	sort.Slice(out, func(i, j int) bool {
-		a, b := net.ParseIP(out[i]), net.ParseIP(out[j])
-		if a == nil || b == nil {
-			return out[i] < out[j]
-		}
-		return bytes.Compare(a.To16(), b.To16()) < 0
-	})
+	sort.Slice(out, func(i, j int) bool { return ipLess(out[i], out[j]) })
 	return out
+}
+
+// ipLess compares two IP strings numerically (IPv4/IPv6 via the 16-byte form),
+// falling back to a string compare for unparseable values.
+func ipLess(a, b string) bool {
+	pa, pb := net.ParseIP(a), net.ParseIP(b)
+	if pa == nil || pb == nil {
+		return a < b
+	}
+	return bytes.Compare(pa.To16(), pb.To16()) < 0
 }
 
 // Text writes a human-readable inventory to w: one line per host with its
@@ -161,6 +165,9 @@ func Summary(w io.Writer, inv Inventory) {
 	}
 	if len(inv.Routes) > 0 {
 		fmt.Fprintf(w, "  Advertised routes (RIP): %s\n", strings.Join(inv.Routes, ", "))
+	}
+	for _, a := range inv.WeakRoutingAuth {
+		fmt.Fprintf(w, "  Weak routing auth (route injection risk): %s %s\n", a.IP, a.Service)
 	}
 
 	// IPs claimed by more than one MAC: a classic ARP-spoofing / impersonation
@@ -316,6 +323,75 @@ func silentHosts(hosts []model.Host, wantedIPs []string) []string {
 	return out
 }
 
+// WeakAuth is one weak routing-protocol authentication observation: a host
+// whose OSPF/EIGRP/RIP service uses no or cleartext (simple) authentication, so
+// an attacker can inject routes into the segment.
+type WeakAuth struct {
+	IP      string `json:"ip"`
+	Service string `json:"service"`
+}
+
+// weakRoutingAuth returns one entry per (host IP, service) whose routing
+// protocol authenticates weakly, sorted by numeric IP then service. Hosts
+// without an IP are skipped.
+func weakRoutingAuth(hosts []model.Host) []WeakAuth {
+	var out []WeakAuth
+	seen := make(map[string]bool)
+	for _, h := range hosts {
+		if h.IP == "" {
+			continue
+		}
+		for _, svc := range h.Services {
+			if !weakRoutingService(svc) {
+				continue
+			}
+			key := h.IP + "\x00" + svc
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, WeakAuth{IP: h.IP, Service: svc})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IP != out[j].IP {
+			return ipLess(out[i].IP, out[j].IP)
+		}
+		return out[i].Service < out[j].Service
+	})
+	return out
+}
+
+// weakRoutingService reports whether svc is an OSPF/EIGRP/RIP service whose
+// authentication is absent ("none") or cleartext ("simple").
+func weakRoutingService(svc string) bool {
+	switch {
+	case strings.HasPrefix(svc, "ospf-"), strings.HasPrefix(svc, "eigrp-"), strings.HasPrefix(svc, "rip-"):
+	default:
+		return false
+	}
+	return strings.HasSuffix(svc, "/auth-none") || strings.HasSuffix(svc, "/auth-simple")
+}
+
+// weakRoutingProto returns the routing protocol prefix of a weak-auth service
+// (the part before the first "-": ospf/eigrp/rip).
+func weakRoutingProto(svc string) string {
+	if i := strings.IndexByte(svc, '-'); i >= 0 {
+		return svc[:i]
+	}
+	return svc
+}
+
+// distinctWeakAuthIPs counts the distinct IPs among weak-auth entries, so the
+// findings line reports routers rather than services.
+func distinctWeakAuthIPs(auths []WeakAuth) int {
+	seen := make(map[string]bool, len(auths))
+	for _, a := range auths {
+		seen[a.IP] = true
+	}
+	return len(seen)
+}
+
 // findingsLine summarizes the network-wide findings as one phrase (non-zero
 // categories only), for an at-a-glance count in the report header.
 func findingsLine(inv Inventory) string {
@@ -328,6 +404,9 @@ func findingsLine(inv Inventory) string {
 	}
 	if n := len(inv.SilentHosts); n > 0 {
 		parts = append(parts, plural(n, "silent host"))
+	}
+	if n := distinctWeakAuthIPs(inv.WeakRoutingAuth); n > 0 {
+		parts = append(parts, plural(n, "router")+" with weak routing auth")
 	}
 	return strings.Join(parts, ", ")
 }
@@ -450,6 +529,9 @@ func priorityTargets(inv Inventory) []string {
 			add(h.IP, "server")
 		}
 	}
+	for _, a := range inv.WeakRoutingAuth {
+		add(a.IP, "weak routing auth ("+weakRoutingProto(a.Service)+")")
+	}
 	// A contested IP (claimed by more than one MAC) is a high-signal finding —
 	// an impersonation or active ARP spoofing — so it belongs on the shortlist,
 	// not only in its own section. When it is also infrastructure (a spoofed
@@ -551,18 +633,19 @@ func group(w io.Writer, title string, hs []model.Host) {
 // (JSON) report: the host graph plus the network-wide intel that the text
 // summary surfaces — infrastructure, queried-but-unseen names and IP conflicts.
 type Inventory struct {
-	Meta          *Meta              `json:"meta,omitempty"`
-	Hosts         []model.Host       `json:"hosts"`
-	Gateways      []string           `json:"gateways,omitempty"`
-	DNSServers    []string           `json:"dns_servers,omitempty"`
-	DHCPServers   []string           `json:"dhcp_servers,omitempty"`
-	Domains       []string           `json:"domains,omitempty"`
-	VLANs         []string           `json:"vlans,omitempty"`
-	STPRoots      []string           `json:"stp_roots,omitempty"`
-	Routes        []string           `json:"routes,omitempty"`
-	QueriedUnseen []UnseenName       `json:"queried_unseen,omitempty"`
-	SilentHosts   []string           `json:"silent_hosts,omitempty"`
-	Conflicts     []store.IPConflict `json:"conflicts,omitempty"`
+	Meta            *Meta              `json:"meta,omitempty"`
+	Hosts           []model.Host       `json:"hosts"`
+	Gateways        []string           `json:"gateways,omitempty"`
+	DNSServers      []string           `json:"dns_servers,omitempty"`
+	DHCPServers     []string           `json:"dhcp_servers,omitempty"`
+	Domains         []string           `json:"domains,omitempty"`
+	VLANs           []string           `json:"vlans,omitempty"`
+	STPRoots        []string           `json:"stp_roots,omitempty"`
+	Routes          []string           `json:"routes,omitempty"`
+	QueriedUnseen   []UnseenName       `json:"queried_unseen,omitempty"`
+	SilentHosts     []string           `json:"silent_hosts,omitempty"`
+	Conflicts       []store.IPConflict `json:"conflicts,omitempty"`
+	WeakRoutingAuth []WeakAuth         `json:"weak_routing_auth,omitempty"`
 }
 
 // Meta records which engagement produced a report and when, so the exported
@@ -592,17 +675,18 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		out = append(out, cc)
 	}
 	return Inventory{
-		Hosts:         hosts,
-		Gateways:      sortIPs(factValues(facts, "gateway")),
-		DNSServers:    sortIPs(factValues(facts, "dns")),
-		DHCPServers:   sortIPs(factValues(facts, "dhcp-server")),
-		Domains:       factValues(facts, "domain"),
-		VLANs:         sortNumeric(factValues(facts, "vlan")),
-		STPRoots:      factValues(facts, "stp-root"),
-		Routes:        sortRoutes(factValues(facts, "route")),
-		QueriedUnseen: unresolvedNames(hosts, queriers),
-		SilentHosts:   sortIPs(silentHosts(hosts, wantedIPs)),
-		Conflicts:     out,
+		Hosts:           hosts,
+		Gateways:        sortIPs(factValues(facts, "gateway")),
+		DNSServers:      sortIPs(factValues(facts, "dns")),
+		DHCPServers:     sortIPs(factValues(facts, "dhcp-server")),
+		Domains:         factValues(facts, "domain"),
+		VLANs:           sortNumeric(factValues(facts, "vlan")),
+		STPRoots:        factValues(facts, "stp-root"),
+		Routes:          sortRoutes(factValues(facts, "route")),
+		QueriedUnseen:   unresolvedNames(hosts, queriers),
+		SilentHosts:     sortIPs(silentHosts(hosts, wantedIPs)),
+		Conflicts:       out,
+		WeakRoutingAuth: weakRoutingAuth(hosts),
 	}
 }
 
@@ -708,6 +792,18 @@ func Markdown(w io.Writer, inv Inventory) error {
 				warn = " **(gateway!)**"
 			}
 			p("- `%s`%s claimed by %s\n", c.IP, warn, strings.Join(conflictMACs(c), ", "))
+		}
+		p("\n")
+	}
+
+	// Routing protocols with no or cleartext authentication: an attacker can
+	// inject routes into the segment, so these belong next to the conflicts.
+	if len(inv.WeakRoutingAuth) > 0 {
+		p("## Weak routing authentication\n\n")
+		p("Routers whose OSPF/EIGRP/RIP authentication is absent or cleartext\n")
+		p("(`none`/`simple`), so an attacker can inject routes into the segment:\n\n")
+		for _, a := range inv.WeakRoutingAuth {
+			p("- `%s` `%s`\n", a.IP, a.Service)
 		}
 		p("\n")
 	}
