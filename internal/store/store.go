@@ -355,13 +355,20 @@ func (m *Memory) SaveObservation(e model.Event) error {
 	return nil
 }
 
-// UpsertHost creates or refreshes a host keyed by (IP, MAC).
+// UpsertHost creates or refreshes a host keyed by (IP, MAC). Sightings may
+// arrive out of order (several pcaps of one engagement), so LastSeen only moves
+// forward and FirstSeen only moves backward: LastSeen never precedes FirstSeen.
 func (m *Memory) UpsertHost(ip, mac, iface string, ts time.Time) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := identityKey(ip, mac)
 	if h, ok := m.byKey[k]; ok {
-		h.LastSeen = ts
+		if ts.After(h.LastSeen) {
+			h.LastSeen = ts
+		}
+		if ts.Before(h.FirstSeen) {
+			h.FirstSeen = ts
+		}
 		if h.IP == "" && ip != "" {
 			h.IP = ip
 		}

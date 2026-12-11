@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"math"
 	"os"
@@ -265,18 +266,25 @@ func TestSeenTimesParity(t *testing.T) {
 // TestLastSeenNeverRegresses guarantees an older sighting processed late (e.g.
 // an earlier pcap fed into the same engagement) cannot move LastSeen backwards.
 func TestLastSeenNeverRegresses(t *testing.T) {
-	t.Skip("BUG: UpsertHost sets LastSeen to the incoming timestamp unconditionally (both backends), so an out-of-order older sighting makes LastSeen earlier than FirstSeen")
 	forEachBackend(t, func(t *testing.T, s Store) {
-		late := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+		// The sub-second parts differ in trimmed length on purpose: RFC3339Nano
+		// text does not sort chronologically, so a lexical compare would fail.
+		// mid is stored as "...12:00:00.1Z" and late as "...12:00:00.12Z", so
+		// mid sorts lexically AFTER late although it is 20ms earlier.
+		late := time.Date(2026, 1, 2, 12, 0, 0, 120000000, time.UTC)
+		mid := late.Add(-20 * time.Millisecond)
 		early := late.Add(-time.Hour)
-		_, err := s.UpsertHost("10.0.0.5", "aa:bb:cc:00:00:05", "eth0", late)
-		noErr(t, err)
-		_, err = s.UpsertHost("10.0.0.5", "aa:bb:cc:00:00:05", "eth0", early)
-		noErr(t, err)
+		for _, seen := range []time.Time{mid, late, early, mid} {
+			_, err := s.UpsertHost("10.0.0.5", "aa:bb:cc:00:00:05", "eth0", seen)
+			noErr(t, err)
+		}
 
 		h := s.Hosts()[0]
 		if !h.LastSeen.Equal(late) {
 			t.Errorf("LastSeen = %v, want %v (must not regress)", h.LastSeen, late)
+		}
+		if !h.FirstSeen.Equal(early) {
+			t.Errorf("FirstSeen = %v, want %v (earliest sighting, even if processed late)", h.FirstSeen, early)
 		}
 		if h.LastSeen.Before(h.FirstSeen) {
 			t.Errorf("LastSeen %v is before FirstSeen %v", h.LastSeen, h.FirstSeen)
@@ -466,7 +474,6 @@ func TestMemoryOSGuessSameSignalKeepsBest(t *testing.T) {
 // the in-memory one when the same (family, signal) repeats with a higher
 // confidence.
 func TestSQLiteOSGuessSameSignalKeepsBest(t *testing.T) {
-	t.Skip("BUG: SQLite AddOSGuess uses INSERT OR IGNORE on UNIQUE(host_id,family,signal), so a later higher confidence for the same signal is dropped (keeps 0.5); Memory keeps the best (0.9)")
 	db, err := OpenSQLite(filepath.Join(t.TempDir(), "osbest.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -475,11 +482,15 @@ func TestSQLiteOSGuessSameSignalKeepsBest(t *testing.T) {
 	id, err := db.UpsertHost("10.0.0.5", "aa:bb:cc:00:00:05", "eth0", time.Now())
 	noErr(t, err)
 	noErr(t, db.AddOSGuess(id, "Windows", 0.5, "dhcp"))
-	noErr(t, db.AddOSGuess(id, "Windows", 0.9, "dhcp"))
+	noErr(t, db.AddOSGuess(id, "Windows", 0.9, "dhcp")) // stronger repeat
+	noErr(t, db.AddOSGuess(id, "Windows", 0.3, "dhcp")) // weaker repeat, ignored
 
 	h := db.Hosts()[0]
 	if h.OSConfidence != 0.9 {
 		t.Errorf("OSConfidence = %v, want 0.9 (parity with the in-memory store)", h.OSConfidence)
+	}
+	if !reflect.DeepEqual(h.OSSignals, []string{"dhcp"}) {
+		t.Errorf("OSSignals = %v, want [dhcp] (one row per signal)", h.OSSignals)
 	}
 }
 
@@ -544,45 +555,77 @@ func TestLessIPOrdering(t *testing.T) {
 	}
 }
 
-// TestSQLiteLegacyOSGuessKey guarantees reopening an engagement DB created
-// before os_guesses was keyed by (host_id, family, signal) still keeps every
-// corroborating signal.
+// fileDigest returns the SHA-256 of the file at path.
+func fileDigest(t *testing.T, path string) [sha256.Size]byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha256.Sum256(b)
+}
+
+// expectLegacyRefused guarantees OpenSQLite refuses the older-schema database
+// at path with a clear error naming the file and what is missing (want), and
+// leaves the file byte-for-byte untouched (no in-place migration).
+func expectLegacyRefused(t *testing.T, path, want string) {
+	t.Helper()
+	before := fileDigest(t, path)
+	db, err := OpenSQLite(path)
+	if err == nil {
+		db.Close()
+		t.Fatal("OpenSQLite on an older-schema DB succeeded, want an error")
+	}
+	if db != nil {
+		t.Errorf("OpenSQLite returned a non-nil store alongside error %v", err)
+	}
+	for _, s := range []string{path, "older silmap schema", want, "new -db file"} {
+		if !strings.Contains(err.Error(), s) {
+			t.Errorf("error %q does not mention %q", err, s)
+		}
+	}
+	if after := fileDigest(t, path); after != before {
+		t.Error("OpenSQLite modified an older-schema DB it refused")
+	}
+}
+
+// TestSQLiteLegacyOSGuessKey guarantees an engagement DB created before
+// os_guesses was keyed by (host_id, family, signal) is refused, unmodified,
+// instead of silently keeping only the first signal per family.
 func TestSQLiteLegacyOSGuessKey(t *testing.T) {
-	t.Skip("BUG: OpenSQLite only runs CREATE TABLE IF NOT EXISTS and has no migrations, so a legacy os_guesses with UNIQUE(host_id,family) keeps only the first signal per family")
 	path := filepath.Join(t.TempDir(), "legacy-os.db")
 	createLegacyDB(t, path, `CREATE TABLE os_guesses (
     host_id INTEGER NOT NULL, family TEXT, confidence REAL, signal TEXT,
     UNIQUE(host_id, family)
 );`)
-	db, err := OpenSQLite(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	id, err := db.UpsertHost("10.0.0.7", "aa:bb:cc:dd:ee:07", "eth0", time.Now())
-	noErr(t, err)
-	noErr(t, db.AddOSGuess(id, "Windows", 0.9, "dhcp"))
-	noErr(t, db.AddOSGuess(id, "Windows", 0.5, "ttl:120"))
-
-	if h := db.Hosts()[0]; len(h.OSSignals) != 2 {
-		t.Errorf("OSSignals = %v, want 2 signals after reopening a legacy DB", h.OSSignals)
-	}
+	expectLegacyRefused(t, path, "os_guesses lacks UNIQUE(host_id,family,signal)")
 }
 
-// TestSQLiteLegacyWantedNames guarantees reopening an engagement DB created
-// before wanted_names gained the querier column still records queries.
+// TestSQLiteLegacyWantedNames guarantees an engagement DB created before
+// wanted_names gained the querier column is refused, unmodified, instead of
+// failing on every AddWantedName.
 func TestSQLiteLegacyWantedNames(t *testing.T) {
-	t.Skip("BUG: OpenSQLite has no migrations, so a legacy wanted_names(name UNIQUE) table lacks the querier column and every AddWantedName fails")
 	path := filepath.Join(t.TempDir(), "legacy-wanted.db")
 	createLegacyDB(t, path, `CREATE TABLE wanted_names (name TEXT NOT NULL UNIQUE);`)
+	expectLegacyRefused(t, path, "wanted_names has no querier column")
+}
+
+// TestSQLiteReopenCurrentSchema guarantees the older-schema check accepts a
+// database written by the current version: reopening it keeps its data.
+func TestSQLiteReopenCurrentSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "current.db")
 	db, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	if err := db.AddWantedName("10.0.0.70", "BACKUP01"); err != nil {
-		t.Fatalf("AddWantedName on a legacy DB: %v", err)
+	noErr(t, db.AddWantedName("10.0.0.70", "BACKUP01"))
+	noErr(t, db.Close())
+
+	db, err = OpenSQLite(path)
+	if err != nil {
+		t.Fatalf("reopening a current-schema DB: %v", err)
 	}
+	defer db.Close()
 	if got := db.WantedQueriers()["BACKUP01"]; !reflect.DeepEqual(got, []string{"10.0.0.70"}) {
 		t.Errorf("BACKUP01 queriers = %v, want [10.0.0.70]", got)
 	}

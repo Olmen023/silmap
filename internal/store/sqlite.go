@@ -2,7 +2,9 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver (no cgo), registers "sqlite"
@@ -19,7 +21,10 @@ type SQLite struct {
 var _ Store = (*SQLite)(nil)
 
 // OpenSQLite opens (creating if needed) the engagement database at path and
-// applies the schema.
+// applies the schema. A database written by an older silmap version whose
+// tables lack what the current Schema relies on is refused with an error and
+// left untouched: there are no in-place migrations, by design (see
+// schemaRequirements).
 func OpenSQLite(path string) (*SQLite, error) {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -28,11 +33,134 @@ func OpenSQLite(path string) (*SQLite, error) {
 	// Single writer: the correlator is the only writer and SQLite dislikes
 	// concurrent writes to one file.
 	db.SetMaxOpenConns(1)
+	// Read-only check first, so a refused file is never written to.
+	problem, err := legacySchemaProblem(db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if problem != "" {
+		db.Close()
+		return nil, fmt.Errorf("database %s uses an older silmap schema (%s); use a new -db file", path, problem)
+	}
 	if _, err := db.Exec(Schema); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return &SQLite{db: db}, nil
+}
+
+// schemaRequirement is a table shape the current Schema guarantees but that an
+// older silmap version created differently. CREATE TABLE IF NOT EXISTS leaves
+// an existing older table as it is, so writes would silently misbehave (an old
+// UNIQUE key drops rows) or fail (a missing column). OpenSQLite checks these
+// before applying Schema and refuses the file rather than migrating data.
+type schemaRequirement struct {
+	table     string
+	columns   []string // columns that must exist
+	uniqueKey []string // a non-partial UNIQUE index must cover exactly these columns (any order)
+}
+
+// schemaRequirements lists the known older-schema differences:
+//   - os_guesses was keyed UNIQUE(host_id,family), without signal, which kept
+//     only the first signal per family and breaks the ON CONFLICT upsert;
+//   - wanted_names was (name UNIQUE), without the querier column.
+//
+// A table that does not exist yet is fine: Schema creates it.
+var schemaRequirements = []schemaRequirement{
+	{table: "os_guesses", columns: []string{"signal"}, uniqueKey: []string{"host_id", "family", "signal"}},
+	{table: "wanted_names", columns: []string{"querier"}, uniqueKey: []string{"querier", "name"}},
+}
+
+// legacySchemaProblem describes the first schemaRequirement an existing table
+// violates, or "" when the database is current (or new). It only reads, via the
+// pragma_table_info / pragma_index_list / pragma_index_info table-valued
+// functions with bound parameters.
+func legacySchemaProblem(db *sql.DB) (string, error) {
+	for _, r := range schemaRequirements {
+		cols, err := queryStrings(db, `SELECT name FROM pragma_table_info(?)`, r.table)
+		if err != nil {
+			return "", err
+		}
+		if len(cols) == 0 {
+			continue // table absent: Schema creates it
+		}
+		have := map[string]bool{}
+		for _, c := range cols {
+			have[c] = true
+		}
+		for _, c := range r.columns {
+			if !have[c] {
+				return fmt.Sprintf("table %s has no %s column", r.table, c), nil
+			}
+		}
+		ok, err := hasUniqueKey(db, r.table, r.uniqueKey)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return fmt.Sprintf("table %s lacks UNIQUE(%s)", r.table, strings.Join(r.uniqueKey, ",")), nil
+		}
+	}
+	return "", nil
+}
+
+// hasUniqueKey reports whether table has a non-partial UNIQUE index (or
+// constraint) over exactly the columns in key.
+func hasUniqueKey(db *sql.DB, table string, key []string) (bool, error) {
+	// Collect index names first: with one open connection, a nested query while
+	// rows are still open would block.
+	idx, err := queryStrings(db, `SELECT name FROM pragma_index_list(?) WHERE "unique"=1 AND partial=0`, table)
+	if err != nil {
+		return false, err
+	}
+	for _, name := range idx {
+		cols, err := queryStrings(db, `SELECT name FROM pragma_index_info(?)`, name)
+		if err != nil {
+			return false, err
+		}
+		if sameColumns(cols, key) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// sameColumns reports whether got and want hold the same column names,
+// ignoring order. An expression column ("" from a NULL name) never matches.
+func sameColumns(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	set := map[string]bool{}
+	for _, c := range got {
+		set[c] = true
+	}
+	for _, c := range want {
+		if !set[c] {
+			return false
+		}
+	}
+	return true
+}
+
+// queryStrings runs a one-column query and returns its values (NULL as ""),
+// closing the rows before returning.
+func queryStrings(db *sql.DB, q string, args ...any) ([]string, error) {
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v sql.NullString
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v.String)
+	}
+	return out, rows.Err()
 }
 
 // Close closes the database.
@@ -50,24 +178,36 @@ func (s *SQLite) SaveObservation(e model.Event) error {
 	return err
 }
 
-// UpsertHost creates or refreshes a host keyed by (IP, MAC).
+// UpsertHost creates or refreshes a host keyed by (IP, MAC). As in the
+// in-memory store, LastSeen only moves forward and FirstSeen only backward, so
+// out-of-order sightings never leave LastSeen before FirstSeen. The comparison
+// is done on parsed times in Go: the stored RFC3339Nano text does not sort
+// chronologically (trailing zeros are trimmed), so SQL MIN/MAX on it is wrong.
 func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 	// Identify by MAC when known (a NIC is unique), else by IP, so a MAC-only
 	// sighting and a later IP+MAC sighting of the same machine merge.
-	q, arg := `SELECT id,ip FROM hosts WHERE ip=? AND (mac IS NULL OR mac='')`, ip
+	q, arg := `SELECT id,ip,first_seen,last_seen FROM hosts WHERE ip=? AND (mac IS NULL OR mac='')`, ip
 	if mac != "" {
-		q, arg = `SELECT id,ip FROM hosts WHERE mac=?`, mac
+		q, arg = `SELECT id,ip,first_seen,last_seen FROM hosts WHERE mac=?`, mac
 	}
 	var id int64
 	var curIP string
-	err := s.db.QueryRow(q, arg).Scan(&id, &curIP)
+	var curFirst, curLast sql.NullString
+	err := s.db.QueryRow(q, arg).Scan(&id, &curIP, &curFirst, &curLast)
 	switch err {
 	case nil:
 		newIP := curIP
 		if curIP == "" && ip != "" {
 			newIP = ip
 		}
-		_, err = s.db.Exec(`UPDATE hosts SET ip=?, last_seen=? WHERE id=?`, newIP, ts(t), id)
+		first, last := ts(t), ts(t)
+		if ft, perr := time.Parse(time.RFC3339Nano, curFirst.String); perr == nil && !t.Before(ft) {
+			first = curFirst.String
+		}
+		if lt, perr := time.Parse(time.RFC3339Nano, curLast.String); perr == nil && !t.After(lt) {
+			last = curLast.String
+		}
+		_, err = s.db.Exec(`UPDATE hosts SET ip=?, first_seen=?, last_seen=? WHERE id=?`, newIP, first, last, id)
 		return id, err
 	case sql.ErrNoRows:
 		res, err := s.db.Exec(
@@ -112,12 +252,16 @@ func (s *SQLite) AddService(hostID int64, proto model.Protocol, name string) err
 	return err
 }
 
-// AddOSGuess records an OS family inference with its confidence.
+// AddOSGuess records an OS family inference with its confidence. A repeated
+// (host, family, signal) keeps the highest confidence seen, matching the
+// in-memory store (UPSERT, SQLite >= 3.24, bundled by modernc.org/sqlite).
 func (s *SQLite) AddOSGuess(hostID int64, family string, confidence float64, signal string) error {
 	if family == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO os_guesses(host_id,family,confidence,signal) VALUES(?,?,?,?)`,
+	_, err := s.db.Exec(
+		`INSERT INTO os_guesses(host_id,family,confidence,signal) VALUES(?,?,?,?)
+		 ON CONFLICT(host_id,family,signal) DO UPDATE SET confidence = MAX(confidence, excluded.confidence)`,
 		hostID, family, confidence, signal)
 	return err
 }
