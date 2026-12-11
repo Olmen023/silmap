@@ -11,6 +11,7 @@ import (
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcapgo"
 
+	"silmap/internal/demo"
 	"silmap/internal/sensor"
 	"silmap/internal/sensor/protocols"
 )
@@ -18,7 +19,7 @@ import (
 // TestFramesAreValidEthernet checks every demo frame decodes as an Ethernet
 // frame, so the showcase capture cannot silently become malformed.
 func TestFramesAreValidEthernet(t *testing.T) {
-	fr := frames()
+	fr := demo.Frames()
 	if len(fr) < 8 {
 		t.Fatalf("got %d demo frames, want several", len(fr))
 	}
@@ -46,7 +47,7 @@ func TestFramesAreValidEthernet(t *testing.T) {
 // TestFramesContainOSPFHello checks the demo capture includes an OSPFv2 Hello
 // that the real OSPF parser accepts, so make demo exercises that parser too.
 func TestFramesContainOSPFHello(t *testing.T) {
-	for i, f := range frames() {
+	for i, f := range demo.Frames() {
 		ev, ok := (protocols.OSPF{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
 		if !ok {
 			continue
@@ -62,7 +63,7 @@ func TestFramesContainOSPFHello(t *testing.T) {
 // TestFramesContainEIGRPHello checks the demo capture includes an EIGRP Hello
 // that the real EIGRP parser accepts, so make demo exercises that parser too.
 func TestFramesContainEIGRPHello(t *testing.T) {
-	for i, f := range frames() {
+	for i, f := range demo.Frames() {
 		ev, ok := (protocols.EIGRP{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
 		if !ok {
 			continue
@@ -79,7 +80,7 @@ func TestFramesContainEIGRPHello(t *testing.T) {
 // announcement that the real MNDP parser accepts, so make demo exercises that
 // parser too.
 func TestFramesContainMNDP(t *testing.T) {
-	for i, f := range frames() {
+	for i, f := range demo.Frames() {
 		ev, ok := (protocols.MNDP{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
 		if !ok {
 			continue
@@ -99,7 +100,7 @@ func TestFramesContainMNDP(t *testing.T) {
 // response that the real RIP parser accepts, so make demo exercises that parser
 // too.
 func TestFramesContainRIPResponse(t *testing.T) {
-	for i, f := range frames() {
+	for i, f := range demo.Frames() {
 		ev, ok := (protocols.RIP{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
 		if !ok {
 			continue
@@ -115,7 +116,7 @@ func TestFramesContainRIPResponse(t *testing.T) {
 // TestFramesContainDTP checks the demo capture includes a Cisco DTP frame that
 // the real DTP parser accepts, so make demo exercises that parser too.
 func TestFramesContainDTP(t *testing.T) {
-	for i, f := range frames() {
+	for i, f := range demo.Frames() {
 		ev, ok := (protocols.DTP{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
 		if !ok {
 			continue
@@ -133,7 +134,7 @@ func TestFramesContainDTP(t *testing.T) {
 // domain's VLANs, so make demo exercises that parser too.
 func TestFramesContainVTP(t *testing.T) {
 	var summary, subset bool
-	for i, f := range frames() {
+	for i, f := range demo.Frames() {
 		ev, ok := (protocols.VTP{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
 		if !ok {
 			continue
@@ -163,7 +164,7 @@ func TestFramesContainVTP(t *testing.T) {
 // a pcap reader, asserting the packet count round-trips.
 func TestWriteProducesReadablePcap(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "demo.pcap")
-	if err := write(path); err != nil {
+	if err := demo.Write(path); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.Open(path)
@@ -182,7 +183,7 @@ func TestWriteProducesReadablePcap(t *testing.T) {
 		}
 		n++
 	}
-	if n != len(frames()) {
-		t.Errorf("read %d packets, want %d (all demo frames)", n, len(frames()))
+	if n != len(demo.Frames()) {
+		t.Errorf("read %d packets, want %d (all demo frames)", n, len(demo.Frames()))
 	}
 }

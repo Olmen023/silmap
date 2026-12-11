@@ -4,5 +4,5 @@
   "interfaces": ["eth0"],
   "in_scope_cidrs": ["10.0.0.0/24", "10.0.1.0/24"],
   "max_capture_minutes": 30,
-  "expires_at": "2026-12-31T23:59:59Z"
+  "expires_at": "2027-12-31T23:59:59Z"
 }

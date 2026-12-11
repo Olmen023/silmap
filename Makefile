@@ -5,7 +5,7 @@ BIN := silmap
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: build test vet fmt fmtcheck cover fuzz lint live demo check clean
+.PHONY: build test vet fmt fmtcheck cover fuzz lint live demo readme-example check clean
 
 # Run the pure-Go verification gates locally (the project has no CI): gofmt
 # cleanliness, go vet, the full test suite and a build. The race detector is
@@ -70,6 +70,17 @@ live:
 demo: build
 	go run ./cmd/gendemo testdata/demo.pcap
 	./$(BIN) -roe configs/roe.example.json -pcap testdata/demo.pcap -iface eth0 -summary
+
+# Print the README "## Example output" block, regenerated from the current code:
+# the demo report on stdout, without the timestamped "  Observed:" line, ready to
+# paste between that section's fences. TestReadmeExampleOutput (cmd/silmap)
+# fails when the README block drifts from this output.
+readme-example: build
+	@tmp=$$(mktemp -d) && \
+	go run ./cmd/gendemo $$tmp/demo.pcap >/dev/null && \
+	./$(BIN) -roe configs/roe.example.json -pcap $$tmp/demo.pcap -iface eth0 -out $$tmp -summary 2>/dev/null \
+		| grep -v '^  Observed: '; \
+	rm -rf $$tmp
 
 clean:
 	rm -f $(BIN) $(BIN).exe testdata/demo.pcap
