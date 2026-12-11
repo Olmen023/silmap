@@ -4,7 +4,7 @@ Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
 Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF,
-EIGRP, MNDP, RIP, DTP and STP — and correlates it into a host graph, **without ever
+EIGRP, MNDP, RIP, DTP, VTP and STP — and correlates it into a host graph, **without ever
 putting a packet on the wire**.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
@@ -35,7 +35,7 @@ the crashing inputs it has found kept as regression seeds.
 
 ## Features
 
-- Eighteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Nineteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
   CDP also carries the exact platform/model string), HSRP + VRRP (the virtual
@@ -44,7 +44,8 @@ the crashing inputs it has found kept as regression seeds.
   release and authentication mode), MNDP (MikroTik routers: identity, exact
   board model and RouterOS version), RIP (routers advertising the prefixes
   reachable beyond the segment and whether RIP authentication is on), DTP
-  (switch ports negotiating trunks, and the VTP domain), and STP (the
+  (switch ports negotiating trunks, and the VTP domain), VTP (the VTP domain,
+  its configuration revision and every VLAN of the domain), and STP (the
   spanning-tree root bridge — the core of the switched segment).
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
@@ -122,7 +123,7 @@ the `PacketSource` seam:
 - **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
   (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
 
-Eighteen passive parsers feed the correlator:
+Nineteen passive parsers feed the correlator:
 
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
@@ -163,6 +164,11 @@ Eighteen passive parsers feed the correlator:
   a port in `desirable` or `auto` mode trunks with anyone who answers, the
   classic switch-spoofing / VLAN-hopping finding. silmap only listens: it
   never sends DTP.
+- **VTP** (SNAP 0x2003 to the Cisco multicast) — VLAN Trunking Protocol
+  advertisements give the VTP domain, its configuration revision, the IP of
+  the switch that last updated it and, in Subset advertisements, every VLAN of
+  the domain, which joins the segment's VLAN list. The MD5 digest is never
+  read.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS
@@ -241,7 +247,7 @@ sudo ./silmap -roe configs/roe.json -live eth0
 Requires Go 1.26+ (the pinned `modernc.org/sqlite` sets the floor). Live
 capture additionally requires libpcap and a cgo build.
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
-`make demo` (the one-command showcase above, which exercises all eighteen
+`make demo` (the one-command showcase above, which exercises all nineteen
 parsers) and `make fuzz` (fuzz the parsers).
 
 ## Example output
@@ -250,7 +256,7 @@ parsers) and `make fuzz` (fuzz the parsers).
 Passive inventory — 12 host(s)
 10.0.0.1        66:66:66:66:66:66  [vendor=locally administered]
 10.0.0.2        00:00:0c:07:ac:0a  [vendor=HSRP virtual, group 10 role=network-device svc=ospf-area-0.0.0.0/auth-none via=3]
-10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device svc=eigrp-as-100/auth-none,dtp-desirable/access via=5]
+10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device svc=eigrp-as-100/auth-none,dtp-desirable/access,vtp-v2 via=6]
 10.0.0.4        4c:5e:0c:00:00:04 edge-rtr  [os=network-device(90%) model=RB951Ui-2HnD vendor=MikroTik role=network-device svc=routeros-6.49.10]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
 10.0.0.45       00:17:c8:00:00:45  [svc=printer]
@@ -273,7 +279,7 @@ Summary — 12 host(s)
   DNS servers: 10.0.0.2
   DHCP servers: 10.0.0.2
   DHCP domain: corp.local
-  VLANs: 10
+  VLANs: 1, 10, 20, 99
   STP root bridge: 00:1b:0d:00:00:03 (priority 32768)
   Advertised routes (RIP): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12
   Weak routing auth (route injection risk): 10.0.0.2 ospf-area-0.0.0.0/auth-none

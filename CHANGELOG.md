@@ -8,7 +8,7 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Added
 
-- **Passive parsers (now eighteen).** Beyond the original ARP, mDNS, LLMNR,
+- **Passive parsers (now nineteen).** Beyond the original ARP, mDNS, LLMNR,
   NBT-NS, DHCP and Windows Browser:
   - **SSDP/UPnP** (UDP 1900) and **WS-Discovery** (UDP 3702) — media servers,
     routers, printers, NAS boxes and IP cameras, classified by device type.
@@ -35,6 +35,9 @@ not yet versioned, so changes are grouped under *Unreleased*.
     `none`/`simple` (cleartext) flags a route-injection risk.
   - **DTP** (SNAP 0x2004) — Cisco Dynamic Trunking Protocol frames give a
     switch port's trunk-negotiation mode and the VTP domain.
+  - **VTP** (SNAP 0x2003) — Cisco VLAN Trunking Protocol advertisements give
+    the VTP domain, its revision, the updater's IP and the domain's VLAN IDs,
+    which join the segment's VLAN list (the MD5 digest is never read).
 - **Richer host intelligence.** OS family with multi-signal corroboration
   (DHCP vendor class, mDNS service/device model, Browser Windows version,
   NetBIOS-broadcast TTL); NBT-NS suffix → DC/file-server roles; passive VLAN
