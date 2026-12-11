@@ -1085,7 +1085,7 @@ func TestEdgeNBTNSResponseOwnership(t *testing.T) {
 		{"multi-homed owner", edgeNBNSAnswer("PC9", 0x20, 0x0020, other, self), "PC9", "nbt-ns announce PC9<20>"},
 		{"WINS answers for another host", edgeNBNSAnswer("PC9", 0x00, 0x0020, other), "", "nbt-ns response PC9<00>"},
 		// nbtstat -A: the wildcard "*" is queried; the name comes from the table.
-		{"node status from the host", edgeNBStat("*", edgeNBStatEntry("CORP", 0x00, 0x8000), edgeNBStatEntry("PC9", 0x20, 0), edgeNBStatEntry("PC9", 0x00, 0)), "PC9", "nbt-ns announce PC9<00>"},
+		{"node status from the host", edgeNBStat("*", edgeNBStatEntry("CORP", 0x00, 0x8000), edgeNBStatEntry("SRV", 0x20, 0), edgeNBStatEntry("OLD", 0x00, 0x0800), edgeNBStatEntry("PC9", 0x00, 0)), "PC9", "nbt-ns announce PC9<00>"},
 		{"node status without a unique <00>", edgeNBStat("*", edgeNBStatEntry("CORP", 0x00, 0x8000)), "", "nbt-ns response *<00>"},
 		{"answer with a NetBIOS scope", edgeNBNSScoped("PC9", self), "PC9", "nbt-ns announce PC9<00>"},
 		{"negative answer", neg, "", "nbt-ns response PC9<00>"},
@@ -1138,4 +1138,31 @@ func edgeNBNSScoped(name string, ip net.IP) []byte {
 	p = append(p, 4, 'c', 'o', 'r', 'p', 0x00)
 	p = append(p, 0x00, 0x20, 0x00, 0x01, 0x00, 0x00, 0x0e, 0x10, 0x00, 0x06, 0x00, 0x00)
 	return append(p, ip.To4()...)
+}
+
+// TestEdgeNBStatHostile feeds node-status answers whose counts and lengths lie:
+// nothing may panic, and a table with no complete usable entry is not
+// attributed.
+func TestEdgeNBStatHostile(t *testing.T) {
+	full := edgeNBStat("*", edgeNBStatEntry("PC9", 0x00, 0))
+	lyingCount := append([]byte{}, full...)
+	lyingCount[len(lyingCount)-19] = 200 // NUM_NAMES far beyond the entries
+	bigRdlen := append([]byte{}, full...)
+	binary.BigEndian.PutUint16(bigRdlen[len(bigRdlen)-21:], 0xffff)
+	cases := map[string][]byte{
+		"NUM_NAMES too large":    lyingCount,
+		"RDLENGTH past the end":  bigRdlen,
+		"table cut mid-entry":    full[:len(full)-5],
+		"scope label overruns":   append(edgeNBNSAnswer("PC9", 0x00, 0x0021)[:45], 60, 'x'),
+		"compressed answer name": append(edgeNBNSAnswer("PC9", 0x00, 0x0021)[:45], 0xc0, 0x0c, 0, 0x21),
+	}
+	for name, p := range cases {
+		ev, ok := edgeParse(NBTNS{}, edgeUDP(t, 137, 137, p))
+		if !ok {
+			continue
+		}
+		if name != "NUM_NAMES too large" && name != "RDLENGTH past the end" && ev.Hostname != "" {
+			t.Errorf("%s: Hostname = %q, want none", name, ev.Hostname)
+		}
+	}
 }

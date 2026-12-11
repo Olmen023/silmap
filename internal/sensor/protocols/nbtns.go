@@ -159,7 +159,9 @@ func nbnsOwnerAnswer(p []byte, srcIP string) (owner bool, statName string) {
 		n := int(rdata[0])
 		for i := 0; i < n && 1+18*(i+1) <= len(rdata); i++ {
 			e := rdata[1+18*i : 1+18*(i+1)]
-			if e[15] != 0x00 || e[16]&0x80 != 0 { // workstation, unique
+			// A unique (not group, 0x80) workstation <00> name the host holds:
+			// skip names in conflict (CNF 0x08) or being deregistered (DRG 0x10).
+			if e[15] != 0x00 || e[16]&(0x80|0x10|0x08) != 0 {
 				continue
 			}
 			if name := nbRawName(e[:15]); name != "" {
