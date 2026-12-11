@@ -13,6 +13,8 @@ package activescan
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math/rand"
 	"net"
 	"time"
@@ -29,6 +31,16 @@ const (
 	DefaultDelay      = 200 * time.Millisecond
 	DefaultMaxTargets = 1024
 )
+
+// ErrBadSource is returned by Sweep, before anything is audited or sent, when
+// the probing interface's own address cannot form a valid ARP sender: SrcMAC
+// must be 6 bytes and SrcIP an IPv4 address.
+var ErrBadSource = errors.New("activescan: invalid source address (need a 6-byte MAC and an IPv4 IP)")
+
+// ErrROEExpired is wrapped by the error Sweep returns when the engagement's
+// ROE has expired, either before the sweep starts (refused) or between probes
+// (stopped). Test for it with errors.Is.
+var ErrROEExpired = errors.New("activescan: ROE expired")
 
 // Sender transmits a raw link-layer frame. It is the active layer's transmit
 // seam — intentionally the only place in silmap that puts a packet on the
@@ -147,7 +159,19 @@ func BuildARPRequest(srcMAC net.HardwareAddr, srcIP, dstIP net.IP) ([]byte, erro
 // source IP itself. The target order is randomized so the sweep is not a
 // detectable sequential scan across the CIDR. It returns the number of probes
 // actually sent.
+//
+// It fails closed on its own, without relying on the caller: an expired ROE
+// is refused before anything is audited or sent, and expiry is re-checked
+// before every probe so a sweep that outlives the engagement stops (auditing
+// what it sent) instead of probing on. An invalid source address returns
+// ErrBadSource before the sweep is audited or anything is sent.
 func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit Auditor) (int, error) {
+	if r.Expired() {
+		return 0, fmt.Errorf("%w, sweep refused", ErrROEExpired)
+	}
+	if len(opts.SrcMAC) != 6 || opts.SrcIP.To4() == nil {
+		return 0, ErrBadSource
+	}
 	if opts.Delay <= 0 {
 		opts.Delay = DefaultDelay
 	}
@@ -168,6 +192,12 @@ func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit A
 			}
 			return sent, ctx.Err()
 		default:
+		}
+		if r.Expired() {
+			if audit != nil {
+				audit.SweepStop(sent)
+			}
+			return sent, fmt.Errorf("%w, sweep stopped after %d probe(s)", ErrROEExpired, sent)
 		}
 		if !r.InScope(t) || t.Equal(opts.SrcIP) {
 			continue

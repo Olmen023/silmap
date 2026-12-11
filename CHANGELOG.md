@@ -138,6 +138,12 @@ not yet versioned, so changes are grouped under *Unreleased*.
   with `-active-arp`, transmitting) past the authorized window. The deadline is
   now `min(now + time-box, expires_at)`, and the active dry-run previews against
   that real remaining window.
+- **The active sweep fails closed on its own.** `activescan.Sweep` relied on
+  its caller's context deadline to honour the ROE expiry, and returned
+  `(0, nil)` when the source MAC/IP could not form an ARP request. It now
+  refuses an already-expired ROE before auditing or sending anything,
+  re-checks the expiry before every probe (stopping and auditing what it sent),
+  and returns `ErrBadSource` for an invalid source address.
 - **Strict ROE parsing.** The ROE is a fail-closed authorization gate, but
   unknown JSON keys were silently ignored, so a misspelled field or an
   unsupported directive (e.g. an `out_of_scope_cidrs` an operator believes
