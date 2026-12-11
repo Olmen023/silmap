@@ -74,7 +74,9 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 	// only in a server reply (OFFER / ACK). A client DISCOVER or REQUEST could
 	// carry those same options, so trusting them from any message would let a
 	// crafted client packet inject a fake gateway or DNS server into the report.
-	if msg == "offer" || msg == "ack" {
+	// The message type alone is not enough: a client BOOTREQUEST (op=1) can
+	// claim to be an OFFER or ACK, so the BOOTP op must also say server reply.
+	if d.Operation == layers.DHCPOpReply && (msg == "offer" || msg == "ack") {
 		ev.Routers = dhcpIPs(&d, layers.DHCPOptRouter)
 		ev.Resolvers = dhcpIPs(&d, layers.DHCPOptDNS)
 		ev.NetDomain = dhcpOpt(&d, layers.DHCPOptDomainName)

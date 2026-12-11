@@ -119,6 +119,14 @@ not yet versioned, so changes are grouped under *Unreleased*.
   frames across DHCP, CDP, Browser, NBT-NS, RIP, WSD and SSDP. `cleanText`
   also drops U+061C (Arabic letter mark), the zero-width space, word joiner
   and BOM.
+- **Parsers attribute less to forged or unrelated content.** The WS-Discovery
+  action is read only from the SOAP `<Action>` header (a Probe whose scope or
+  address contained `/hello` was taken for a Hello and its searched-for type
+  became the sender's service); `<Types>`/`<Action>` must be the element's own
+  name and a self-closing tag has no content. DHCP gateway, DNS, domain and
+  server options are taken only from server replies (BOOTREPLY), not from a
+  client message claiming to be an OFFER/ACK. An NBT-NS name release
+  (opcode 6) is no longer recorded as a query, nor as the name's owner.
 
 - **Unreadable capture file fails instead of reporting an empty segment.** A
   `-pcap` that yields no frame (missing, unreadable or not a pcap) now exits

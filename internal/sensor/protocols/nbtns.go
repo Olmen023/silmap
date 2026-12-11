@@ -58,6 +58,11 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		TTL:       ttl,
 	}
 	switch {
+	case opcode == 6:
+		// Name release (RFC 1002), request or response: the owner gives the
+		// name up, so it is neither a query nor a name the host still holds.
+		// Keep only the live host (IP/MAC); attribute no name.
+		ev.Summary = "nbt-ns release " + label
 	case opcode == 5 || opcode == 8 || opcode == 9 || opcode == 15 || response:
 		// Registration (5), refresh (8, or 9 as its alternate code), multi-homed
 		// registration (15) or a response — all sent by the name's owner. The service suffix says

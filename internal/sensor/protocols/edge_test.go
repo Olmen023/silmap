@@ -2,13 +2,16 @@ package protocols
 
 // Edge-case tests for the passive parsers: truncated frames, lengths that run
 // past the buffer, case variants, boundary values and hostile input. They
-// found two defects, now fixed: WSD <Types> with attributes, and NBT-NS
-// registration opcodes 9 and 15.
+// found defects that are now fixed: WSD <Types> with attributes, the WSD
+// action read from the whole body, NBT-NS opcodes 9/15 and 6 (release), and
+// DHCP infrastructure options taken from client messages.
 
 import (
 	"encoding/binary"
 	"net"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
@@ -176,6 +179,45 @@ func TestEdgeDHCPInfraNotTrustedOutsideOfferAck(t *testing.T) {
 		if len(ev.Routers) != 0 || len(ev.Resolvers) != 0 || ev.NetDomain != "" || ev.DHCPServer != "" {
 			t.Errorf("%s: infrastructure trusted: %v %v %q %q", c.name, ev.Routers, ev.Resolvers, ev.NetDomain, ev.DHCPServer)
 		}
+	}
+}
+
+// TestEdgeDHCPClientClaimingReply: a client BOOTREQUEST (op=1, 68->67) whose
+// option 53 says OFFER or ACK is not a server reply, so its gateway, DNS,
+// domain and server id are not trusted; what the client says about itself
+// (hostname, vendor class) is still taken.
+func TestEdgeDHCPClientClaimingReply(t *testing.T) {
+	for _, mt := range []byte{2, 5} {
+		ev, ok := edgeParse(DHCP{}, edgeDHCP(t, layers.DHCPOpRequest, 68, 67,
+			layers.NewDHCPOption(layers.DHCPOptMessageType, []byte{mt}),
+			layers.NewDHCPOption(layers.DHCPOptHostname, []byte("client7")),
+			layers.NewDHCPOption(layers.DHCPOptClassID, []byte("MSFT 5.0")),
+			layers.NewDHCPOption(layers.DHCPOptRouter, net.IP{6, 6, 6, 6}.To4()),
+			layers.NewDHCPOption(layers.DHCPOptDNS, net.IP{6, 6, 6, 6}.To4()),
+			layers.NewDHCPOption(layers.DHCPOptDomainName, []byte("evil.corp")),
+			layers.NewDHCPOption(layers.DHCPOptServerID, net.IP{6, 6, 6, 6}.To4()),
+		))
+		if !ok {
+			t.Errorf("type %d: not parsed", mt)
+			continue
+		}
+		if len(ev.Routers) != 0 || len(ev.Resolvers) != 0 || ev.NetDomain != "" || ev.DHCPServer != "" {
+			t.Errorf("type %d: infrastructure from a BOOTREQUEST trusted: %v %v %q %q", mt, ev.Routers, ev.Resolvers, ev.NetDomain, ev.DHCPServer)
+		}
+		if ev.Hostname != "client7" || ev.OSHint != "MSFT 5.0" || ev.SrcMAC != "de:ad:be:ef:00:99" {
+			t.Errorf("type %d: client identity = %q/%q/%q, want client7/MSFT 5.0/de:ad:be:ef:00:99", mt, ev.Hostname, ev.OSHint, ev.SrcMAC)
+		}
+	}
+	// The same ACK as a BOOTREPLY is trusted.
+	ev, ok := edgeParse(DHCP{}, edgeDHCP(t, layers.DHCPOpReply, 67, 68,
+		layers.NewDHCPOption(layers.DHCPOptMessageType, []byte{5}),
+		layers.NewDHCPOption(layers.DHCPOptRouter, net.IP{10, 9, 0, 1}.To4()),
+	))
+	if !ok {
+		t.Fatal("BOOTREPLY ack not parsed")
+	}
+	if !edgeSameStrings(ev.Routers, []string{"10.9.0.1"}) {
+		t.Errorf("BOOTREPLY ack: routers=%v, want [10.9.0.1]", ev.Routers)
 	}
 }
 
@@ -517,7 +559,7 @@ func TestEdgeNBTNSParseBranches(t *testing.T) {
 	}
 	// Only one side on port 137 is enough.
 	if _, ok := edgeParse(NBTNS{}, edgeUDP(t, 50000, 137, nbnsAnnounce("PC3", 0x00))); !ok {
-		t.Error("query to port 137 from an ephemeral port rejected")
+		t.Error("announcement to port 137 from an ephemeral port rejected")
 	}
 }
 
@@ -546,9 +588,9 @@ func TestEdgeNBTNSRejects(t *testing.T) {
 
 // TestEdgeNBTNSAlternateRegistrationOpcodes: RFC 1002 / Windows also use opcode
 // 9 (refresh, alternate code) and 15 (multi-homed name registration). Both are
-// sent by the owner of the name, exactly like opcodes 5 and 8, but Parse only
-// recognises 5 and 8, so the host's OWN name ends up as a Query ("query for")
-// and its Hostname is lost.
+// sent by the owner of the name, exactly like opcodes 5 and 8. Regression:
+// Parse used to recognise only 5 and 8, so the host's OWN name ended up as a
+// Query ("query for") and its Hostname was lost.
 func TestEdgeNBTNSAlternateRegistrationOpcodes(t *testing.T) {
 	for _, op := range []uint16{9, 15} {
 		ev, ok := edgeParse(NBTNS{}, edgeUDP(t, 137, 137, edgeNBNS(op<<11, "MULTIPC", 0x00)))
@@ -558,6 +600,31 @@ func TestEdgeNBTNSAlternateRegistrationOpcodes(t *testing.T) {
 		}
 		if ev.Hostname != "MULTIPC" || ev.Query != "" {
 			t.Errorf("opcode %d: host=%q query=%q, want MULTIPC \"\"", op, ev.Hostname, ev.Query)
+		}
+	}
+}
+
+// TestEdgeNBTNSReleaseNotQuery: opcode 6 (name release, RFC 1002), request or
+// response, is neither a query nor a name the sender still holds. The host stays
+// live (IP/MAC) but no Query, Hostname, Domain, Service or Role is attributed.
+func TestEdgeNBTNSReleaseNotQuery(t *testing.T) {
+	for _, flags := range []uint16{6 << 11, 0x8000 | 6<<11} {
+		for _, suffix := range []byte{0x00, 0x20, 0x1c} {
+			ev, ok := edgeParse(NBTNS{}, edgeUDP(t, 137, 137, edgeNBNS(flags, "OLDPC", suffix)))
+			if !ok {
+				t.Errorf("flags %#04x suffix %#02x: not parsed", flags, suffix)
+				continue
+			}
+			if ev.Query != "" || ev.Hostname != "" || ev.Domain != "" || ev.Service != "" || ev.Role != "" {
+				t.Errorf("flags %#04x suffix %#02x: query=%q host=%q domain=%q service=%q role=%q, want all empty",
+					flags, suffix, ev.Query, ev.Hostname, ev.Domain, ev.Service, ev.Role)
+			}
+			if ev.SrcIP != "10.9.0.5" || ev.SrcMAC != edgeSrcMAC.String() {
+				t.Errorf("flags %#04x suffix %#02x: SrcIP/SrcMAC = %q/%q, want 10.9.0.5/%s", flags, suffix, ev.SrcIP, ev.SrcMAC, edgeSrcMAC)
+			}
+			if want := "nbt-ns release OLDPC<" + map[byte]string{0x00: "00", 0x20: "20", 0x1c: "1c"}[suffix] + ">"; ev.Summary != want {
+				t.Errorf("flags %#04x: Summary = %q, want %q", flags, ev.Summary, want)
+			}
 		}
 	}
 }
@@ -783,7 +850,7 @@ func TestEdgeWSDParseActions(t *testing.T) {
 
 // TestEdgeWSDTypesWithAttributes: a <Types> start tag carrying an attribute
 // (typically an inline namespace declaration) or whitespace before '>' does not
-// end in "types>", so indexFold matches the CLOSING tag instead, and wsdTypes
+// end in "types>", so indexFold used to match the CLOSING tag instead, and wsdTypes
 // returns the empty text that follows it. The device type is silently lost.
 func TestEdgeWSDTypesWithAttributes(t *testing.T) {
 	direct := map[string]string{
@@ -803,6 +870,64 @@ func TestEdgeWSDTypesWithAttributes(t *testing.T) {
 	}
 	if ev.Service != "printer" {
 		t.Errorf("Service = %q, want printer", ev.Service)
+	}
+}
+
+// TestEdgeWSDActionFromHeaderOnly: the action is read only from the SOAP
+// <Action> header element. A Probe whose Scopes / XAddrs carry "/hello" or
+// "/bye" stays a Probe, so its searched-for type is not offered as a service.
+func TestEdgeWSDActionFromHeaderOnly(t *testing.T) {
+	probe := `<wsd:Probe><wsd:Types>wprt:PrintDeviceType</wsd:Types>` +
+		`<wsd:Scopes>http://example.org/hello http://example.org/bye</wsd:Scopes>` +
+		`<wsd:XAddrs>http://10.9.0.5/hello</wsd:XAddrs></wsd:Probe>`
+	ev, ok := edgeParse(WSD{}, edgeUDP(t, 50000, 3702, edgeWSD("Probe", probe)))
+	if !ok {
+		t.Fatal("WSD probe not parsed")
+	}
+	if ev.Summary != "wsd probe" || ev.Service != "" {
+		t.Errorf("probe with /hello in scope: summary=%q service=%q, want \"wsd probe\" \"\"", ev.Summary, ev.Service)
+	}
+
+	// An Action start tag with attributes (SOAP mustUnderstand) still counts.
+	withAttr := `<soap:Envelope><soap:Header><wsa:Action soap:mustUnderstand="1">` +
+		`http://schemas.xmlsoap.org/ws/2005/04/discovery/Resolve</wsa:Action></soap:Header>` +
+		`<soap:Body><wsd:Resolve><wsd:Types>wprt:PrintDeviceType</wsd:Types>` +
+		`<wsd:XAddrs>http://x/hello</wsd:XAddrs></wsd:Resolve></soap:Body></soap:Envelope>`
+	ev, ok = edgeParse(WSD{}, edgeUDP(t, 50000, 3702, []byte(withAttr)))
+	if !ok {
+		t.Fatal("WSD resolve not parsed")
+	}
+	if ev.Summary != "wsd resolve" || ev.Service != "" {
+		t.Errorf("resolve with attributes: summary=%q service=%q, want \"wsd resolve\" \"\"", ev.Summary, ev.Service)
+	}
+
+	// No <Action> element: the action is unknown, not guessed from the body.
+	noAction := `<soap:Envelope><soap:Body><wsd:Hello><wsd:Types>pub:Computer</wsd:Types>` +
+		`<wsd:XAddrs>http://x/probe</wsd:XAddrs></wsd:Hello></soap:Body></soap:Envelope>`
+	ev, ok = edgeParse(WSD{}, edgeUDP(t, 3702, 3702, []byte(noAction)))
+	if !ok {
+		t.Fatal("WSD without Action not parsed")
+	}
+	if ev.Summary != "wsd" || ev.Service != "wsd-computer" {
+		t.Errorf("no Action: summary=%q service=%q, want \"wsd\" wsd-computer", ev.Summary, ev.Service)
+	}
+
+	// wsdElement matches the local name only, not a longer name that ends in it.
+	elems := []struct {
+		in, name, want string
+		found          bool
+	}{
+		{`<wsa:Action>u/hello</wsa:Action>`, "action", "u/hello", true},
+		{`<Action >u/bye</Action>`, "action", "u/bye", true},
+		{`<wsa:ReplyAction>u/hello</wsa:ReplyAction>`, "action", "", false},
+		{`<wsa:ActionX>u/hello</wsa:ActionX>`, "action", "", false},
+		{`</wsa:Action>`, "action", "", false},
+		{`no tags here`, "action", "", false},
+	}
+	for _, c := range elems {
+		if got, found := wsdElement(c.in, c.name); got != c.want || found != c.found {
+			t.Errorf("wsdElement(%q, %q) = %q,%v, want %q,%v", c.in, c.name, got, found, c.want, c.found)
+		}
 	}
 }
 
@@ -892,5 +1017,23 @@ func TestEdgeSSDPOverIPv6(t *testing.T) {
 	}
 	if ev.TTL != 0 {
 		t.Errorf("TTL = %d, want 0 (SSDP hop limit is not an OS signal)", ev.TTL)
+	}
+}
+
+// TestEdgeWSDElementHostile covers the review's wsdElement cases: a
+// self-closing <a:Types /> has no content, a tab or newline cannot stand in
+// for the prefix, and a long chain of "x:" before the name stays fast.
+func TestEdgeWSDElementHostile(t *testing.T) {
+	if got, ok := wsdElement(`<a:Types />printer<b/>`, "Types"); !ok || got != "" {
+		t.Errorf("self-closing: got (%q, %v), want (\"\", true)", got, ok)
+	}
+	if got, _ := wsdElement("<a\nTypes>x</a\nTypes>", "Types"); got != "" {
+		t.Errorf("newline before name: got %q, want \"\"", got)
+	}
+	hostile := "<" + strings.Repeat("x:", 30000) + "Types >v</x:Types>"
+	start := time.Now()
+	wsdElement(strings.Repeat("x:Types\t", 8000)+hostile, "Types")
+	if el := time.Since(start); el > 2*time.Second {
+		t.Errorf("hostile prefix chain took %v", el)
 	}
 }
