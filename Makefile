@@ -78,8 +78,9 @@ demo: build
 readme-example: build
 	@tmp=$$(mktemp -d) && \
 	go run ./cmd/gendemo $$tmp/demo.pcap >/dev/null && \
-	./$(BIN) -roe configs/roe.example.json -pcap $$tmp/demo.pcap -iface eth0 -out $$tmp -summary 2>/dev/null \
-		| grep -v '^  Observed: '; \
+	./$(BIN) -roe configs/roe.example.json -pcap $$tmp/demo.pcap -iface eth0 -out $$tmp -summary >$$tmp/out \
+		|| { rc=$$?; rm -rf $$tmp; exit $$rc; }; \
+	grep -v '^  Observed: ' $$tmp/out; \
 	rm -rf $$tmp
 
 clean:

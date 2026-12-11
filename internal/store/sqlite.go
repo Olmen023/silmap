@@ -66,7 +66,11 @@ type schemaRequirement struct {
 //     only the first signal per family and breaks the ON CONFLICT upsert;
 //   - wanted_names was (name UNIQUE), without the querier column.
 //
-// A table that does not exist yet is fine: Schema creates it.
+// A table that does not exist yet is fine: Schema creates it. Older columns
+// added later (hosts.vendor/device, os_guesses.confidence) are not checked
+// separately: every schema that lacked them predates both changes above, so it
+// is already refused by these two rules. A new incompatible change must add
+// its own entry here.
 var schemaRequirements = []schemaRequirement{
 	{table: "os_guesses", columns: []string{"signal"}, uniqueKey: []string{"host_id", "family", "signal"}},
 	{table: "wanted_names", columns: []string{"querier"}, uniqueKey: []string{"querier", "name"}},
