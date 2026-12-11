@@ -289,7 +289,7 @@ func (m *Memory) WantedIPs() []string {
 }
 
 // AddNetFact records a segment-level infrastructure fact. Like the per-host
-// lists, each kind is bounded: once a kind already holds maxFactsPerKind
+// lists, each kind is bounded: once a kind already holds MaxFactsPerKind
 // distinct values, a NEW value is silently dropped (existing values still
 // dedupe), so a crafted DHCP/RIP flood cannot grow memory without limit.
 func (m *Memory) AddNetFact(kind, value string) error {
@@ -302,7 +302,7 @@ func (m *Memory) AddNetFact(kind, value string) error {
 	if m.facts[nf] {
 		return nil // already present (dedupe)
 	}
-	if m.countKind(kind) >= maxFactsPerKind {
+	if m.countKind(kind) >= MaxFactsPerKind {
 		return nil // at the cap: a new value is dropped
 	}
 	m.facts[nf] = true
@@ -514,10 +514,11 @@ func (m *Memory) Close() error { return nil }
 // real host announces.
 const maxPerHost = 64
 
-// maxFactsPerKind bounds the distinct values stored per infrastructure-fact
+// MaxFactsPerKind bounds the distinct values stored per infrastructure-fact
 // kind (gateway, dns, route, …), so a crafted DHCP/RIP flood cannot grow memory
 // or the database without limit. Well above what a real segment advertises.
-const maxFactsPerKind = 256
+// Exported so writers (core) can stop at the cap instead of amplifying writes.
+const MaxFactsPerKind = 256
 
 func addUnique(s []string, v string) []string {
 	if v == "" {

@@ -38,8 +38,10 @@ not yet versioned, so changes are grouped under *Unreleased*.
   - **VTP** (SNAP 0x2003) — Cisco VLAN Trunking Protocol advertisements give
     the VTP domain, its revision and the updater's IP (`VTP domain:`,
     `vtp_domains`) and the domain's Ethernet VLAN IDs (`VTP VLANs:`,
-    `vtp_vlans`, kept apart from the native VLAN); VTPv3 Summary/Subset adverts
-    are not decoded and the MD5 digest is never read.
+    `vtp_vlans`, kept apart from the native VLAN). Each domain is reported once,
+    at its highest revision, and the text/Markdown list is capped at eight
+    domains so forged adverts cannot flood it; VTPv3 Summary/Subset adverts only
+    mark the sender a VTPv3 switch, and the MD5 digest is never read.
 - **Richer host intelligence.** OS family with multi-signal corroboration
   (DHCP vendor class, mDNS service/device model, Browser Windows version,
   NetBIOS-broadcast TTL); NBT-NS suffix → DC/file-server roles; passive VLAN
@@ -160,7 +162,7 @@ not yet versioned, so changes are grouped under *Unreleased*.
 - **Infrastructure facts bounded per kind.** Network-wide facts (gateways, DNS
   servers, advertised routes, …) were unbounded in both store backends, so a
   crafted DHCP/RIP flood could grow memory or the database without limit. Each
-  kind is now capped at `maxFactsPerKind` distinct values — existing values
+  kind is now capped at `MaxFactsPerKind` distinct values — existing values
   still dedupe, but a new value at the cap is silently dropped.
 - **gofmt-clean across Go toolchain versions.** Column-aligned trailing comments
   in the demo generator were formatted differently by the gofmt of the go.mod

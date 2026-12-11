@@ -165,11 +165,12 @@ Nineteen passive parsers feed the correlator:
   VLAN-hopping finding. silmap only listens: it never sends DTP.
 - **VTP** (SNAP 0x2003 to the Cisco multicast) — VLAN Trunking Protocol
   advertisements give the VTP domain, its configuration revision, the IP of
-  the switch that last updated it (a "VTP domain:" line) and, in Subset
+  the switch that last updated it (one "VTP domain:" line per domain, at its
+  highest revision seen, at most eight lines) and, in Subset
   advertisements, every Ethernet VLAN of the domain (a "VTP VLANs:" line, kept
   apart from the native VLAN CDP/LLDP report so a large or forged advert cannot
-  crowd it out). VTPv3 Summary/Subset adverts are not decoded. The MD5 digest
-  is never read.
+  crowd it out). VTPv3 Summary/Subset adverts are not decoded beyond marking
+  the sender a VTPv3 switch. The MD5 digest is never read.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS

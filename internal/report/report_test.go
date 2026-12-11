@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -915,5 +916,122 @@ func TestVTPInventory(t *testing.T) {
 	}
 	if want := "- **VTP domain:** `X' **pwn** [a](http://x) '`\n"; !strings.Contains(md.String(), want) {
 		t.Errorf("markdown missing escaped domain %q in:\n%s", want, md.String())
+	}
+}
+
+// TestVTPDomainsCollapse checks each VTP domain yields one line, with the
+// numerically highest revision (100 beats 99 and 7, unlike a string compare),
+// that a tie prefers the value carrying the updater, that values which do not
+// parse are kept as is, and that the lines are sorted by domain name.
+func TestVTPDomainsCollapse(t *testing.T) {
+	facts := []store.NetFact{
+		{Kind: "vtp-domain", Value: "LAB (revision 100, updater 10.0.0.9)"},
+		{Kind: "vtp-domain", Value: "LAB (revision 7, updater 10.0.0.3)"},
+		{Kind: "vtp-domain", Value: "LAB (revision 99, updater 10.0.0.3)"},
+		{Kind: "vtp-domain", Value: "CORE (revision 5)"},
+		{Kind: "vtp-domain", Value: "CORE (revision 5, updater 10.0.0.1)"},
+		{Kind: "vtp-domain", Value: "A (revision x) (revision 3)"},
+		{Kind: "vtp-domain", Value: "BROKEN (revision 12abc)"},
+		{Kind: "vtp-domain", Value: "BROKEN (revision 13, updater nope)"},
+	}
+	inv := BuildInventory(nil, nil, nil, facts, nil)
+	want := []string{
+		"A (revision x) (revision 3)",
+		"BROKEN (revision 12abc)",
+		"BROKEN (revision 13, updater nope)",
+		"CORE (revision 5, updater 10.0.0.1)",
+		"LAB (revision 100, updater 10.0.0.9)",
+	}
+	if !reflect.DeepEqual(inv.VTPDomains, want) {
+		t.Errorf("VTPDomains = %q, want %q", inv.VTPDomains, want)
+	}
+
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if n := strings.Count(sum.String(), "VTP domain: LAB"); n != 1 {
+		t.Errorf("summary has %d LAB lines, want 1:\n%s", n, sum.String())
+	}
+	if !strings.Contains(sum.String(), "  VTP domain: LAB (revision 100, updater 10.0.0.9)\n") {
+		t.Errorf("summary lacks the revision-100 LAB line:\n%s", sum.String())
+	}
+
+	// The README example (one Summary, LAB revision 42 updater 10.0.0.3)
+	// keeps its exact line.
+	one := BuildInventory(nil, nil, nil, []store.NetFact{{Kind: "vtp-domain", Value: "LAB (revision 42, updater 10.0.0.3)"}}, nil)
+	if want := []string{"LAB (revision 42, updater 10.0.0.3)"}; !reflect.DeepEqual(one.VTPDomains, want) {
+		t.Errorf("VTPDomains = %q, want %q", one.VTPDomains, want)
+	}
+}
+
+// TestParseVTPDomain checks the "vtp-domain" fact parser on well-formed and
+// malformed values.
+func TestParseVTPDomain(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		name string
+		rev  uint64
+		ok   bool
+	}{
+		{"LAB (revision 42, updater 10.0.0.3)", "LAB", 42, true},
+		{"LAB (revision 4294967295)", "LAB", 4294967295, true},
+		{"x (revision 1) (revision 2)", "x (revision 1)", 2, true},
+		{"LAB (revision 4294967296)", "", 0, false}, // past uint32
+		{"LAB (revision -1)", "", 0, false},
+		{"LAB (revision )", "", 0, false},
+		{" (revision 1)", "", 0, false}, // empty name
+		{"LAB (revision 1", "", 0, false},
+		{"LAB (revision 1, updater 10.0.0)", "", 0, false},
+		{"LAB", "", 0, false},
+		{"", "", 0, false},
+	} {
+		name, rev, ok := parseVTPDomain(tc.in)
+		if name != tc.name || rev != tc.rev || ok != tc.ok {
+			t.Errorf("parseVTPDomain(%q) = %q, %d, %v; want %q, %d, %v", tc.in, name, rev, ok, tc.name, tc.rev, tc.ok)
+		}
+	}
+}
+
+// TestVTPDomainsBounded checks many distinct domains (a forged-Summary flood)
+// print at most vtpMaxDomainLines lines plus an "and N more" line, sorted by
+// name, in both the text and Markdown reports, while JSON keeps them all.
+func TestVTPDomainsBounded(t *testing.T) {
+	var facts []store.NetFact
+	for i := 19; i >= 0; i-- {
+		facts = append(facts, store.NetFact{Kind: "vtp-domain", Value: fmt.Sprintf("D%02d (revision %d)", i, i)})
+	}
+	inv := BuildInventory(nil, nil, nil, facts, nil)
+	if len(inv.VTPDomains) != 20 || inv.VTPDomains[0] != "D00 (revision 0)" || inv.VTPDomains[19] != "D19 (revision 19)" {
+		t.Fatalf("VTPDomains = %q, want 20 sorted by name", inv.VTPDomains)
+	}
+
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if n := strings.Count(sum.String(), "  VTP domain: "); n != vtpMaxDomainLines+1 {
+		t.Errorf("summary has %d VTP domain lines, want %d:\n%s", n, vtpMaxDomainLines+1, sum.String())
+	}
+	if !strings.Contains(sum.String(), "  VTP domain: D07 (revision 7)\n") || strings.Contains(sum.String(), "D08") {
+		t.Errorf("summary should list D00..D07 only:\n%s", sum.String())
+	}
+	if !strings.Contains(sum.String(), " and 12 more\n") {
+		t.Errorf("summary lacks the 'and 12 more' line:\n%s", sum.String())
+	}
+
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(md.String(), "- **VTP domain:** "); n != vtpMaxDomainLines+1 {
+		t.Errorf("markdown has %d VTP domain lines, want %d:\n%s", n, vtpMaxDomainLines+1, md.String())
+	}
+	if strings.Contains(md.String(), "D08") || !strings.Contains(md.String(), " and 12 more\n") {
+		t.Errorf("markdown should list D00..D07 and 'and 12 more':\n%s", md.String())
+	}
+
+	b, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "D19 (revision 19)") {
+		t.Errorf("JSON should keep every collapsed domain: %s", b)
 	}
 }

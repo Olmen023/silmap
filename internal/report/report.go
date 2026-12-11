@@ -163,8 +163,12 @@ func Summary(w io.Writer, inv Inventory) {
 	if len(inv.VTPVLANs) > 0 {
 		fmt.Fprintf(w, "  VTP VLANs: %s\n", strings.Join(inv.VTPVLANs, ", "))
 	}
-	for _, d := range inv.VTPDomains {
+	vtpShown, vtpMore := capLines(inv.VTPDomains, vtpMaxDomainLines)
+	for _, d := range vtpShown {
 		fmt.Fprintf(w, "  VTP domain: %s\n", d)
+	}
+	if vtpMore > 0 {
+		fmt.Fprintf(w, "  VTP domain: … and %d more\n", vtpMore)
 	}
 	if len(inv.STPRoots) > 0 {
 		fmt.Fprintf(w, "  STP root bridge: %s\n", strings.Join(inv.STPRoots, ", "))
@@ -679,6 +683,90 @@ func factValues(facts []store.NetFact, kind string) []string {
 	return out
 }
 
+// vtpMaxDomainLines caps the "VTP domain" lines printed by the text and
+// Markdown reports; the rest is summarised as "… and N more".
+const vtpMaxDomainLines = 8
+
+// vtpRevisionSep and vtpUpdaterSep frame the revision and updater in a
+// "vtp-domain" fact, written by the VTP parser as
+// "<domain> (revision <n>[, updater <ip>])".
+const (
+	vtpRevisionSep = " (revision "
+	vtpUpdaterSep  = ", updater "
+)
+
+// parseVTPDomain splits a "vtp-domain" fact into its domain name and numeric
+// revision. The revision part is searched from the end, so a domain name that
+// itself contains " (revision " still parses. ok is false when the value does
+// not have that shape (empty name, non-numeric revision, bad updater IP).
+func parseVTPDomain(v string) (name string, rev uint64, ok bool) {
+	i := strings.LastIndex(v, vtpRevisionSep)
+	if i <= 0 || !strings.HasSuffix(v, ")") {
+		return "", 0, false
+	}
+	inner := v[i+len(vtpRevisionSep) : len(v)-1]
+	num := inner
+	if j := strings.Index(inner, vtpUpdaterSep); j >= 0 {
+		num = inner[:j]
+		if net.ParseIP(inner[j+len(vtpUpdaterSep):]) == nil {
+			return "", 0, false
+		}
+	}
+	rev, err := strconv.ParseUint(num, 10, 32)
+	if err != nil {
+		return "", 0, false
+	}
+	return v[:i], rev, true
+}
+
+// vtpDomains collapses the "vtp-domain" facts to one line per domain name.
+// Every revision change (or a burst of forged, unauthenticated Summaries)
+// stores a new fact, so per domain only the value with the numerically highest
+// revision is kept ("revision 100" beats "revision 99"); on a tie, the value
+// that sorts last wins, which prefers the one carrying the updater. A value
+// that does not parse is kept as is, as its own line. The result is sorted by
+// domain name (the whole value for an unparsed one), then by value.
+func vtpDomains(values []string) []string {
+	type entry struct {
+		name, value string
+		rev         uint64
+	}
+	best := map[string]entry{}
+	for _, v := range values {
+		key, e := "raw\x00"+v, entry{name: v, value: v}
+		if name, rev, ok := parseVTPDomain(v); ok {
+			key, e = "dom\x00"+name, entry{name: name, value: v, rev: rev}
+		}
+		cur, seen := best[key]
+		if !seen || e.rev > cur.rev || (e.rev == cur.rev && e.value > cur.value) {
+			best[key] = e
+		}
+	}
+	entries := make([]entry, 0, len(best))
+	for _, e := range best {
+		entries = append(entries, e)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].name != entries[j].name {
+			return entries[i].name < entries[j].name
+		}
+		return entries[i].value < entries[j].value
+	})
+	var out []string
+	for _, e := range entries {
+		out = append(out, e.value)
+	}
+	return out
+}
+
+// capLines returns the first n of vs and how many were left out.
+func capLines(vs []string, n int) ([]string, int) {
+	if len(vs) <= n {
+		return vs, 0
+	}
+	return vs[:n], len(vs) - n
+}
+
 func joinCounts(m map[string]int) string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -775,7 +863,7 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		Domains:         factValues(facts, "domain"),
 		VLANs:           sortNumeric(factValues(facts, "vlan")),
 		VTPVLANs:        sortNumeric(factValues(facts, "vtp-vlan")),
-		VTPDomains:      factValues(facts, "vtp-domain"),
+		VTPDomains:      vtpDomains(factValues(facts, "vtp-domain")),
 		STPRoots:        factValues(facts, "stp-root"),
 		Routes:          sortRoutes(factValues(facts, "route")),
 		QueriedUnseen:   unresolvedNames(hosts, queriers),
@@ -872,8 +960,12 @@ func Markdown(w io.Writer, inv Inventory) error {
 		mdList(w, "VTP VLANs", inv.VTPVLANs)
 		// The VTP domain name comes off the wire: render it as inline code so
 		// no Markdown in it is interpreted.
-		for _, d := range inv.VTPDomains {
+		vtpShown, vtpMore := capLines(inv.VTPDomains, vtpMaxDomainLines)
+		for _, d := range vtpShown {
 			p("- **VTP domain:** %s\n", mdCode(d))
+		}
+		if vtpMore > 0 {
+			p("- **VTP domain:** … and %d more\n", vtpMore)
 		}
 		mdList(w, "STP root bridge", inv.STPRoots)
 		mdList(w, "Advertised routes", inv.Routes)

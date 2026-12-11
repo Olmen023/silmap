@@ -343,7 +343,7 @@ func (s *SQLite) WantedIPs() []string {
 
 // AddNetFact records a segment-level infrastructure fact. Bounded per kind at
 // write time (like the in-memory store): once a kind already holds
-// maxFactsPerKind distinct values, a NEW value is dropped, so a crafted
+// MaxFactsPerKind distinct values, a NEW value is dropped, so a crafted
 // DHCP/RIP flood cannot grow the DB file without limit. UNIQUE(kind,value)
 // makes OR IGNORE dedupe; the COUNT guard bounds the distinct total.
 func (s *SQLite) AddNetFact(kind, value string) error {
@@ -353,7 +353,7 @@ func (s *SQLite) AddNetFact(kind, value string) error {
 	_, err := s.db.Exec(
 		`INSERT OR IGNORE INTO net_facts(kind,value)
 		 SELECT ?,? WHERE (SELECT COUNT(*) FROM net_facts WHERE kind=?) < ?`,
-		kind, value, kind, maxFactsPerKind)
+		kind, value, kind, MaxFactsPerKind)
 	return err
 }
 

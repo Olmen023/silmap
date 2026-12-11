@@ -63,7 +63,7 @@ func TestMemoryCapsPerHostNames(t *testing.T) {
 }
 
 // netFactCap checks that a flood of distinct values of one infrastructure-fact
-// kind is bounded at maxFactsPerKind, that another kind is unaffected, and that
+// kind is bounded at MaxFactsPerKind, that another kind is unaffected, and that
 // re-adding an existing value at the cap is fine. Run against both backends for
 // parity.
 func netFactCap(t *testing.T, s Store) {
@@ -92,8 +92,8 @@ func netFactCap(t *testing.T, s Store) {
 			gateways++
 		}
 	}
-	if routes != maxFactsPerKind {
-		t.Errorf("route facts = %d, want capped at %d", routes, maxFactsPerKind)
+	if routes != MaxFactsPerKind {
+		t.Errorf("route facts = %d, want capped at %d", routes, MaxFactsPerKind)
 	}
 	if gateways != 5 {
 		t.Errorf("gateway facts = %d, want 5 (another kind must be unaffected)", gateways)

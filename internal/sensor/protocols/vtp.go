@@ -45,8 +45,10 @@ const (
 // passive VLAN inventory for planning an authorized engagement. A high revision
 // marks the domain a rogue "VTP bombing" switch would wipe. silmap only
 // decodes the received frame; it never sends VTP. The MD5 digest is never read.
-// VTPv3 Summary and Subset use another layout and are refused; v3 Requests and
-// Joins share the v1/v2 header and are decoded.
+// VTPv3 Summary and Subset use another layout and are not decoded: they yield
+// a minimal event (the "vtp-v3" service and the switch role, no domain, VLANs or
+// revision) so a v3-only switch still shows up. v3 Requests and Joins share the
+// v1/v2 header and are decoded.
 type VTP struct{}
 
 // Protocol implements sensor.Parser.
@@ -80,10 +82,17 @@ func (VTP) Parse(f sensor.Frame) (*model.Event, bool) {
 		vtpDomLine string
 		vlans      []uint16
 	)
-	switch code {
-	case vtpSummary:
-		// VTPv3 lays out Summary and Subset differently; only v1/v2 are decoded.
-		if ver == 3 || len(p) < 40 {
+	switch {
+	case ver == 3 && (code == vtpSummary || code == vtpSubset):
+		// VTPv3 lays out Summary and Subset differently and they are not
+		// decoded: only the message kind is reported, nothing read past p[1].
+		kind := "summary"
+		if code == vtpSubset {
+			kind = "subset"
+		}
+		summary = prefix + " " + kind
+	case code == vtpSummary:
+		if len(p) < 40 {
 			return nil, false
 		}
 		dom := vtpDomain(p)
@@ -100,8 +109,8 @@ func (VTP) Parse(f sensor.Frame) (*model.Event, bool) {
 		}
 		// p[44:56] is the update timestamp and p[56:72] the MD5 digest; neither
 		// is read (the digest must never be copied out of the frame).
-	case vtpSubset:
-		if ver == 3 || len(p) < 40 {
+	case code == vtpSubset:
+		if len(p) < 40 {
 			return nil, false
 		}
 		var names []string
@@ -111,7 +120,7 @@ func (VTP) Parse(f sensor.Frame) (*model.Event, bool) {
 		if len(names) > 0 {
 			summary += ": " + strings.Join(names, ", ")
 		}
-	case vtpRequest, vtpJoin:
+	case code == vtpRequest, code == vtpJoin:
 		kind := "request"
 		if code == vtpJoin {
 			kind = "join"

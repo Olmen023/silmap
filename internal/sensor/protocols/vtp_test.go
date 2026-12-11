@@ -153,11 +153,45 @@ func TestVTPSubsetEthernetOnly(t *testing.T) {
 	}
 }
 
-// TestVTPv3AdvertsRejected checks VTPv3 Summary and Subset Advertisements,
-// whose layout differs from v1/v2, are refused while v1/v2 still parse.
-func TestVTPv3AdvertsRejected(t *testing.T) {
-	rejectVTP(t, "v3 summary", vtpFrame(t, vtpSummaryBody(3, "LAB", 42, net.IP{10, 0, 0, 3}, "251211093000", "0123456789abcdef")))
-	rejectVTP(t, "v3 subset", vtpFrame(t, vtpSubsetBody(3, "LAB", 42, vtpEntry(10, "USERS"))))
+// TestVTPv3AdvertsMinimal checks VTPv3 Summary and Subset Advertisements,
+// whose layout differs from v1/v2, yield only a minimal event (service, role
+// and message kind; no domain, VLANs or revision) so a v3-only switch still
+// shows up, while v1/v2 still parse fully and v3 Requests and Joins keep
+// their domain.
+func TestVTPv3AdvertsMinimal(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		body       []byte
+	}{
+		{"v3 summary", "vtp v3 summary", vtpSummaryBody(3, "LAB", 42, net.IP{10, 0, 0, 3}, "251211093000", "s3cr3tdigest1234")},
+		{"v3 subset", "vtp v3 subset", vtpSubsetBody(3, "LAB", 42, vtpEntry(10, "USERS"))},
+		// Only the version and code are needed: a bare two-byte v3 advert
+		// still yields the minimal event.
+		{"bare v3 summary", "vtp v3 summary", []byte{0x03, 0x01}},
+		{"bare v3 subset", "vtp v3 subset", []byte{0x03, 0x02}},
+	} {
+		ev, ok := VTP{}.Parse(sensor.Frame{Iface: "eth0", Data: vtpFrame(t, tc.body)})
+		if !ok || ev == nil {
+			t.Errorf("%s: not parsed, want a minimal event", tc.name)
+			continue
+		}
+		if ev.Summary != tc.want {
+			t.Errorf("%s: Summary = %q, want %q", tc.name, ev.Summary, tc.want)
+		}
+		if ev.Service != "vtp-v3" || ev.Role != "network-device" || ev.Protocol != model.ProtoVTP {
+			t.Errorf("%s: Service/Role/Protocol = %q/%q/%q, want vtp-v3/network-device/%q",
+				tc.name, ev.Service, ev.Role, ev.Protocol, model.ProtoVTP)
+		}
+		if ev.SrcMAC != "00:1b:0d:00:00:03" {
+			t.Errorf("%s: SrcMAC = %q, want 00:1b:0d:00:00:03", tc.name, ev.SrcMAC)
+		}
+		if ev.VTPDomain != "" || len(ev.VLANs) != 0 {
+			t.Errorf("%s: VTPDomain = %q, VLANs = %v, want neither from an undecoded v3 advert", tc.name, ev.VTPDomain, ev.VLANs)
+		}
+		if s := fmt.Sprintf("%+v", ev); strings.Contains(s, "LAB") || strings.Contains(s, "42") || strings.Contains(s, "s3cr3t") {
+			t.Errorf("%s: event carries undecoded v3 fields: %s", tc.name, s)
+		}
+	}
 	parseVTP(t, vtpFrame(t, vtpSummaryBody(1, "LAB", 42, net.IP{10, 0, 0, 3}, "", "")))
 	parseVTP(t, vtpFrame(t, vtpSubsetBody(1, "LAB", 42, vtpEntry(10, "USERS"))))
 	ev := parseVTP(t, vtpFrame(t, vtpHeader(3, 3, 0, "LAB")))

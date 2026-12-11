@@ -17,21 +17,35 @@ type Correlator struct {
 	store store.Store
 }
 
-// vtpMaxVLANFacts mirrors the store's per-kind fact cap (store.maxFactsPerKind):
-// VTP VLANs past it would be dropped anyway, so they are not written at all.
-const vtpMaxVLANFacts = 256
-
 // New returns a correlator backed by s.
 func New(s store.Store) *Correlator { return &Correlator{store: s} }
 
-// cleanText drops control characters from an untrusted string and caps it at
-// 255 runes, so a crafted name cannot corrupt a report or the host graph.
+// unsafeRune reports whether r is a control or an invisible
+// layout/reordering character: C0, DEL, C1 (U+0080–U+009F), the Unicode line
+// and paragraph separators (U+2028, U+2029) and the bidi controls (U+200E,
+// U+200F, U+202A–U+202E, U+2066–U+2069). Such characters could break a report
+// line or make a name read differently from what it is.
+func unsafeRune(r rune) bool {
+	switch {
+	case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
+		return true
+	case r == 0x2028, r == 0x2029:
+		return true
+	case r == 0x200e, r == 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+		return true
+	}
+	return false
+}
+
+// cleanText drops control and invisible reordering characters (unsafeRune)
+// from an untrusted string and caps it at 255 runes, so a crafted name cannot
+// corrupt a report or the host graph.
 func cleanText(s string) string {
 	if s == "" {
 		return s
 	}
 	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if unsafeRune(r) {
 			return -1
 		}
 		return r
@@ -81,10 +95,10 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		// The VLANs of a VTP domain are network-wide too, but kept apart from
 		// the link's native VLAN ("vlan"): VTP is unauthenticated, so a large or
 		// forged Subset must not crowd the native VLAN out of its fact slots.
-		// The store keeps at most vtpMaxVLANFacts per kind, so stop there
-		// instead of amplifying writes.
+		// The store keeps at most store.MaxFactsPerKind per kind, so stop
+		// there instead of amplifying writes.
 		for i, v := range e.VLANs {
-			if i >= vtpMaxVLANFacts {
+			if i >= store.MaxFactsPerKind {
 				break
 			}
 			_ = c.store.AddNetFact("vtp-vlan", strconv.Itoa(int(v)))
