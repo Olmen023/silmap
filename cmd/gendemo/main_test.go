@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,9 +32,11 @@ func TestFramesAreValidEthernet(t *testing.T) {
 			// (protocol 88) reports "Layer type not currently supported" — that
 			// is a missing decoder, not a malformed frame. Likewise gopacket has
 			// no decoder for the DTP SNAP protocol 0x2004 (8196), reported as
-			// "Unable to decode EthernetType 8196".
+			// "Unable to decode EthernetType 8196", nor for VTP's 0x2003 (8195).
 			msg := err.Error().Error()
-			if !strings.Contains(msg, "not currently supported") && !strings.Contains(msg, "Unable to decode EthernetType 8196") {
+			if !strings.Contains(msg, "not currently supported") &&
+				!strings.Contains(msg, "Unable to decode EthernetType 8196") &&
+				!strings.Contains(msg, "Unable to decode EthernetType 8195") {
 				t.Errorf("frame %d has a decode error: %v", i, err.Error())
 			}
 		}
@@ -123,6 +126,37 @@ func TestFramesContainDTP(t *testing.T) {
 		return
 	}
 	t.Fatal("no demo frame parsed as DTP")
+}
+
+// TestFramesContainVTP checks the demo capture includes a VTP Summary and a
+// VTP Subset that the real VTP parser accepts, the Subset carrying the demo
+// domain's VLANs, so make demo exercises that parser too.
+func TestFramesContainVTP(t *testing.T) {
+	var summary, subset bool
+	for i, f := range frames() {
+		ev, ok := (protocols.VTP{}).Parse(sensor.Frame{Iface: "eth0", Data: f})
+		if !ok {
+			continue
+		}
+		if want := "vtp-v2"; ev.Service != want {
+			t.Errorf("frame %d Service = %q, want %q", i, ev.Service, want)
+		}
+		switch {
+		case strings.HasPrefix(ev.Summary, "vtp v2 summary"):
+			summary = true
+			if want := "vtp v2 summary, domain LAB, revision 42, updater 10.0.0.3"; ev.Summary != want {
+				t.Errorf("frame %d Summary = %q, want %q", i, ev.Summary, want)
+			}
+		case strings.HasPrefix(ev.Summary, "vtp v2 subset"):
+			subset = true
+			if got := fmt.Sprint(ev.VLANs); got != "[1 10 20 99]" {
+				t.Errorf("frame %d VLANs = %s, want [1 10 20 99]", i, got)
+			}
+		}
+	}
+	if !summary || !subset {
+		t.Fatalf("demo VTP frames: summary=%v subset=%v, want both", summary, subset)
+	}
 }
 
 // TestWriteProducesReadablePcap writes the demo capture and reads it back with

@@ -30,6 +30,7 @@ const (
 	ProtoMNDP    Protocol = "mndp"
 	ProtoRIP     Protocol = "rip"
 	ProtoDTP     Protocol = "dtp"
+	ProtoVTP     Protocol = "vtp"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows
@@ -53,6 +54,9 @@ type Event struct {
 	Query    string // a name the source host is querying for (LLMNR / NBT-NS)
 	WantedIP string // an IP the source host is ARP-requesting (who-has target)
 	VLAN     uint16 // native VLAN advertised by a switch (CDP); 0 when none
+	// VLANs are the VLAN IDs of a domain a switch advertises (VTP): network-wide
+	// intel, not tied to the source host.
+	VLANs []uint16
 	// Segment-level infrastructure (network-wide, not tied to the source host):
 	// default gateways — DHCP routers (opt 3) or an HSRP virtual IP — plus DNS
 	// servers (DHCP opt 6) and the DHCP domain name (opt 15).

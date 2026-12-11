@@ -74,6 +74,10 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if e.VLAN != 0 {
 			_ = c.store.AddNetFact("vlan", strconv.Itoa(int(e.VLAN)))
 		}
+		// The VLANs of a VTP domain are network-wide too.
+		for _, v := range e.VLANs {
+			_ = c.store.AddNetFact("vlan", strconv.Itoa(int(v)))
+		}
 		if e.STPRoot != "" {
 			_ = c.store.AddNetFact("stp-root", e.STPRoot)
 		}

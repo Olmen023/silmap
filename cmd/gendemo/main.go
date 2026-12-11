@@ -143,6 +143,14 @@ func frames() [][]byte {
 	// leaking its VTP domain "LAB".
 	out = append(out, dtp(mac("00:1b:0d:00:00:03"), "LAB", 0x03, 0xa5))
 
+	// VTP: the core switch advertises its VTP domain "LAB" at revision 42
+	// (last updated by 10.0.0.3) and, in a Subset Advertisement, the domain's
+	// VLAN list — a passive VLAN inventory.
+	out = append(out,
+		vtpSummary(mac("00:1b:0d:00:00:03"), "LAB", 42, net.IP{10, 0, 0, 3}),
+		vtpSubset(mac("00:1b:0d:00:00:03"), "LAB", 42, []uint16{1, 10, 20, 99}, []string{"default", "USERS", "VOICE", "MGMT"}),
+	)
+
 	// MNDP: a MikroTik router (10.0.0.4) broadcasting its identity, exact board
 	// model and RouterOS version — the version maps straight to known
 	// RouterOS/Winbox CVEs.
@@ -349,6 +357,50 @@ func dtp(src net.HardwareAddr, domain string, status, typ byte) []byte {
 	// LLC/SNAP: AA AA 03, OUI 00:00:0c, protocol 0x2004 (DTP).
 	payload := append([]byte{0xAA, 0xAA, 0x03, 0x00, 0x00, 0x0C, 0x20, 0x04}, body...)
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x0c, 0xcc, 0xcc, 0xcc}, EthernetType: layers.EthernetTypeLLC}, gopacket.Payload(payload))
+}
+
+// vtpFrame wraps a VTP payload in an 802.3/LLC/SNAP frame (OUI 00:00:0c,
+// protocol 0x2003) sent to the Cisco multicast.
+func vtpFrame(src net.HardwareAddr, body []byte) []byte {
+	payload := append([]byte{0xAA, 0xAA, 0x03, 0x00, 0x00, 0x0C, 0x20, 0x03}, body...)
+	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x0c, 0xcc, 0xcc, 0xcc}, EthernetType: layers.EthernetTypeLLC}, gopacket.Payload(payload))
+}
+
+// vtpHeader builds the VTP v2 header (version, code, followers/sequence) and
+// the 32-byte NUL-padded domain field with its length, then the revision.
+func vtpHeader(code, third byte, domain string, rev uint32) []byte {
+	b := []byte{0x02, code, third, byte(len(domain))}
+	d := make([]byte, 32)
+	copy(d, domain)
+	b = append(b, d...)
+	return binary.BigEndian.AppendUint32(b, rev)
+}
+
+// vtpSummary builds a VTP v2 Summary Advertisement: domain, revision, updater
+// IP, update timestamp and a dummy MD5 digest.
+func vtpSummary(src net.HardwareAddr, domain string, rev uint32, updater net.IP) []byte {
+	b := vtpHeader(0x01, 0x01, domain, rev)
+	b = append(b, updater.To4()...)
+	b = append(b, []byte("251211093000")...)
+	b = append(b, make([]byte, 16)...) // MD5 digest (zeroed)
+	return vtpFrame(src, b)
+}
+
+// vtpSubset builds a VTP v2 Subset Advertisement listing ids with names, each
+// entry an active ethernet VLAN with MTU 1500 and its name padded to 4 bytes.
+func vtpSubset(src net.HardwareAddr, domain string, rev uint32, ids []uint16, names []string) []byte {
+	b := vtpHeader(0x02, 0x01, domain, rev)
+	for i, id := range ids {
+		padded := (len(names[i]) + 3) / 4 * 4
+		e := []byte{byte(12 + padded), 0x00, 0x01, byte(len(names[i]))}
+		e = binary.BigEndian.AppendUint16(e, id)
+		e = binary.BigEndian.AppendUint16(e, 1500)
+		e = binary.BigEndian.AppendUint32(e, 100000+uint32(id)) // 802.10 SAID
+		name := make([]byte, padded)
+		copy(name, names[i])
+		b = append(b, append(e, name...)...)
+	}
+	return vtpFrame(src, b)
 }
 
 // encodeNB first-level-encodes a 16-byte NetBIOS name (15 chars space-padded

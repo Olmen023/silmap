@@ -198,6 +198,38 @@ func TestCorrelatorRoutesFact(t *testing.T) {
 	}
 }
 
+// TestCorrelatorVLANsFact checks the VLANs of a VTP domain are projected into
+// the network-wide "vlan" facts, merged with a CDP native VLAN without
+// duplicates.
+func TestCorrelatorVLANsFact(t *testing.T) {
+	st := store.NewMemory()
+	c := New(st)
+	now := time.Now()
+	ch := make(chan model.Event, 2)
+	ch <- model.Event{Protocol: model.ProtoCDP, Iface: "eth0", SrcIP: "10.0.0.5", SrcMAC: "00:11:22:33:44:55",
+		Role: "network-device", VLAN: 10, Timestamp: now}
+	ch <- model.Event{Protocol: model.ProtoVTP, Iface: "eth0", SrcMAC: "00:1b:0d:00:00:03",
+		Role: "network-device", VLANs: []uint16{1, 10, 20, 99}, Timestamp: now}
+	close(ch)
+	if err := c.Consume(ch); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, f := range st.NetFacts() {
+		if f.Kind == "vlan" {
+			got[f.Value]++
+		}
+	}
+	if len(got) != 4 {
+		t.Fatalf("vlan facts = %v, want 4 distinct", got)
+	}
+	for _, v := range []string{"1", "10", "20", "99"} {
+		if got[v] != 1 {
+			t.Errorf("vlan fact %q count = %d, want 1", v, got[v])
+		}
+	}
+}
+
 // TestCorrelatorVendorFromMAC checks the NIC-vendor projection: a known OUI
 // maps to its vendor, while an unknown-OUI host whose MAC is locally
 // administered is flagged as randomized rather than left blank (which would

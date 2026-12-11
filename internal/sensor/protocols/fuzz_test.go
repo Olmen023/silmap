@@ -42,6 +42,7 @@ func fuzzCases(tb testing.TB) []fuzzCase {
 		{name: "mndp", parser: MNDP{}, seeds: mndpSeeds(tb)},
 		{name: "rip", parser: RIP{}, seeds: ripSeeds(tb)},
 		{name: "dtp", parser: DTP{}, seeds: dtpSeeds(tb)},
+		{name: "vtp", parser: VTP{}, seeds: vtpSeeds(tb)},
 	}
 }
 
@@ -296,6 +297,16 @@ func dtpSeeds(tb testing.TB) [][]byte {
 	}
 }
 
+func vtpSeeds(tb testing.TB) [][]byte {
+	summary := vtpSummaryBody(2, "LAB", 42, net.IP{10, 0, 0, 3}, "251211093000", "0123456789abcdef")
+	subset := vtpSubsetBody(2, "LAB", 42,
+		vtpEntry(1, "default"), vtpEntry(10, "USERS"), vtpEntry(20, "VOICE"), vtpEntry(99, "MGMT"))
+	return [][]byte{
+		vtpFrame(tb, summary),
+		vtpFrame(tb, subset),
+	}
+}
+
 func stpSeeds(tb testing.TB) [][]byte {
 	rootMAC, _ := net.ParseMAC("aa:bb:cc:00:00:01")
 	sendMAC, _ := net.ParseMAC("aa:bb:cc:00:00:02")
@@ -394,3 +405,4 @@ func FuzzEIGRP(f *testing.F)   { fuzzOne(f, "eigrp") }
 func FuzzMNDP(f *testing.F)    { fuzzOne(f, "mndp") }
 func FuzzRIP(f *testing.F)     { fuzzOne(f, "rip") }
 func FuzzDTP(f *testing.F)     { fuzzOne(f, "dtp") }
+func FuzzVTP(f *testing.F)     { fuzzOne(f, "vtp") }
