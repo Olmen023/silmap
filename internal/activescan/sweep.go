@@ -42,6 +42,17 @@ var ErrBadSource = errors.New("activescan: invalid source address (need a 6-byte
 // (stopped). Test for it with errors.Is.
 var ErrROEExpired = errors.New("activescan: ROE expired")
 
+// CheckSource reports ErrBadSource unless mac is a 6-byte MAC and ip an IPv4
+// address — what an ARP request needs as its sender. Callers can run it
+// before announcing a sweep so a bad interface (a tun device with no MAC, an
+// InfiniBand port) is refused up front rather than inside the sweep.
+func CheckSource(mac net.HardwareAddr, ip net.IP) error {
+	if len(mac) != 6 || ip.To4() == nil {
+		return ErrBadSource
+	}
+	return nil
+}
+
 // Sender transmits a raw link-layer frame. It is the active layer's transmit
 // seam — intentionally the only place in silmap that puts a packet on the
 // wire, and it has a real implementation only on a linux + cgo build.
@@ -169,8 +180,8 @@ func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit A
 	if r.Expired() {
 		return 0, fmt.Errorf("%w, sweep refused", ErrROEExpired)
 	}
-	if len(opts.SrcMAC) != 6 || opts.SrcIP.To4() == nil {
-		return 0, ErrBadSource
+	if err := CheckSource(opts.SrcMAC, opts.SrcIP); err != nil {
+		return 0, err
 	}
 	if opts.Delay <= 0 {
 		opts.Delay = DefaultDelay

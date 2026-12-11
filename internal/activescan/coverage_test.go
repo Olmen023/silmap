@@ -698,3 +698,30 @@ func (e *expiringSender) Send(frame []byte) error {
 }
 
 func (e *expiringSender) Close() error { return nil }
+
+// TestCheckSource pins the source validation the CLI runs before announcing a
+// sweep and Sweep repeats: only a 6-byte MAC with an IPv4 address passes.
+func TestCheckSource(t *testing.T) {
+	v4 := net.IP{10, 0, 0, 9}
+	if err := CheckSource(testMAC, v4); err != nil {
+		t.Fatalf("valid source refused: %v", err)
+	}
+	if err := CheckSource(testMAC, v4.To16()); err != nil {
+		t.Fatalf("16-byte form of an IPv4 address refused: %v", err)
+	}
+	bad := []struct {
+		name string
+		mac  net.HardwareAddr
+		ip   net.IP
+	}{
+		{"no MAC (tun)", nil, v4},
+		{"InfiniBand-length MAC", make(net.HardwareAddr, 20), v4},
+		{"no IP", testMAC, nil},
+		{"IPv6", testMAC, net.ParseIP("fe80::1")},
+	}
+	for _, c := range bad {
+		if err := CheckSource(c.mac, c.ip); !errors.Is(err, ErrBadSource) {
+			t.Errorf("%s: err = %v, want ErrBadSource", c.name, err)
+		}
+	}
+}

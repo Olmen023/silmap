@@ -143,7 +143,10 @@ not yet versioned, so changes are grouped under *Unreleased*.
   `(0, nil)` when the source MAC/IP could not form an ARP request. It now
   refuses an already-expired ROE before auditing or sending anything,
   re-checks the expiry before every probe (stopping and auditing what it sent),
-  and returns `ErrBadSource` for an invalid source address.
+  and returns `ErrBadSource` for an invalid source address. The CLI runs the
+  same source check (`activescan.CheckSource`) before announcing the sweep, so
+  `-active-arp` on an interface with no Ethernet MAC (a tun device) fails at
+  start-up instead of printing "this transmits" and silently sending nothing.
 - **Strict ROE parsing.** The ROE is a fail-closed authorization gate, but
   unknown JSON keys were silently ignored, so a misspelled field or an
   unsupported directive (e.g. an `out_of_scope_cidrs` an operator believes

@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -247,9 +248,12 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 		return err
 	}
 	mac, srcIP, err := activescan.LocalIface(o.live)
+	if err == nil {
+		err = activescan.CheckSource(mac, srcIP)
+	}
 	if err != nil {
 		sender.Close()
-		return err
+		return fmt.Errorf("-active-arp refused on %q: %w", o.live, err)
 	}
 	opts := activescan.Options{SrcMAC: mac, SrcIP: srcIP, Delay: o.activeDelay, MaxTargets: o.activeMax}
 	fmt.Fprintf(os.Stderr, "silmap: ACTIVE ARP sweep on %s (delay %s, up to %d targets) — this transmits\n",
@@ -257,7 +261,7 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 	go func() {
 		defer sender.Close()
 		n, err := activescan.Sweep(ctx, r, sender, opts, audit)
-		if err != nil && ctx.Err() == nil {
+		if err != nil && (ctx.Err() == nil || errors.Is(err, activescan.ErrROEExpired)) {
 			fmt.Fprintln(os.Stderr, "silmap: active sweep:", err)
 		}
 		fmt.Fprintf(os.Stderr, "silmap: active sweep sent %d probe(s)\n", n)
