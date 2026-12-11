@@ -103,7 +103,7 @@ func wsdElement(payload, name string) (string, bool) {
 			return "", false
 		}
 		// The name must end here (">" or whitespace), not be "TypesFoo".
-		if c := payload[off]; c != '>' && c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+		if c := payload[off]; c != '>' && c != '/' && c != ' ' && c != '\t' && c != '\r' && c != '\n' {
 			continue
 		}
 		// ... and start right after '<' or a "prefix:", not be "FooTypes".

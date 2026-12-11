@@ -126,7 +126,11 @@ not yet versioned, so changes are grouped under *Unreleased*.
   name and a self-closing tag has no content. DHCP gateway, DNS, domain and
   server options are taken only from server replies (BOOTREPLY), not from a
   client message claiming to be an OFFER/ACK. An NBT-NS name release
-  (opcode 6) is no longer recorded as a query, nor as the name's owner.
+  (opcode 6) is no longer recorded as a query, nor as the name's owner, and
+  an NBT-NS response makes its sender the name's owner only when it is a
+  positive answer listing the sender's own IP or a node-status reply: a WINS
+  server answering for other hosts was taken for each of them (hostname,
+  domain controller, file server).
 
 - **Unreadable capture file fails instead of reporting an empty segment.** A
   `-pcap` that yields no frame (missing, unreadable or not a pcap) now exits

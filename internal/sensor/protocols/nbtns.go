@@ -3,6 +3,7 @@ package protocols
 import (
 	"encoding/binary"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/google/gopacket"
@@ -63,11 +64,17 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		// name up, so it is neither a query nor a name the host still holds.
 		// Keep only the live host (IP/MAC); attribute no name.
 		ev.Summary = "nbt-ns release " + label
+	case response && !nbnsOwnerAnswer(p, ip):
+		// A response that does not come from the name's owner: a WINS server
+		// answering a query or a registration (positive, negative or WACK)
+		// names some other host, so attribute nothing but the live host.
+		ev.Summary = "nbt-ns response " + label
 	case opcode == 5 || opcode == 8 || opcode == 9 || opcode == 15 || response:
-		// Registration (5), refresh (8, or 9 as its alternate code), multi-homed
-		// registration (15) or a response — all sent by the name's owner. The service suffix says
-		// whether the name is the host's own name or a domain/workgroup, and
-		// what the announcing host is.
+		// Registration (5), refresh (8, or 9 as its alternate code) or
+		// multi-homed registration (15) — all sent by the name's owner — or an
+		// answer the owner gave about itself (nbnsOwnerAnswer). The service
+		// suffix says whether the name is the host's own name or a
+		// domain/workgroup, and what the announcing host is.
 		switch suffix {
 		case 0x1b, 0x1c:
 			// Domain master browser (1b) or domain-controllers group (1c): the
@@ -96,6 +103,44 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		ev.Summary = "nbt-ns query for " + label
 	}
 	return ev, true
+}
+
+// nbnsOwnerAnswer reports whether the NBT-NS response p was sent by the owner
+// of the name it carries: a positive name-query answer (opcode 0) whose NB
+// record lists the sender's own IP srcIP, or a node-status (NBSTAT) answer,
+// which only the queried host itself gives. Anything else — registration
+// responses, WACKs, negative answers, or an answer naming other addresses (a
+// WINS server answering for a host) — is not the owner's. The answer record
+// must carry the full encoded name (12+34 bytes) as Windows and Samba send it;
+// a layout this does not recognise is treated as not the owner's.
+func nbnsOwnerAnswer(p []byte, srcIP string) bool {
+	opcode := byte((binary.BigEndian.Uint16(p[2:4]) >> 11) & 0xF)
+	rcode := p[3] & 0x0F
+	if opcode != 0 || rcode != 0 || binary.BigEndian.Uint16(p[6:8]) == 0 {
+		return false // not a positive query answer (ANCOUNT == 0)
+	}
+	const rr = 12 + 34 // answer RR after the 34-byte encoded name
+	if len(p) < rr+10 || p[rr-1] != 0 {
+		return false
+	}
+	switch binary.BigEndian.Uint16(p[rr : rr+2]) {
+	case 0x0021: // NBSTAT: the queried host answers for itself
+		return true
+	case 0x0020: // NB: flags(2) + IPv4(4) per address
+	default:
+		return false
+	}
+	rdlen := int(binary.BigEndian.Uint16(p[rr+8 : rr+10]))
+	rdata := p[rr+10:]
+	if rdlen < len(rdata) {
+		rdata = rdata[:rdlen]
+	}
+	for i := 0; i+6 <= len(rdata); i += 6 {
+		if net.IP(rdata[i+2:i+6]).String() == srcIP {
+			return true
+		}
+	}
+	return false
 }
 
 // decodeNBName decodes a first-level-encoded NetBIOS name field. The field is

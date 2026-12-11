@@ -539,7 +539,8 @@ func TestEdgeNBTNSParseBranches(t *testing.T) {
 	}{
 		{"query", 0x0110, "WPAD", 0x00, "", "", "WPAD", "", "nbt-ns query for WPAD<00>"},
 		{"refresh 8", 8 << 11, "PC1", 0x00, "PC1", "", "", "", "nbt-ns announce PC1<00>"},
-		{"response 1d", 0x8500, "WORKGROUP", 0x1d, "", "WORKGROUP", "", "", "nbt-ns announce WORKGROUP<1d>"},
+		// A response without an answer naming the sender is not the owner's.
+		{"response 1d, no answer", 0x8500, "WORKGROUP", 0x1d, "", "", "", "", "nbt-ns response WORKGROUP<1d>"},
 		{"register 1b", 5 << 11, "CORP", 0x1b, "", "CORP", "", "dc", "nbt-ns announce CORP<1b> (dc)"},
 		{"register 1e", 5 << 11, "WORKGROUP", 0x1e, "", "WORKGROUP", "", "", "nbt-ns announce WORKGROUP<1e>"},
 		{"register 03", 5 << 11, "PC2", 0x03, "PC2", "", "", "", "nbt-ns announce PC2<03>"},
@@ -1030,10 +1031,74 @@ func TestEdgeWSDElementHostile(t *testing.T) {
 	if got, _ := wsdElement("<a\nTypes>x</a\nTypes>", "Types"); got != "" {
 		t.Errorf("newline before name: got %q, want \"\"", got)
 	}
+	// A prefix longer than wsdMaxPrefix is refused rather than walked.
 	hostile := "<" + strings.Repeat("x:", 30000) + "Types >v</x:Types>"
 	start := time.Now()
-	wsdElement(strings.Repeat("x:Types\t", 8000)+hostile, "Types")
+	got, found := wsdElement(strings.Repeat("x:Types\t", 8000)+hostile, "Types")
 	if el := time.Since(start); el > 2*time.Second {
 		t.Errorf("hostile prefix chain took %v", el)
+	}
+	if got != "" || found {
+		t.Errorf("over-long prefix: got (%q, %v), want (\"\", false)", got, found)
+	}
+	if got, ok := wsdElement(`<a:Types/>printer<b/>`, "Types"); !ok || got != "" {
+		t.Errorf("self-closing without space: got (%q, %v), want (\"\", true)", got, ok)
+	}
+}
+
+// edgeNBNSAnswer builds a positive NBT-NS name-query response (opcode 0,
+// R=1, AA) for name+suffix with one answer record of type rrType whose NB
+// RDATA lists ips.
+func edgeNBNSAnswer(name string, suffix byte, rrType uint16, ips ...net.IP) []byte {
+	p := []byte{0x00, 0x01, 0x85, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00}
+	p = append(p, 0x20)
+	p = append(p, encodeNB(name, suffix)...)
+	p = append(p, 0x00)
+	p = binary.BigEndian.AppendUint16(p, rrType)
+	p = append(p, 0x00, 0x01, 0x00, 0x00, 0x0e, 0x10) // class IN, TTL 3600
+	rd := []byte{}
+	for _, ip := range ips {
+		rd = append(rd, 0x00, 0x00)
+		rd = append(rd, ip.To4()...)
+	}
+	p = binary.BigEndian.AppendUint16(p, uint16(len(rd)))
+	return append(p, rd...)
+}
+
+// TestEdgeNBTNSResponseOwnership: only an answer the owner gives about itself
+// attributes the name to the sender (edge frames come from 10.9.0.5). A WINS
+// server answering for another host, a registration response or a negative
+// answer must not make the server that host.
+func TestEdgeNBTNSResponseOwnership(t *testing.T) {
+	self := net.IP{10, 9, 0, 5}
+	other := net.IP{10, 9, 0, 77}
+	neg := edgeNBNSAnswer("PC9", 0x00, 0x0020, other)
+	neg[3] |= 0x03 // RCODE NAM_ERR
+	cases := []struct {
+		name    string
+		payload []byte
+		host    string
+		sum     string
+	}{
+		{"owner answers for itself", edgeNBNSAnswer("PC9", 0x00, 0x0020, self), "PC9", "nbt-ns announce PC9<00>"},
+		{"multi-homed owner", edgeNBNSAnswer("PC9", 0x20, 0x0020, other, self), "PC9", "nbt-ns announce PC9<20>"},
+		{"WINS answers for another host", edgeNBNSAnswer("PC9", 0x00, 0x0020, other), "", "nbt-ns response PC9<00>"},
+		{"node status from the host", edgeNBNSAnswer("PC9", 0x00, 0x0021), "PC9", "nbt-ns announce PC9<00>"},
+		{"negative answer", neg, "", "nbt-ns response PC9<00>"},
+		{"registration response", edgeNBNS(0x8000|5<<11, "PC9", 0x00), "", "nbt-ns response PC9<00>"},
+		{"truncated answer", edgeNBNSAnswer("PC9", 0x00, 0x0020, self)[:50], "", "nbt-ns response PC9<00>"},
+	}
+	for _, c := range cases {
+		ev, ok := edgeParse(NBTNS{}, edgeUDP(t, 137, 137, c.payload))
+		if !ok {
+			t.Errorf("%s: not parsed", c.name)
+			continue
+		}
+		if ev.Hostname != c.host || ev.Summary != c.sum || ev.Query != "" {
+			t.Errorf("%s: host=%q query=%q summary=%q, want host=%q summary=%q", c.name, ev.Hostname, ev.Query, ev.Summary, c.host, c.sum)
+		}
+		if c.host == "" && (ev.Domain != "" || ev.Role != "" || ev.Service != "") {
+			t.Errorf("%s: non-owner got domain=%q role=%q service=%q", c.name, ev.Domain, ev.Role, ev.Service)
+		}
 	}
 }
