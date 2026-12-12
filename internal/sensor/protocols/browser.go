@@ -1,6 +1,7 @@
 package protocols
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"strings"
@@ -48,15 +49,21 @@ func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
 
 	// The destination NetBIOS name (after the 34-byte source name field) is
 	// the workgroup/domain the host announces into.
+	// "__MSBROWSE__" is the master-browser group, not a workgroup.
 	domain := ""
 	if len(p) >= 14+34 {
-		if dn, _, ok := decodeNBName(p[14+34:]); ok {
+		if dn, _, ok := decodeNBName(p[14+34:]); ok && !strings.Contains(dn, "__MSBROWSE__") {
 			domain = dn
 		}
 	}
 
 	mac, ip, ttl := srcAddrs(pkt)
 	role, op, osHint := browseRole(p)
+	if op == "domain-announce" {
+		// A DomainAnnouncement goes to __MSBROWSE__<01>; the workgroup or
+		// domain it announces is carried in the payload's ServerName field.
+		domain = browseDomainName(p)
+	}
 	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoBrowser,
@@ -102,6 +109,29 @@ func browseRole(p []byte) (role, op, osHint string) {
 		}
 	}
 	return role, op, osHint
+}
+
+// browseDomainName returns the ServerName field of a DomainAnnouncement
+// (opcode 0x0c) — there it holds the announced workgroup/domain — or "" when
+// the payload is not one or is cut short. The field is 16 bytes,
+// NUL-terminated: opcode(1)+update(1)+period(4)+servername(16).
+func browseDomainName(p []byte) string {
+	i := indexCI(p, "\\MAILSLOT\\BROWSE")
+	if i < 0 {
+		return ""
+	}
+	j := i + len("\\MAILSLOT\\BROWSE")
+	for j < len(p) && p[j] == 0x00 { // skip null terminator + padding
+		j++
+	}
+	if j+22 > len(p) || p[j] != 0x0c {
+		return ""
+	}
+	sn := p[j+6 : j+22]
+	if k := bytes.IndexByte(sn, 0x00); k >= 0 {
+		sn = sn[:k]
+	}
+	return strings.TrimSpace(string(sn))
 }
 
 // browseOSVersion renders the Windows version an announcement carries as an OS

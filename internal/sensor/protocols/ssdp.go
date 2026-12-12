@@ -1,6 +1,8 @@
 package protocols
 
 import (
+	"net"
+	"net/url"
 	"strings"
 
 	"github.com/google/gopacket"
@@ -61,16 +63,53 @@ func (SSDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	case isResponse:
 		summary = "ssdp response"
 	}
-	return &model.Event{
+	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoSSDP,
 		Iface:     f.Iface,
 		SrcIP:     ip,
 		SrcMAC:    mac,
-		OSHint:    ssdpHeader(payload, "SERVER"),
-		Service:   ssdpDeviceLabel(devType),
 		Summary:   strings.TrimSpace(summary + " " + devType),
-	}, true
+	}
+	// A UPnP relay or proxy repeats another device's announcement: its
+	// LOCATION points at that device. When LOCATION is an IP literal other
+	// than the sender's, the device type and SERVER string describe that other
+	// device, not the sender.
+	if ssdpLocationForeign(ssdpHeader(payload, "LOCATION"), ip) {
+		ev.Summary += " (relayed)"
+		return ev, true
+	}
+	ev.OSHint = ssdpHeader(payload, "SERVER")
+	ev.Service = ssdpDeviceLabel(devType)
+	return ev, true
+}
+
+// ssdpLocationForeign reports whether the LOCATION URL loc names, as an IP
+// literal, a host other than srcIP. A missing or unparsable LOCATION, or one
+// that uses a host name, is not judged foreign.
+func ssdpLocationForeign(loc, srcIP string) bool {
+	if loc == "" {
+		return false
+	}
+	u, err := url.Parse(loc)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if i := strings.IndexByte(host, '%'); i >= 0 { // IPv6 zone
+		host = host[:i]
+	}
+	lip, src := net.ParseIP(host), net.ParseIP(srcIP)
+	if lip == nil || src == nil {
+		return false
+	}
+	// A loopback/unspecified LOCATION is a misconfigured service on the sender
+	// itself, and an address of the other family (an IPv6 NOTIFY pointing at
+	// IPv4, or the reverse) cannot be compared: neither proves a relay.
+	if lip.IsLoopback() || lip.IsUnspecified() || (lip.To4() == nil) != (src.To4() == nil) {
+		return false
+	}
+	return !lip.Equal(src)
 }
 
 // ssdpHeader returns the value of an HTTP-style header (case-insensitive) in

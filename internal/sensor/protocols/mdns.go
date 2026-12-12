@@ -1,6 +1,7 @@
 package protocols
 
 import (
+	"net"
 	"strings"
 
 	"github.com/google/gopacket"
@@ -54,9 +55,26 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 	// querier would mislabel every host that merely browses the network (which
 	// Apple devices do constantly). A query still proves the host is live.
 	if dns.QR {
-		ev.Hostname = firstHostname(&dns)
-		ev.Service = mdnsService(&dns)
-		ev.Device = mdnsDevice(&dns)
+		own, foreign, mixed := mdnsAddrOwner(&dns, ip)
+		if foreign {
+			// A Bonjour Sleep Proxy (an Apple TV answering for a sleeping Mac)
+			// or an mDNS reflector (Avahi, UniFi) repeating another VLAN's
+			// announcements: the address records name some other host, so its
+			// hostname, services and model are not the sender's.
+			ev.Summary = "mdns response for another host"
+			return ev, true
+		}
+		ev.Hostname = own
+		if ev.Hostname == "" {
+			ev.Hostname = firstHostname(&dns)
+		}
+		// With both the sender's own address and another host's in one
+		// response, services and model cannot be told apart: keep only the
+		// hostname taken from the sender's own record.
+		if !mixed {
+			ev.Service = mdnsService(&dns)
+			ev.Device = mdnsDevice(&dns)
+		}
 		ev.Summary = "mdns " + ev.Hostname
 	} else {
 		// A query for a specific .local host (an A/AAAA question, not a
@@ -66,6 +84,50 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		ev.Summary = "mdns query"
 	}
 	return ev, true
+}
+
+// mdnsAddrOwner compares the response's address records (answers and
+// additionals) with the sender's IP srcIP. Only records of the sender's own
+// address family are considered (A for an IPv4 sender, AAAA for IPv6), so a
+// host that lists its other-family addresses is not mistaken for a proxy.
+// own is the name of a record carrying srcIP; foreign is true when such
+// records exist but none carries srcIP — the response describes another
+// host; mixed is true when records carry srcIP and others name a different
+// address. With no record of that family all are zero and the caller keeps
+// its usual attribution. An IPv6 link-local sender whose AAAA records list no
+// link-local address (only global/ULA ones) is not judged: hosts need not
+// publish their fe80 address.
+func mdnsAddrOwner(d *layers.DNS, srcIP string) (own string, foreign, mixed bool) {
+	src := net.ParseIP(srcIP)
+	if src == nil {
+		return "", false, false
+	}
+	want := layers.DNSTypeAAAA
+	if src.To4() != nil {
+		want = layers.DNSTypeA
+	}
+	seen, matched, other, linkLocal := false, false, false, false
+	for _, rr := range append(append([]layers.DNSResourceRecord{}, d.Answers...), d.Additionals...) {
+		if rr.Type != want {
+			continue
+		}
+		seen = true
+		if rr.IP.IsLinkLocalUnicast() {
+			linkLocal = true
+		}
+		if rr.IP.Equal(src) {
+			matched = true
+			if own == "" && len(rr.Name) > 0 {
+				own = string(rr.Name)
+			}
+		} else {
+			other = true
+		}
+	}
+	if !matched && want == layers.DNSTypeAAAA && src.IsLinkLocalUnicast() && !linkLocal {
+		return "", false, false
+	}
+	return own, seen && !matched, matched && other
 }
 
 // mdnsNameQuery returns the first A/AAAA question for a specific host name

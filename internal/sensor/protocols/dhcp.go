@@ -46,18 +46,22 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 		mac = hw.String()
 	}
 
+	msg := dhcpMsgType(&d)
+	// yiaddr is only the client's address once a server ACKs it. An OFFER the
+	// client may still decline (with two servers, split scope, it takes one
+	// OFFER and ignores the other) must not set the host's IP. A plain BOOTP
+	// reply (no option 53) has no OFFER phase: it is the assignment itself.
 	ip := ""
 	switch {
 	case !d.ClientIP.IsUnspecified():
 		ip = d.ClientIP.String()
-	case !d.YourClientIP.IsUnspecified():
+	case d.Operation == layers.DHCPOpReply && (msg == "ack" || !dhcpHasMsgType(&d)) && !d.YourClientIP.IsUnspecified():
 		ip = d.YourClientIP.String()
 	}
 
 	if mac == "" && ip == "" {
 		return nil, false
 	}
-	msg := dhcpMsgType(&d)
 	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoDHCP,
@@ -132,6 +136,17 @@ func dhcpOpt(d *layers.DHCPv4, t layers.DHCPOpt) string {
 		}
 	}
 	return ""
+}
+
+// dhcpHasMsgType reports whether the packet carries a DHCP message-type
+// option (53); without it, it is plain BOOTP.
+func dhcpHasMsgType(d *layers.DHCPv4) bool {
+	for _, o := range d.Options {
+		if o.Type == layers.DHCPOptMessageType {
+			return true
+		}
+	}
+	return false
 }
 
 func dhcpMsgType(d *layers.DHCPv4) string {

@@ -111,6 +111,18 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **Application-layer announcements no longer credit the sender with another
+  host's identity.** An mDNS response whose A/AAAA records name only other
+  addresses (a Bonjour Sleep Proxy, an mDNS reflector) gives no hostname,
+  services or model; with the sender's own record next to another host's, only
+  the hostname from the sender's own record is kept. An NBT-NS group name (the
+  G bit) is a domain/workgroup, not a hostname, and `__MSBROWSE__` is
+  ignored. DHCP `yiaddr` sets a host's IP only from an ACK (or a plain BOOTP
+  reply), never from an OFFER the client may decline. An SSDP NOTIFY whose
+  LOCATION is another IP literal of the same family is treated as relayed (no
+  service or OS hint). A Browser Domain Announcement names the domain from its
+  server-name field, never `__MSBROWSE__`.
+
 - **No false "possible ARP spoofing" from first-hop redundancy or switch
   management.** The active HSRP router / VRRP master sends hellos from the
   virtual MAC with its real IP, so that IP got tied to the virtual MAC and the

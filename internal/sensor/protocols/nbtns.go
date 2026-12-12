@@ -69,6 +69,10 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		label = fmt.Sprintf("%s<%02x>", name, suffix)
 	}
 	switch {
+	case strings.Contains(name, "__MSBROWSE__"):
+		// "\x01\x02__MSBROWSE__\x02<01>": the group a master browser joins.
+		// It names no host, workgroup or lookup target; keep only the live host.
+		ev.Summary = fmt.Sprintf("nbt-ns __MSBROWSE__<%02x>", suffix)
 	case opcode == 6:
 		// Name release (RFC 1002), request or response: the owner gives the
 		// name up, so it is neither a query nor a name the host still holds.
@@ -98,6 +102,14 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 			ev.Domain = name
 			ev.Summary = "nbt-ns announce " + label
 		default:
+			if statName == "" && nbnsGroupFlag(p, response) {
+				// A group name (G bit in NB_FLAGS): every Windows host
+				// registers its workgroup as WORKGROUP<00> group. It is the
+				// workgroup or domain the host belongs to, not its own name.
+				ev.Domain = name
+				ev.Summary = "nbt-ns announce " + label + " (group)"
+				break
+			}
 			// A host service suffix (e.g. 00 workstation, 20 file server): the
 			// name is the host's own NetBIOS name.
 			ev.Hostname = name
@@ -177,6 +189,70 @@ func nbnsOwnerAnswer(p []byte, srcIP string) (owner bool, statName string) {
 		}
 	}
 	return false, ""
+}
+
+// nbnsGroupFlag reports whether the NB record in p marks the name as a GROUP
+// name (G bit, 0x8000 of NB_FLAGS). In a request (registration, refresh) the
+// record is the additional record after the question; its name is either a
+// pointer back to the question (0xC00C) or written out in full. In a response
+// it is the answer record. The record must be of type NB with at least
+// flags(2)+IPv4(4) of RDATA; a response's first address entry is read.
+// Anything unreadable is reported as not a group (the name stays the host's).
+func nbnsGroupFlag(p []byte, response bool) bool {
+	if len(p) < 12 {
+		return false
+	}
+	off, ok := nbnsSkipName(p, 12)
+	if !ok {
+		return false
+	}
+	if response {
+		if binary.BigEndian.Uint16(p[6:8]) == 0 { // ANCOUNT
+			return false
+		}
+	} else {
+		if binary.BigEndian.Uint16(p[4:6]) == 0 || binary.BigEndian.Uint16(p[10:12]) == 0 { // QDCOUNT, ARCOUNT
+			return false
+		}
+		off += 4 // question type + class
+		if off > len(p) {
+			return false
+		}
+		if off, ok = nbnsSkipName(p, off); !ok {
+			return false
+		}
+	}
+	// TYPE(2) CLASS(2) TTL(4) RDLENGTH(2), then NB_FLAGS(2) + address(4).
+	if off+16 > len(p) {
+		return false
+	}
+	if binary.BigEndian.Uint16(p[off:off+2]) != 0x0020 || binary.BigEndian.Uint16(p[off+8:off+10]) < 6 {
+		return false
+	}
+	return p[off+10]&0x80 != 0
+}
+
+// nbnsSkipName returns the offset just past the NetBIOS/DNS-style name that
+// starts at off: length-prefixed labels up to a zero byte, or ending in a
+// two-byte compression pointer. ok is false for a name that runs past p or
+// uses a reserved label type.
+func nbnsSkipName(p []byte, off int) (int, bool) {
+	for off < len(p) {
+		b := p[off]
+		switch {
+		case b == 0:
+			return off + 1, true
+		case b&0xC0 == 0xC0:
+			if off+2 > len(p) {
+				return 0, false
+			}
+			return off + 2, true
+		case b&0xC0 != 0:
+			return 0, false
+		}
+		off += 1 + int(b)
+	}
+	return 0, false
 }
 
 // decodeNBName decodes a first-level-encoded NetBIOS name field. The field is
