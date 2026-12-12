@@ -173,7 +173,12 @@ not yet versioned, so changes are grouped under *Unreleased*.
   model, vendor, domain, services, DHCP domain, STP root, VLANs, routes) —
   backslash first, then `` |`[]()<>*_#!~& `` — so `a\|b` no longer splits the
   host table and `[x](https://…)` or `<img …>` no longer renders as a link or
-  HTML; code spans (queried names, routing/DTP services, IPs) turn a backtick
+  HTML. Bare URLs no longer become GFM autolinks — `http://`, `www.` (any
+  case) and `a@b.tld` render as `http\://`, `www\.` and `a\@b.tld`, MACs and
+  IPv6 keep their colons, and the table's `role@domain` becomes
+  `role\@domain` (same on screen) — and Obsidian syntax is neutralised:
+  `==`, `%%`, `$` and `^` are escaped, a single `=` or `%` is not. Code spans
+  (queried names, routing/DTP services, IPs) turn a backtick
   into a quote and line breaks into spaces. The text report quotes a hostname
   that contains whitespace, brackets, parentheses, `=`, `@`, a comma, a quote
   or a backslash, so `pc  [role=dc@CORP]` cannot pass for annotations;

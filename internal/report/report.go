@@ -1426,14 +1426,39 @@ var mdCodeReplacer = strings.NewReplacer("`", "'", "\r\n", " ", "\r", " ", "\n",
 // that could start Markdown/HTML markup or split a table row, and turns line
 // breaks into spaces. Being one pass, a backslash already in the value is
 // escaped itself, so "a\|b" becomes "a\\\|b" and still cannot split a cell.
-var mdTextReplacer = strings.NewReplacer(
-	`\`, `\\`, "|", `\|`, "`", "\\`", "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`,
-	"<", `\<`, ">", `\>`, "*", `\*`, "_", `\_`, "#", `\#`, "!", `\!`, "~", `\~`,
-	// An entity creates no markup but is decoded on display, so "&#x202E;"
-	// would bring back the bidi override cleanText removed.
-	"&", `\&`,
-	"\r\n", " ", "\r", " ", "\n", " ",
-)
+var mdTextReplacer = strings.NewReplacer(mdTextPairs()...)
+
+func mdTextPairs() []string {
+	pairs := []string{
+		`\`, `\\`, "|", `\|`, "`", "\\`", "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`,
+		"<", `\<`, ">", `\>`, "*", `\*`, "_", `\_`, "#", `\#`, "!", `\!`, "~", `\~`,
+		// An entity creates no markup but is decoded on display, so "&#x202E;"
+		// would bring back the bidi override cleanText removed.
+		"&", `\&`,
+		// GFM extended autolinks turn bare "http://…", "www.…" and "a@b.tld"
+		// into links. Escaping the ":" of "://" (only there, so MACs, IPv6 and
+		// "browser:Windows" are untouched), the "." of "www." and every "@"
+		// breaks them; all three are escapable ASCII punctuation in CommonMark.
+		"://", `\://`, "@", `\@`,
+		// Obsidian syntax: "==highlight==", "%%comment%%" (hides text), "$math$"
+		// and "^block" ids. A lone "=" or "%" is common and harmless, so only
+		// the doubled forms are escaped; "$" and "^" always.
+		"==", `\=\=`, "%%", `\%\%`, "$", `\$`, "^", `\^`,
+		"\r\n", " ", "\r", " ", "\n", " ",
+	}
+	// "www." in any letter case, in case a renderer matches it
+	// case-insensitively (cmark-gfm itself may not).
+	for i := 0; i < 8; i++ {
+		w := []byte("www")
+		for j := range w {
+			if i&(1<<j) != 0 {
+				w[j] = 'W'
+			}
+		}
+		pairs = append(pairs, string(w)+".", string(w)+`\.`)
+	}
+	return pairs
+}
 
 // mdText renders an untrusted value (hostname, OS, vendor, domain, service,
 // …) as inline Markdown text or a table cell: escaped so it shows literally,

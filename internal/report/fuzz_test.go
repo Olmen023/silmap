@@ -107,6 +107,10 @@ var reportFuzzSeeds = []string{
 	"-1",
 	"@SUM(1)",
 	"pc  [role=dc@X]",
+	"http://evil.example/x",
+	"WwW.evil.example",
+	"a@b.example",
+	"==x== %%y%% $z$ ^id",
 	"line\nbreak\r\n| x |",
 	"*_~#!>",
 	"wpad",
@@ -193,8 +197,10 @@ func renderString(tb testing.TB, format string, inv Inventory) string {
 }
 
 // mdMarkupLeak scans one Markdown line the way CommonMark reads inline text
-// and returns the first unescaped "](" (a link/image), "<" (HTML/autolink) or
-// "&" (entity) outside a code span, or an unclosed code span; "" when clean.
+// and returns the first unescaped "](" (a link/image), "<" (HTML/autolink),
+// "&" (entity), GFM extended autolink trigger ("://", "www." in any case, "@")
+// or Obsidian syntax ("==", "%%", "$", "^") outside a code span, or an
+// unclosed code span; "" when clean.
 // Outside a code span a backslash escapes the next byte (report only ever
 // escapes ASCII punctuation, and "\\" is a pair); inside a span every byte is
 // literal until the closing backtick (mdCode never emits a backtick inside).
@@ -217,11 +223,23 @@ func mdMarkupLeak(line string) string {
 			i++
 		case '`':
 			inCode = true
-		case '<', '&':
+		case '<', '&', '@', '$', '^':
 			return fmt.Sprintf("unescaped %q at byte %d", c, i)
 		case ']':
 			if i+1 < len(line) && line[i+1] == '(' {
 				return fmt.Sprintf("unescaped \"](\" at byte %d", i)
+			}
+		case ':':
+			if strings.HasPrefix(line[i:], "://") {
+				return fmt.Sprintf("unescaped \"://\" (autolink) at byte %d", i)
+			}
+		case '=', '%':
+			if i+1 < len(line) && line[i+1] == c {
+				return fmt.Sprintf("unescaped %q at byte %d", line[i:i+2], i)
+			}
+		case 'w', 'W':
+			if len(line)-i >= 4 && strings.EqualFold(line[i:i+4], "www.") {
+				return fmt.Sprintf("unescaped \"www.\" (autolink) at byte %d", i)
 			}
 		}
 	}

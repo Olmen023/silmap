@@ -368,7 +368,7 @@ func TestMarkdown(t *testing.T) {
 		"- 10.0.0.60 (FILESERV) — server", // server host, annotated
 		"| IP | MAC | Hostname | OS | Model | Vendor | Role | Services |",
 		"| 10.0.0.50 | aa:bb:cc:00:00:50 | nas.local | Apple (80%) | Macmini8,1 | — | — | afp |",
-		"| 10.0.0.60 | aa:bb:cc:00:00:60 | FILESERV | — | — | — | server@WORKGROUP | — |",
+		"| 10.0.0.60 | aa:bb:cc:00:00:60 | FILESERV | — | — | — | server\\@WORKGROUP | — |",
 		"## Infrastructure",
 		"- **Gateways:** 10.0.0.1",
 		"- **DNS servers:** 10.0.0.2",
@@ -1115,16 +1115,38 @@ func TestMDText(t *testing.T) {
 	for in, want := range map[string]string{
 		"nas.local":               "nas.local",
 		`a\|b`:                    `a\\\|b`,
-		"[Reset](https://evil)":   `\[Reset\]\(https://evil\)`,
+		"[Reset](https://evil)":   `\[Reset\]\(https\://evil\)`,
 		"<img src=//evil/x>":      `\<img src=//evil/x\>`,
 		"a`b*c_d#e!f~g":           "a\\`b\\*c\\_d\\#e\\!f\\~g",
 		"line1\nline2\r\nline3\r": "line1 line2 line3 ",
+		// GFM extended autolinks are broken by one escape each.
+		"http://evil.example/x": `http\://evil.example/x`,
+		"www.Evil.example":      `www\.Evil.example`,
+		"WwW.evil.example":      `WwW\.evil.example`,
+		"a@b.example":           `a\@b.example`,
+		// Obsidian highlight, comment, math and block id.
+		"==x==":  `\=\=x\=\=`,
+		"===x":   `\=\==x`,
+		"%%x%%":  `\%\%x\%\%`,
+		"$x$":    `\$x\$`,
+		"$$x$$":  `\$\$x\$\$`,
+		"p ^abc": `p \^abc`,
+		// Normal values keep their colons, single "=" and "%".
+		"00:11:22:33:44:55":     "00:11:22:33:44:55",
+		"fe80::1":               "fe80::1",
+		"browser:Windows 10/11": "browser:Windows 10/11",
+		"svc=x 90%":             "svc=x 90%",
 	} {
 		if got := mdText(in); got != want {
 			t.Errorf("mdText(%q) = %q, want %q", in, got, want)
 		}
 	}
 	if got, want := mdCode("a`b\nc"), "`a'b c`"; got != want {
+		t.Errorf("mdCode = %q, want %q", got, want)
+	}
+	// A code span is literal (no autolinks, no Obsidian syntax inside), so
+	// mdCode leaves these characters alone.
+	if got, want := mdCode("http://www.x@y ==a== %%b%% $c$"), "`http://www.x@y ==a== %%b%% $c$`"; got != want {
 		t.Errorf("mdCode = %q, want %q", got, want)
 	}
 }
@@ -1165,12 +1187,12 @@ func TestMarkdownHostileValues(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`\[Reset\]\(https://evil\), a\\\|b`,
+		`\[Reset\]\(https\://evil\), a\\\|b`,
 		`Linux\]\(x\) \<img src=//evil/x\> (50%)`,
-		`dev\|ice`, `\*Vend\*`, `dc@C\_O\_R\_P`, "svc\\`x, \\<b\\>",
+		`dev\|ice`, `\*Vend\*`, `dc\@C\_O\_R\_P`, "svc\\`x, \\<b\\>",
 		// Priority targets and infrastructure annotate the IP with the escaped
 		// hostname and OS.
-		"- 10.0.0.9 (\\[Reset\\]\\(https://evil\\), Linux\\]\\(x\\) \\<img src=//evil/x\\>) — domain controller, gateway",
+		"- 10.0.0.9 (\\[Reset\\]\\(https\\://evil\\), Linux\\]\\(x\\) \\<img src=//evil/x\\>) — domain controller, gateway",
 		"- **Gateways:** 10.0.0.9 (\\[Reset\\]",
 		`- **DHCP domain:** \[x\]\(//evil\)`,
 		`- **STP root bridge:** \<b\>root\</b\>`,
