@@ -52,11 +52,25 @@ func TestValidateFailClosed(t *testing.T) {
 		"zero minutes":       `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":0,"expires_at":"2099-12-31T23:59:59Z"}`,
 		"no expiry":          `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30}`,
 		"expired":            `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2000-01-01T00:00:00Z"}`,
+		"time-box overflow":  `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":153722868,"expires_at":"2099-12-31T23:59:59Z"}`,
 	}
 	for name, body := range cases {
 		if _, err := Load(write(t, body)); err == nil {
 			t.Errorf("%s: expected ROE to be rejected, but Load succeeded", name)
 		}
+	}
+}
+
+// TestTimeBoxLimit checks the largest max_capture_minutes that still fits in
+// a time.Duration is accepted and gives a positive time-box; one more is
+// rejected by TestValidateFailClosed.
+func TestTimeBoxLimit(t *testing.T) {
+	r, err := Load(write(t, `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":153722867,"expires_at":"2099-12-31T23:59:59Z"}`))
+	if err != nil {
+		t.Fatalf("largest valid time-box rejected: %v", err)
+	}
+	if d := r.MaxCaptureDuration(); d <= 0 {
+		t.Fatalf("MaxCaptureDuration = %v, want > 0", d)
 	}
 }
 

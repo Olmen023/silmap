@@ -128,6 +128,10 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **An oversized `max_capture_minutes` is refused instead of wrapping.**
+  Values above 153,722,867 minutes (about 292 years) overflowed the time-box
+  to a negative or arbitrary duration; the ROE is now rejected with the
+  maximum in the error. Any real engagement window is unaffected.
 - **Hostile pcap files can no longer force huge allocations or be misread.**
   The `-pcap` reader trusted the file's own snaplen, so a forged snaplen and
   `incl_len` of 0xFFFFFFFF made it allocate 4 GiB for one record; the snaplen

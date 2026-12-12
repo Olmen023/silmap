@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"time"
@@ -35,6 +36,11 @@ func Load(path string) (*ROE, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read roe: %w", err)
 	}
+	return parse(b)
+}
+
+// parse decodes, compiles and validates the bytes of an ROE file.
+func parse(b []byte) (*ROE, error) {
 	var r ROE
 	// Decode strictly: an unknown or misspelled key is rejected rather than
 	// silently ignored. This is a fail-closed gate, so an operator who adds a
@@ -73,6 +79,10 @@ func (r *ROE) compile() error {
 	return nil
 }
 
+// maxCaptureMinutes is the largest time-box, in minutes, that fits in a
+// time.Duration (about 292 years).
+const maxCaptureMinutes = int64(math.MaxInt64 / time.Minute)
+
 // Validate fails closed: every required field must be present and the
 // engagement must not be expired.
 func (r *ROE) Validate() error {
@@ -87,6 +97,10 @@ func (r *ROE) Validate() error {
 		return fmt.Errorf("roe: at least one in_scope_cidr is required")
 	case r.MaxCaptureMinutes <= 0:
 		return fmt.Errorf("roe: max_capture_minutes must be > 0")
+	case int64(r.MaxCaptureMinutes) > maxCaptureMinutes:
+		// Larger values overflow time.Duration and wrap to a negative or
+		// arbitrary time-box, so refuse them instead of enforcing garbage.
+		return fmt.Errorf("roe: max_capture_minutes must be at most %d", maxCaptureMinutes)
 	case r.ExpiresAt.IsZero():
 		return fmt.Errorf("roe: expires_at is required")
 	case r.Expired():
