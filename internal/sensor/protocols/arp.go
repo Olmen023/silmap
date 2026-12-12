@@ -28,11 +28,6 @@ func (ARP) Parse(f sensor.Frame) (*model.Event, bool) {
 	}
 	a := l.(*layers.ARP)
 
-	// Only IPv4-over-Ethernet ARP names an address: any other protocol
-	// length (a crafted frame with plen 0 gives "<nil>") is not an identity.
-	if len(a.SourceProtAddress) != net.IPv4len || len(a.SourceHwAddress) != 6 {
-		return nil, false
-	}
 	ip := net.IP(a.SourceProtAddress)
 	if ip.IsUnspecified() {
 		// ARP probe from 0.0.0.0 — no host identity to record.

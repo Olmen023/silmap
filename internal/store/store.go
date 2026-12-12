@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"silmap/internal/fingerprint"
 	"silmap/internal/model"
 )
 
@@ -114,6 +115,10 @@ CREATE TABLE IF NOT EXISTS host_sources (
     host_id INTEGER NOT NULL, protocol TEXT NOT NULL,
     UNIQUE(host_id, protocol)
 );
+CREATE TABLE IF NOT EXISTS vrrp_vips (
+    ip TEXT NOT NULL, mac TEXT NOT NULL,
+    UNIQUE(ip, mac)
+);
 `
 
 // Store persists raw observations and the derived host graph.
@@ -165,28 +170,47 @@ type NetFact struct {
 type IPConflict struct {
 	IP   string   `json:"ip"`
 	MACs []string `json:"macs"`
-	// Expected lists the MACs in this conflict that are a first-hop redundancy
-	// protocol (FHRP) virtual MAC — the legitimate address a standby group
-	// answers for the virtual gateway IP. When non-empty, every other MAC in
-	// the conflict is suspect. Populated by the report layer, never the store.
+	// Expected lists the MACs in this conflict that legitimately claim the IP:
+	//   - a first-hop redundancy protocol (FHRP) virtual MAC — the address a
+	//     standby group answers for the virtual gateway IP (added by the report
+	//     layer, see report.BuildInventory);
+	//   - the nodes of a VRRP cluster without virtual MAC (keepalived without
+	//     use_vmac, or any VRRP implementation without virtual MAC): each node
+	//     takes the VIP over with its own MAC on failover. The store marks
+	//     them only when the IP is a VIP that VRRP advertised, EVERY MAC in
+	//     the conflict sent a VRRP advertisement for that very VIP, and none
+	//     is an FHRP virtual MAC (that group is not a vmac-less cluster); one
+	//     other claimant leaves the conflict unmarked. VRRP is unauthenticated:
+	//     an intruder that also forges VRRP for the VIP is marked as a node.
+	// When non-empty, every other MAC in the conflict is suspect.
 	Expected []string `json:"expected_macs,omitempty"`
 }
 
 // conflictsFrom builds the IP-conflict list from a set of (ip → macs) seen
 // bindings: the IPs with more than one distinct MAC, sorted, each with its
-// MACs sorted. Shared by both store backends.
-func conflictsFrom(bindings map[string]map[string]bool) []IPConflict {
+// MACs sorted. vrrp maps each VRRP-advertised VIP to the MACs that advertised
+// it; a conflict whose MACs all advertised its IP gets them all as Expected (a
+// keepalived failover, not spoofing). Shared by both store backends.
+func conflictsFrom(bindings map[string]map[string]bool, vrrp map[string]map[string]bool) []IPConflict {
 	var out []IPConflict
 	for ip, macs := range bindings {
 		if len(macs) < 2 {
 			continue
 		}
 		ms := make([]string, 0, len(macs))
+		allVRRP := len(vrrp[ip]) > 0
 		for m := range macs {
 			ms = append(ms, m)
+			if _, virtual := fingerprint.FHRPVirtual(m); virtual || !vrrp[ip][m] {
+				allVRRP = false
+			}
 		}
 		sort.Strings(ms)
-		out = append(out, IPConflict{IP: ip, MACs: ms})
+		c := IPConflict{IP: ip, MACs: ms}
+		if allVRRP {
+			c.Expected = append([]string(nil), ms...)
+		}
+		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return lessIP(out[i].IP, out[j].IP) })
 	return out
@@ -203,7 +227,11 @@ type Memory struct {
 	facts    map[NetFact]bool
 	// osg accumulates OS guesses per host: hostID → family → signal → confidence.
 	// The projected OS fields on each Host are recomputed from this on every add.
-	osg    map[int64]map[string]map[string]float64
+	osg map[int64]map[string]map[string]float64
+	// vrrp maps each VIP a VRRP advertisement listed to the MACs that sent it
+	// (see vrrpPairs); bounded at MaxFactsPerKind pairs, like vrrp_vips.
+	vrrp   map[string]map[string]bool
+	nvrrp  int
 	nextID int64
 }
 
@@ -218,7 +246,31 @@ func NewMemory() *Memory {
 		wantedIP: map[string]bool{},
 		facts:    map[NetFact]bool{},
 		osg:      map[int64]map[string]map[string]float64{},
+		vrrp:     map[string]map[string]bool{},
 	}
+}
+
+// vrrpPairs returns the (VIP, sender MAC) pairs a VRRP advertisement carries:
+// one per advertised virtual IP, keyed by the MAC it was sent from. Nothing for
+// any other protocol or without a source MAC. The observation log keeps no
+// VIPs (they ride in Event.Routers), so both backends record these pairs at
+// SaveObservation for Conflicts to recognise a VRRP failover.
+func vrrpPairs(e model.Event) [][2]string {
+	if e.Protocol != model.ProtoVRRP || e.SrcMAC == "" {
+		return nil
+	}
+	// A group that advertises from its virtual MAC is no vmac-less cluster:
+	// its VIP is the virtual MAC's, and a node pair must not be learnt from it.
+	if _, virtual := fingerprint.FHRPVirtual(e.SrcMAC); virtual {
+		return nil
+	}
+	var out [][2]string
+	for _, vip := range e.Routers {
+		if vip != "" {
+			out = append(out, [2]string{vip, e.SrcMAC})
+		}
+	}
+	return out
 }
 
 // AddWantedName records that querier asked for name.
@@ -352,6 +404,17 @@ func (m *Memory) SaveObservation(e model.Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.obs = append(m.obs, e)
+	for _, p := range vrrpPairs(e) {
+		vip, mac := p[0], p[1]
+		if m.vrrp[vip][mac] || m.nvrrp >= MaxFactsPerKind {
+			continue // already present, or at the cap: a new pair is dropped
+		}
+		if m.vrrp[vip] == nil {
+			m.vrrp[vip] = map[string]bool{}
+		}
+		m.vrrp[vip][mac] = true
+		m.nvrrp++
+	}
 	return nil
 }
 
@@ -491,7 +554,7 @@ func (m *Memory) Conflicts() []IPConflict {
 		}
 		bindings[e.SrcIP][e.SrcMAC] = true
 	}
-	return conflictsFrom(bindings)
+	return conflictsFrom(bindings, m.vrrp)
 }
 
 // Hosts returns a snapshot of discovered hosts, sorted by IP then MAC.

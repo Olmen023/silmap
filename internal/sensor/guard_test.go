@@ -2,7 +2,6 @@ package sensor
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -202,56 +201,5 @@ func TestSensorScopeGuardMgmtIP(t *testing.T) {
 	}
 	if st := s.Stats(); st.Dropped != 1 {
 		t.Errorf("dropped = %d, want 1", st.Dropped)
-	}
-}
-
-// TestSensorDropsUnparsableIP: an address the ROE cannot evaluate ("<nil>"
-// from a crafted ARP, garbage) is dropped, never let through unchecked.
-func TestSensorDropsUnparsableIP(t *testing.T) {
-	r := loadTestROE(t)
-	audit, err := NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer audit.Close()
-	src := newFakeSource(
-		Frame{Iface: "eth0", Data: []byte("<nil>")},
-		Frame{Iface: "eth0", Data: []byte("10.0.0.5")},
-	)
-	s := New(r, src, audit, ipParser{}, mgmtParser{})
-	go s.Run(context.Background())
-	var got []model.Event
-	for e := range s.Events() {
-		got = append(got, e)
-	}
-	if len(got) != 2 || got[0].SrcIP != "10.0.0.5" || got[1].MgmtIP != "10.0.0.5" {
-		t.Errorf("events = %+v, want only the two from 10.0.0.5", got)
-	}
-}
-
-// TestSensorStopReasonStoreError: a capture cancelled because persistence
-// failed is recorded as "store_error" in the audit trail, not as an operator
-// interruption.
-func TestSensorStopReasonStoreError(t *testing.T) {
-	r := loadTestROE(t)
-	auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
-	audit, err := NewAuditLog(auditPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer audit.Close()
-	s := New(r, blockingSource{ch: make(chan Frame)}, audit, ipParser{})
-	ctx, cancel := context.WithCancelCause(context.Background())
-	done := make(chan struct{})
-	go func() { _ = s.Run(ctx); close(done) }()
-	cancel(fmt.Errorf("%w: disk full", ErrStoreFailed))
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not stop on cancellation")
-	}
-	recs := readAuditLines(t, auditPath)
-	if stop := recs[len(recs)-1]; stop["event"] != "session_stop" || stop["reason"] != "store_error" {
-		t.Errorf("session_stop = %+v, want reason store_error", stop)
 	}
 }

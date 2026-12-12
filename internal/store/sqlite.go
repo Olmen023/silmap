@@ -178,7 +178,21 @@ func (s *SQLite) SaveObservation(e model.Event) error {
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		ts(e.Timestamp), string(e.Protocol), e.Iface, e.SrcIP, e.SrcMAC,
 		e.Hostname, e.Service, e.Domain, e.Role, e.OSHint, e.Summary)
-	return err
+	if err != nil {
+		return err
+	}
+	// The VIPs of a VRRP advertisement are not in the observations row, so the
+	// (VIP, sender MAC) pairs Conflicts needs are kept apart, bounded in total
+	// at MaxFactsPerKind like the in-memory store.
+	for _, p := range vrrpPairs(e) {
+		if _, err := s.db.Exec(
+			`INSERT OR IGNORE INTO vrrp_vips(ip,mac)
+			 SELECT ?,? WHERE (SELECT COUNT(*) FROM vrrp_vips) < ?`,
+			p[0], p[1], MaxFactsPerKind); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UpsertHost creates or refreshes a host keyed by (IP, MAC). As in the
@@ -392,7 +406,21 @@ func (s *SQLite) Conflicts() []IPConflict {
 			bindings[ip][mac] = true
 		}
 	}
-	return conflictsFrom(bindings)
+	rows.Close() // one open connection: close before the next query
+	vrrp := map[string]map[string]bool{}
+	if vr, err := s.db.Query(`SELECT ip, mac FROM vrrp_vips`); err == nil {
+		for vr.Next() {
+			var ip, mac string
+			if vr.Scan(&ip, &mac) == nil {
+				if vrrp[ip] == nil {
+					vrrp[ip] = map[string]bool{}
+				}
+				vrrp[ip][mac] = true
+			}
+		}
+		vr.Close()
+	}
+	return conflictsFrom(bindings, vrrp)
 }
 
 // WantedNames returns the distinct queried names, sorted.

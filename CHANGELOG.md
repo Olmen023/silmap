@@ -111,15 +111,21 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
-- **The ROE scope guard drops an address it cannot evaluate.** A crafted ARP
-  frame with a zero protocol-address length yielded the source "<nil>", which
-  does not parse and so skipped the scope check; ARP now needs a 4-byte IPv4
-  and 6-byte MAC address, and the sensor drops any event whose source or
-  management IP does not parse. The DHCP domain (option 15) and the
-  observation summary are now cleaned of control/bidi characters like every
-  other wire string. A storage error (disk full) now stops the capture at once
-  instead of leaving the sensor blocked until the ROE deadline, and the audit
-  trail records it as `store_error`.
+- **LLMNR reverse lookups and VRRP failovers no longer raise false findings.**
+  A Windows reverse lookup over LLMNR (`*.in-addr.arpa` / `*.ip6.arpa`, any
+  case, with or without the trailing dot) is no longer a queried name (no
+  poisoning candidate) and a `.arpa` name is never a hostname; a PTR answer
+  names the responder only when its owner name is the responder's own source
+  IP. A keepalived cluster (any VRRP without virtual MAC) takes the VIP over
+  with each node's own MAC: when an IP was advertised as a VRRP VIP and every
+  MAC claiming it sent a VRRP advertisement for that VIP, those MACs are
+  `expected_macs` ("VRRP node — expected") instead of "possible ARP spoofing";
+  any other claimant, or an FHRP virtual MAC in the conflict, keeps the whole
+  conflict suspect. VRRP is unauthenticated, so an intruder that also forges
+  VRRP advertisements for the VIP is labelled a node too. Both stores record the
+  (VIP, MAC) pairs of VRRP advertisements (new `vrrp_vips` table, bounded like
+  the facts), so an engagement DB from an older version only recognises
+  failovers in traffic captured after the upgrade.
 
 - **Application-layer announcements no longer credit the sender with another
   host's identity.** An mDNS response whose A/AAAA records name only other

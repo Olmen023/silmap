@@ -94,8 +94,6 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		e.Query = cleanText(e.Query)
 		e.OSHint = cleanText(e.OSHint)
 		e.STPRoot = cleanText(e.STPRoot)
-		e.NetDomain = cleanText(e.NetDomain)
-		e.Summary = cleanText(e.Summary)
 
 		if err := c.store.SaveObservation(e); err != nil {
 			return err

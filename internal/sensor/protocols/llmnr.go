@@ -1,6 +1,9 @@
 package protocols
 
 import (
+	"net"
+	"strings"
+
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
@@ -13,6 +16,12 @@ import (
 // decoded here manually. A response carries the responder's own name; a query
 // carries a name the source host is looking for (recorded as a signal, not as
 // the source's hostname).
+//
+// Windows also resolves addresses in reverse over LLMNR: it asks for
+// "<ip>.in-addr.arpa" / "<nibbles>.ip6.arpa" and the owner of that IP answers
+// with a PTR. A ".arpa" name is never a hostname nor a looked-up name (it is
+// no poisoning candidate); a PTR answer names the responder only when the
+// reversed address is the responder's own source IP.
 type LLMNR struct{}
 
 // Protocol implements sensor.Parser.
@@ -47,10 +56,23 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 		SrcMAC:    mac,
 	}
 	switch {
+	case dns.QR && len(dns.Answers) > 0 && isReverseResponse(&dns):
+		// Reverse response: only a PTR for the responder's own address names it.
+		ev.Hostname = llmnrPTRHostname(&dns, ip)
+		ev.Summary = "llmnr reverse response"
+		if ev.Hostname != "" {
+			ev.Summary += " " + ev.Hostname
+		}
 	case dns.QR && len(dns.Answers) > 0:
 		// Response: the answer names the responder (this host).
-		ev.Hostname = firstHostname(&dns)
+		if n := firstHostname(&dns); !isArpaName(n) {
+			ev.Hostname = n
+		}
 		ev.Summary = "llmnr response " + ev.Hostname
+	case !dns.QR && len(dns.Questions) > 0 && isArpaName(string(dns.Questions[0].Name)):
+		// Reverse query: it asks who owns an address. That is no name the host
+		// expects to exist, so it is not a Query (no poisoning candidate).
+		ev.Summary = "llmnr reverse query for " + string(dns.Questions[0].Name)
 	case !dns.QR && len(dns.Questions) > 0:
 		// Query (QR=0): a name the host expects to exist on the segment. The
 		// QR guard matters — a negative/empty response (QR=1, no answer) can echo
@@ -62,4 +84,96 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 		ev.Summary = "llmnr"
 	}
 	return ev, true
+}
+
+// isArpaName reports whether name lies under the reverse-mapping ".arpa"
+// tree (in-addr.arpa, ip6.arpa, ...), case-insensitively and with or without
+// a trailing dot.
+func isArpaName(name string) bool {
+	s := strings.ToLower(strings.TrimSuffix(name, "."))
+	return s == "arpa" || strings.HasSuffix(s, ".arpa")
+}
+
+// isReverseResponse reports whether a response is about a ".arpa" name: its
+// question or any answer's owner name is under ".arpa".
+func isReverseResponse(d *layers.DNS) bool {
+	for _, q := range d.Questions {
+		if isArpaName(string(q.Name)) {
+			return true
+		}
+	}
+	for _, a := range d.Answers {
+		if isArpaName(string(a.Name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// llmnrPTRHostname returns the host name a reverse (PTR) response gives for
+// the responder, or "". It is accepted only when the PTR owner name maps back
+// to the responder's own source IP — the owner of an address answers for it —
+// and the target is a plain host name (not ".arpa", not a service name).
+// Anything else (a PTR for another address, e.g. answered over the other IP
+// family, or a malformed reverse name) leaves the responder unnamed.
+func llmnrPTRHostname(d *layers.DNS, srcIP string) string {
+	src := net.ParseIP(srcIP)
+	if src == nil {
+		return ""
+	}
+	for _, a := range d.Answers {
+		if a.Type != layers.DNSTypePTR {
+			continue
+		}
+		owner := reverseAddr(string(a.Name))
+		if owner == nil || !owner.Equal(src) {
+			continue
+		}
+		n := strings.TrimSuffix(string(a.PTR), ".")
+		if n == "" || isArpaName(n) || isServiceName(n) {
+			continue
+		}
+		return n
+	}
+	return ""
+}
+
+// reverseAddr decodes a reverse-mapping name ("4.3.2.1.in-addr.arpa" or the
+// 32-nibble ".ip6.arpa" form) into the IP it stands for, or nil when the name
+// is not a complete, well-formed single-address reverse name.
+func reverseAddr(name string) net.IP {
+	s := strings.ToLower(strings.TrimSuffix(name, "."))
+	switch {
+	case strings.HasSuffix(s, ".in-addr.arpa"):
+		labels := strings.Split(strings.TrimSuffix(s, ".in-addr.arpa"), ".")
+		if len(labels) != 4 {
+			return nil
+		}
+		for i, j := 0, len(labels)-1; i < j; i, j = i+1, j-1 {
+			labels[i], labels[j] = labels[j], labels[i]
+		}
+		ip := net.ParseIP(strings.Join(labels, "."))
+		if ip == nil || ip.To4() == nil {
+			return nil
+		}
+		return ip
+	case strings.HasSuffix(s, ".ip6.arpa"):
+		labels := strings.Split(strings.TrimSuffix(s, ".ip6.arpa"), ".")
+		if len(labels) != 32 {
+			return nil
+		}
+		var b strings.Builder
+		for i := len(labels) - 1; i >= 0; i-- {
+			l := labels[i]
+			if len(l) != 1 || !strings.Contains("0123456789abcdef", l) {
+				return nil
+			}
+			b.WriteString(l)
+			if i%4 == 0 && i != 0 {
+				b.WriteByte(':')
+			}
+		}
+		return net.ParseIP(b.String())
+	}
+	return nil
 }

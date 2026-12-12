@@ -910,17 +910,13 @@ type Meta struct {
 // each queried name to the hosts that asked for it (store.WantedQueriers);
 // wantedIPs are the IPs that were ARP-requested (store.WantedIPs).
 func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict) Inventory {
-	// Fill each conflict's Expected with the FHRP virtual MACs on a copy, so
-	// the caller's store snapshot is never mutated.
+	// Add the FHRP virtual MACs to each conflict's Expected (which may already
+	// hold the VRRP cluster nodes the store recognised), deduplicated and on a
+	// copy, so the caller's store snapshot is never mutated.
 	out := make([]store.IPConflict, 0, len(conflicts))
 	for _, c := range conflicts {
 		cc := c
-		for _, mac := range c.MACs {
-			if _, ok := fingerprint.FHRPVirtual(mac); ok {
-				cc.Expected = append(cc.Expected, mac)
-			}
-		}
-		sort.Strings(cc.Expected)
+		cc.Expected = expectedMACs(c)
 		out = append(out, cc)
 	}
 	return Inventory{
@@ -943,24 +939,48 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 	}
 }
 
-// conflictMACs renders the claiming MACs of one conflict with their FHRP
-// annotations: a first-hop-redundancy virtual MAC — the expected claimant of a
-// gateway IP — is tagged "… — expected", and when such an expected MAC is
-// present every other MAC is tagged "suspect". A conflict with no virtual MAC
-// keeps today's plain rendering.
-func conflictMACs(c store.IPConflict) []string {
-	hasExpected := false
+// expectedMACs returns the conflict's legitimate claimants, sorted and without
+// duplicates: the ones the store already marked (VRRP cluster nodes) plus every
+// FHRP virtual MAC among its MACs. nil when there are none.
+func expectedMACs(c store.IPConflict) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(mac string) {
+		if !seen[mac] {
+			seen[mac] = true
+			out = append(out, mac)
+		}
+	}
+	for _, mac := range c.Expected {
+		add(mac)
+	}
 	for _, mac := range c.MACs {
 		if _, ok := fingerprint.FHRPVirtual(mac); ok {
-			hasExpected = true
-			break
+			add(mac)
 		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// conflictMACs renders the claiming MACs of one conflict with their FHRP
+// annotations: a first-hop-redundancy virtual MAC — the expected claimant of a
+// gateway IP — is tagged "… — expected", a VRRP cluster node the store marked
+// expected (a failover without virtual MAC) "VRRP node — expected", and when
+// any expected MAC is present every other MAC is tagged "suspect". A conflict
+// with no expected MAC keeps today's plain rendering.
+func conflictMACs(c store.IPConflict) []string {
+	expected := map[string]bool{}
+	for _, mac := range expectedMACs(c) {
+		expected[mac] = true
 	}
 	out := make([]string, 0, len(c.MACs))
 	for _, mac := range c.MACs {
 		if label, ok := fingerprint.FHRPVirtual(mac); ok {
 			out = append(out, mac+" ("+label+" — expected)")
-		} else if hasExpected {
+		} else if expected[mac] {
+			out = append(out, mac+" (VRRP node — expected)")
+		} else if len(expected) > 0 {
 			out = append(out, mac+" (suspect)")
 		} else {
 			out = append(out, mac)
