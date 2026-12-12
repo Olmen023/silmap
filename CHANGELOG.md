@@ -111,6 +111,19 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **IP conflicts say when their MACs were seen one after another.** In a
+  long capture an address DHCP handed to another device (a phone rotating a
+  random MAC) read as bare spoofing. Both backends now keep each (IP, MAC)
+  binding's first and last sighting (independent of event order) and mark a
+  conflict `sequential` when every window is disjoint with at least 10
+  minutes between consecutive ones, the IP is no gateway, DNS or DHCP server,
+  CDP/LLDP management IP nor VRRP VIP, no MAC is an FHRP virtual MAC and no
+  claimant is expected (and, in the report, none of those caps was hit). The
+  conflict is annotated, not downgraded: a passive sensor does not see a
+  quiet victim, so a takeover looks the same. It stays a warning, a finding
+  and a contested target, with "sightings do not overlap: possibly a DHCP
+  lease reassignment, but a takeover of a quiet host looks the same" and each
+  MAC's window; JSON carries `sequential` and `seen`.
 - **The report says when a store cap dropped data, quotes forged annotations
   and fails on a database read error.** A full cap (facts per kind, hostnames
   and services per host, OS families and signals, queried names and their

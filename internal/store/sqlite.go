@@ -596,10 +596,40 @@ func (s *SQLite) Conflicts() []IPConflict {
 		})
 		return set
 	}
-	bindings := pairs(`SELECT DISTINCT src_ip, src_mac FROM observations
-		 WHERE src_ip != '' AND src_mac != ''`)
+	// The sighting window of each (ip, mac) binding, read only for the IPs that
+	// have more than one MAC (the rest can be no conflict). The window is
+	// computed in Go on parsed times, as in UpsertHost: the stored RFC3339Nano
+	// text does not sort chronologically, so SQL MIN/MAX on ts would be wrong.
+	// An unparseable ts counts as the zero time, which never reads as a
+	// reassignment (the conflict stays contested).
+	bindings := map[string]map[string]sighting{}
+	s.each(`SELECT src_ip, src_mac, ts FROM observations
+		 WHERE src_ip != '' AND src_mac != '' AND src_ip IN (
+		   SELECT src_ip FROM observations WHERE src_ip != '' AND src_mac != ''
+		   GROUP BY src_ip HAVING COUNT(DISTINCT src_mac) > 1)`, func(r *sql.Rows) error {
+		var ip, mac, raw string
+		if err := r.Scan(&ip, &mac, &raw); err != nil {
+			return err
+		}
+		t, _ := time.Parse(time.RFC3339Nano, raw)
+		addSighting(bindings, ip, mac, t)
+		return nil
+	})
 	vrrp := pairs(`SELECT ip, mac FROM vrrp_vips`)
-	return conflictsFrom(bindings, vrrp)
+	infra := map[string]bool{}
+	args := make([]any, len(conflictInfraKinds))
+	for i, k := range conflictInfraKinds {
+		args[i] = k
+	}
+	s.each(`SELECT value FROM net_facts WHERE kind IN (?`+strings.Repeat(",?", len(args)-1)+`)`, func(r *sql.Rows) error {
+		var v string
+		if err := r.Scan(&v); err != nil {
+			return err
+		}
+		infra[infraFactIP(v)] = true
+		return nil
+	}, args...)
+	return conflictsFrom(bindings, vrrp, infra)
 }
 
 // WantedNames returns the distinct queried names, sorted.

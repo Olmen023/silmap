@@ -262,12 +262,12 @@ func Summary(w io.Writer, inv Inventory) {
 	for _, g := range inv.Gateways {
 		gws[g] = true
 	}
-	for _, c := range inv.Conflicts {
+	for _, c := range contestedConflicts(inv.Conflicts) {
 		warn := ""
 		if gws[c.IP] {
 			warn = " (gateway!)"
 		}
-		fmt.Fprintf(w, "  IP conflict%s: %s claimed by %s\n", warn, c.IP, strings.Join(conflictMACs(c), ", "))
+		fmt.Fprintf(w, "  IP conflict%s: %s claimed by %s%s\n", warn, c.IP, strings.Join(conflictMACs(c), ", "), reusedNote(c))
 	}
 
 	// Names hosts queried for but that we never saw announce: hosts the
@@ -310,9 +310,9 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 			// Even without -summary, surface IP conflicts (possible ARP
 			// spoofing): a security finding the operator should not have to ask
 			// for. The full analysis still lives behind -summary.
-			for _, c := range inv.Conflicts {
-				fmt.Fprintf(w, "WARNING: IP conflict (possible ARP spoofing): %s claimed by %s\n",
-					c.IP, strings.Join(conflictMACs(c), ", "))
+			for _, c := range contestedConflicts(inv.Conflicts) {
+				fmt.Fprintf(w, "WARNING: IP conflict (possible ARP spoofing): %s claimed by %s%s\n",
+					c.IP, strings.Join(conflictMACs(c), ", "), reusedNote(c))
 			}
 			// A full cap hides whatever came after it (a real gateway behind
 			// a flood of forged ones), so say so without -summary too.
@@ -629,7 +629,7 @@ func findingsLine(inv Inventory) string {
 	if n := len(inv.QueriedUnseen); n > 0 {
 		parts = append(parts, plural(n, "poisoning candidate"))
 	}
-	if n := len(inv.Conflicts); n > 0 {
+	if n := len(contestedConflicts(inv.Conflicts)); n > 0 {
 		parts = append(parts, plural(n, "IP conflict"))
 	}
 	if n := len(inv.SilentHosts); n > 0 {
@@ -787,7 +787,7 @@ func priorityTargets(inv Inventory) []string {
 	// an impersonation or active ARP spoofing — so it belongs on the shortlist,
 	// not only in its own section. When it is also infrastructure (a spoofed
 	// gateway, the worst case) this adds the contested reason to that entry.
-	for _, c := range inv.Conflicts {
+	for _, c := range contestedConflicts(inv.Conflicts) {
 		add(c.IP, "contested — possible ARP spoofing")
 	}
 
@@ -1076,10 +1076,20 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 	// Add the FHRP virtual MACs to each conflict's Expected (which may already
 	// hold the VRRP cluster nodes the store recognised), deduplicated and on a
 	// copy, so the caller's store snapshot is never mutated.
+	// The downgrade relies on knowing the infrastructure IPs (gateway, DNS,
+	// DHCP server, VRRP VIP). If any of those caps dropped entries, a real
+	// gateway may be missing from them, so nothing is downgraded.
+	infraTruncated := trunc["facts:gateway"] > 0 || trunc["facts:dns"] > 0 ||
+		trunc["facts:dhcp-server"] > 0 || trunc["facts:mgmt-ip"] > 0 || trunc["vrrp-pairs"] > 0
 	out := make([]store.IPConflict, 0, len(conflicts))
 	for _, c := range conflicts {
 		cc := c
 		cc.Expected = expectedMACs(c)
+		// A conflict with a legitimate claimant is never an IP reused over time
+		// (the store already ensures it; kept here so the report cannot disagree).
+		if len(cc.Expected) > 0 || infraTruncated {
+			cc.Sequential, cc.Seen = false, nil
+		}
 		out = append(out, cc)
 	}
 	return Inventory{
@@ -1170,6 +1180,42 @@ func conflictMACs(c store.IPConflict) []string {
 		} else {
 			out = append(out, mac)
 		}
+	}
+	return out
+}
+
+// reusedLabel annotates a Sequential conflict (its MACs were seen one after
+// another). It is context, not a downgrade: a passive sensor on a switched
+// port does not see a quiet victim, so an ARP takeover of a host that simply
+// said nothing looks exactly the same. The conflict stays a warning, a
+// contested priority target and a finding.
+const reusedLabel = "sightings do not overlap: possibly a DHCP lease reassignment, but a takeover of a quiet host looks the same"
+
+// reusedNote is the suffix shown after a conflict line: empty for an ordinary
+// conflict, the label and each MAC's sighting window for a Sequential one.
+func reusedNote(c store.IPConflict) string {
+	if !c.Sequential {
+		return ""
+	}
+	return " [" + reusedLabel + "; " + strings.Join(sightingMACs(c), ", ") + "]"
+}
+
+// contestedConflicts returns every conflict: a Sequential one is annotated
+// (reusedNote), never left out of the warnings, findings or priority targets.
+func contestedConflicts(cs []store.IPConflict) []store.IPConflict { return cs }
+
+// sightingMACs renders a Sequential conflict's MACs in chronological order,
+// each with the window it was seen over ("mac (first – last)", UTC), so the
+// operator can judge the reassignment. Falls back to the plain MAC list when
+// no window is known.
+func sightingMACs(c store.IPConflict) []string {
+	if len(c.Seen) == 0 {
+		return c.MACs
+	}
+	out := make([]string, 0, len(c.Seen))
+	for _, s := range c.Seen {
+		out = append(out, fmt.Sprintf("%s (%s – %s)", s.MAC,
+			s.First.UTC().Format(time.RFC3339), s.Last.UTC().Format(time.RFC3339)))
 	}
 	return out
 }
@@ -1265,18 +1311,18 @@ func Markdown(w io.Writer, inv Inventory) error {
 
 	// IPs claimed by more than one MAC: possible ARP spoofing. Flag the ones
 	// that collide with a known gateway, the highest-value impersonation.
-	if len(inv.Conflicts) > 0 {
+	if cs := contestedConflicts(inv.Conflicts); len(cs) > 0 {
 		gws := map[string]bool{}
 		for _, g := range inv.Gateways {
 			gws[g] = true
 		}
 		p("## IP conflicts (possible ARP spoofing)\n\n")
-		for _, c := range inv.Conflicts {
+		for _, c := range cs {
 			warn := ""
 			if gws[c.IP] {
 				warn = " **(gateway!)**"
 			}
-			p("- %s%s claimed by %s\n", mdCode(c.IP), warn, strings.Join(conflictMACs(c), ", "))
+			p("- %s%s claimed by %s%s\n", mdCode(c.IP), warn, strings.Join(conflictMACs(c), ", "), mdText(reusedNote(c)))
 		}
 		p("\n")
 	}

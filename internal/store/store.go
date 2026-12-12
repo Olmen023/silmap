@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -157,7 +158,8 @@ type Store interface {
 	AddNetFact(kind, value string) error
 	NetFacts() []NetFact
 	// Conflicts reports IPs seen bound to more than one MAC across the capture
-	// (possible ARP spoofing / IP conflict), derived from the observation log.
+	// (possible ARP spoofing / IP conflict), derived from the observation log;
+	// one whose MACs were seen one after another is marked Sequential.
 	Conflicts() []IPConflict
 	Hosts() []model.Host
 	// Truncated counts, per cap, the NEW elements dropped because the cap was
@@ -228,14 +230,116 @@ type IPConflict struct {
 	//     an intruder that also forges VRRP for the VIP is marked as a node.
 	// When non-empty, every other MAC in the conflict is suspect.
 	Expected []string `json:"expected_macs,omitempty"`
+	// Sequential marks a conflict whose MACs were each seen over a window that
+	// never overlaps another's, with at least reassignGap of silence between
+	// consecutive windows: the IP was reused over time (most likely a DHCP lease
+	// reassigned, e.g. a phone rotating a random MAC), not claimed by two hosts
+	// at once. It is context, not a downgrade: a passive sensor does not see a
+	// quiet victim, so an ARP takeover of a host that simply said nothing looks
+	// the same, and the report keeps it a warning and a finding. Never set on
+	// infrastructure (a gateway, DNS or DHCP server, a CDP/LLDP management IP,
+	// a VRRP VIP), with an FHRP virtual MAC, or when Expected is set.
+	Sequential bool `json:"sequential,omitempty"`
+	// Seen holds, for a Sequential conflict, each MAC's sighting window in
+	// chronological order, so the operator can judge the reassignment.
+	Seen []ConflictSighting `json:"seen,omitempty"`
 }
 
-// conflictsFrom builds the IP-conflict list from a set of (ip → macs) seen
+// ConflictSighting is the window over which one MAC was seen with a conflict's
+// IP: its first and last observation.
+type ConflictSighting struct {
+	MAC   string    `json:"mac"`
+	First time.Time `json:"first_seen"`
+	Last  time.Time `json:"last_seen"`
+}
+
+// reassignGap is the least silence between one MAC's last sighting of an IP
+// and the next MAC's first for a conflict to read as the IP being reused over
+// time (Sequential) rather than contested. Ten minutes rules out a spoofer
+// alternating with its victim within a capture, while a lease handed to
+// another device after the first left still fits.
+const reassignGap = 10 * time.Minute
+
+// conflictInfraKinds are the NetFact kinds whose IPs are infrastructure: a
+// conflict on one of them is never downgraded to Sequential (a gateway that
+// changes MAC is exactly what an impersonation looks like).
+var conflictInfraKinds = []string{"gateway", "dns", "dhcp-server", "mgmt-ip"}
+
+// infraFactIP is the IP of an infrastructure fact value: a "mgmt-ip" value is
+// "IP (device)", the others are the bare IP.
+func infraFactIP(v string) string {
+	if i := strings.Index(v, " ("); i > 0 {
+		return v[:i]
+	}
+	return v
+}
+
+// sighting is the window over which one (IP, MAC) binding was observed. As for
+// hosts, first only moves backward and last only forward, so the window does
+// not depend on the order the events (or pcaps) arrive in.
+type sighting struct{ first, last time.Time }
+
+// addSighting widens the (ip, mac) window in b to cover t. Shared by both
+// store backends.
+func addSighting(b map[string]map[string]sighting, ip, mac string, t time.Time) {
+	macs := b[ip]
+	if macs == nil {
+		macs = map[string]sighting{}
+		b[ip] = macs
+	}
+	w, ok := macs[mac]
+	switch {
+	case !ok:
+		w = sighting{first: t, last: t}
+	default:
+		if t.Before(w.first) {
+			w.first = t
+		}
+		if t.After(w.last) {
+			w.last = t
+		}
+	}
+	macs[mac] = w
+}
+
+// sequentialSightings returns the MACs' windows in chronological order and
+// true when they are pairwise disjoint with at least reassignGap between
+// consecutive ones. Sorted by first sighting, each window starting reassignGap
+// after the previous one ends implies every pair is disjoint, so with three or
+// more MACs a single overlap keeps the conflict contested. A zero (unknown)
+// time never reads as a reassignment.
+func sequentialSightings(ms []string, macs map[string]sighting) ([]ConflictSighting, bool) {
+	seen := make([]ConflictSighting, 0, len(ms))
+	for _, m := range ms {
+		w := macs[m]
+		if w.first.IsZero() || w.last.IsZero() {
+			return nil, false
+		}
+		seen = append(seen, ConflictSighting{MAC: m, First: w.first, Last: w.last})
+	}
+	sort.Slice(seen, func(i, j int) bool {
+		if !seen[i].First.Equal(seen[j].First) {
+			return seen[i].First.Before(seen[j].First)
+		}
+		return seen[i].MAC < seen[j].MAC
+	})
+	for i := 1; i < len(seen); i++ {
+		if seen[i].First.Sub(seen[i-1].Last) < reassignGap {
+			return nil, false
+		}
+	}
+	return seen, true
+}
+
+// conflictsFrom builds the IP-conflict list from the (ip → mac → window) seen
 // bindings: the IPs with more than one distinct MAC, sorted, each with its
 // MACs sorted. vrrp maps each VRRP-advertised VIP to the MACs that advertised
 // it; a conflict whose MACs all advertised its IP gets them all as Expected (a
-// keepalived failover, not spoofing). Shared by both store backends.
-func conflictsFrom(bindings map[string]map[string]bool, vrrp map[string]map[string]bool) []IPConflict {
+// keepalived failover, not spoofing). infra holds the infrastructure IPs
+// (conflictInfraKinds). A conflict that is not infrastructure, not a VRRP VIP,
+// has no FHRP virtual MAC and no Expected MAC is marked Sequential when its
+// windows qualify (sequentialSightings). Shared by both store backends.
+func conflictsFrom(bindings map[string]map[string]sighting, vrrp map[string]map[string]bool, infra map[string]bool) []IPConflict {
 	var out []IPConflict
 	for ip, macs := range bindings {
 		if len(macs) < 2 {
@@ -243,9 +347,14 @@ func conflictsFrom(bindings map[string]map[string]bool, vrrp map[string]map[stri
 		}
 		ms := make([]string, 0, len(macs))
 		allVRRP := len(vrrp[ip]) > 0
+		anyFHRP := false
 		for m := range macs {
 			ms = append(ms, m)
-			if _, virtual := fingerprint.FHRPVirtual(m); virtual || !vrrp[ip][m] {
+			_, virtual := fingerprint.FHRPVirtual(m)
+			if virtual {
+				anyFHRP = true
+			}
+			if virtual || !vrrp[ip][m] {
 				allVRRP = false
 			}
 		}
@@ -253,6 +362,11 @@ func conflictsFrom(bindings map[string]map[string]bool, vrrp map[string]map[stri
 		c := IPConflict{IP: ip, MACs: ms}
 		if allVRRP {
 			c.Expected = append([]string(nil), ms...)
+		}
+		if len(c.Expected) == 0 && !anyFHRP && !infra[ip] && len(vrrp[ip]) == 0 {
+			if seen, ok := sequentialSightings(ms, macs); ok {
+				c.Sequential, c.Seen = true, seen
+			}
 		}
 		out = append(out, c)
 	}
@@ -263,10 +377,11 @@ func conflictsFrom(bindings map[string]map[string]bool, vrrp map[string]map[stri
 // Memory is an in-memory Store, used when no engagement DB file is given.
 type Memory struct {
 	mu sync.Mutex
-	// bindings is every (source IP → source MACs) pair seen in an observation
-	// with both set: all Conflicts needs from the log, so the events themselves
-	// are not kept (they would grow by the whole event on every packet).
-	bindings map[string]map[string]bool
+	// bindings is every (source IP → source MAC) pair seen in an observation
+	// with both set, with the window it was seen over: all Conflicts needs from
+	// the log, so the events themselves are not kept (they would grow by the
+	// whole event on every packet).
+	bindings map[string]map[string]sighting
 	byKey    map[string]*model.Host
 	byID     map[int64]*model.Host
 	wanted   map[string]map[string]bool // queried name → set of querier IPs
@@ -289,7 +404,7 @@ var _ Store = (*Memory)(nil)
 // NewMemory returns an empty in-memory store.
 func NewMemory() *Memory {
 	return &Memory{
-		bindings: map[string]map[string]bool{},
+		bindings: map[string]map[string]sighting{},
 		byKey:    map[string]*model.Host{},
 		byID:     map[int64]*model.Host{},
 		wanted:   map[string]map[string]bool{},
@@ -480,15 +595,13 @@ func identityKey(ip, mac string) string {
 }
 
 // SaveObservation records what Conflicts needs from an event: its (source IP,
-// source MAC) binding when both are set, and its VRRP (VIP, MAC) pairs.
+// source MAC) binding and the window it was seen over when both are set, and
+// its VRRP (VIP, MAC) pairs.
 func (m *Memory) SaveObservation(e model.Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if e.SrcIP != "" && e.SrcMAC != "" {
-		if m.bindings[e.SrcIP] == nil {
-			m.bindings[e.SrcIP] = map[string]bool{}
-		}
-		m.bindings[e.SrcIP][e.SrcMAC] = true
+		addSighting(m.bindings, e.SrcIP, e.SrcMAC, e.Timestamp)
 	}
 	for _, p := range vrrpPairs(e) {
 		vip, mac := p[0], p[1]
@@ -649,7 +762,15 @@ func (m *Memory) AddSource(hostID int64, proto string) error {
 func (m *Memory) Conflicts() []IPConflict {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return conflictsFrom(m.bindings, m.vrrp)
+	infra := map[string]bool{}
+	for f := range m.facts {
+		for _, k := range conflictInfraKinds {
+			if f.Kind == k {
+				infra[infraFactIP(f.Value)] = true
+			}
+		}
+	}
+	return conflictsFrom(m.bindings, m.vrrp, infra)
 }
 
 // Hosts returns a snapshot of discovered hosts, sorted by IP then MAC.

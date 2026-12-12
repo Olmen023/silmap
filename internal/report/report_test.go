@@ -1395,3 +1395,89 @@ func TestListValueQuotesSeparators(t *testing.T) {
 		}
 	}
 }
+
+// TestSequentialConflictAnnotated: a Sequential conflict (MACs seen one after
+// another) is annotated with the sighting windows, never left out: it stays a
+// WARNING, a finding, a contested priority target and a "contested" graph
+// node, since a takeover of a quiet host looks the same to a passive sensor.
+func TestSequentialConflictAnnotated(t *testing.T) {
+	t0 := time.Date(2026, 3, 4, 9, 0, 0, 0, time.UTC)
+	hosts := []model.Host{{IP: "10.0.0.40", MAC: "bb:bb:bb:bb:bb:0b"}}
+	conflicts := []store.IPConflict{
+		{IP: "10.0.0.2", MACs: []string{"aa:aa:aa:aa:aa:aa", "cc:cc:cc:cc:cc:cc"}},
+		{IP: "10.0.0.40", MACs: []string{"aa:aa:aa:aa:aa:0a", "bb:bb:bb:bb:bb:0b"}, Sequential: true,
+			Seen: []store.ConflictSighting{
+				{MAC: "bb:bb:bb:bb:bb:0b", First: t0, Last: t0.Add(5 * time.Minute)},
+				{MAC: "aa:aa:aa:aa:aa:0a", First: t0.Add(time.Hour), Last: t0.Add(2 * time.Hour)},
+			}},
+	}
+	inv := BuildInventory(hosts, nil, nil, nil, conflicts, nil)
+	const windows = "bb:bb:bb:bb:bb:0b (2026-03-04T09:00:00Z – 2026-03-04T09:05:00Z), aa:aa:aa:aa:aa:0a (2026-03-04T10:00:00Z – 2026-03-04T11:00:00Z)"
+
+	var text bytes.Buffer
+	if err := Render(&text, "text", inv, hosts, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(text.String(), "WARNING: IP conflict"); n != 2 || !strings.Contains(text.String(), reusedLabel+"; "+windows) {
+		t.Errorf("default text should warn about both, the reused one annotated (%d warnings):\n%s", n, text.String())
+	}
+
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if !strings.Contains(sum.String(), "  IP conflict: 10.0.0.40 claimed by ") || !strings.Contains(sum.String(), reusedLabel) {
+		t.Errorf("summary lacks the annotated conflict:\n%s", sum.String())
+	}
+	if f := findingsLine(inv); !strings.Contains(f, "2 IP conflict") {
+		t.Errorf("findingsLine = %q, want 2 IP conflicts", f)
+	}
+	found := false
+	for _, line := range priorityTargets(inv) {
+		if strings.Contains(line, "10.0.0.40") && strings.Contains(line, "contested") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the reused IP is not a contested priority target: %v", priorityTargets(inv))
+	}
+
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(md.String(), "- `10.0.0.40` claimed by") || !strings.Contains(md.String(), "sightings do not overlap") {
+		t.Errorf("markdown lacks the annotated conflict:\n%s", md.String())
+	}
+
+	var js bytes.Buffer
+	if err := JSON(&js, inv); err != nil {
+		t.Fatal(err)
+	}
+	var back struct {
+		Conflicts []store.IPConflict `json:"conflicts"`
+	}
+	if err := json.Unmarshal(js.Bytes(), &back); err != nil {
+		t.Fatal(err)
+	}
+	if len(back.Conflicts) != 2 || back.Conflicts[0].Sequential || !back.Conflicts[1].Sequential || len(back.Conflicts[1].Seen) != 2 {
+		t.Errorf("JSON conflicts = %+v", back.Conflicts)
+	}
+
+	for _, n := range BuildGraph(inv).Nodes {
+		if n.Type == "ip" && (n.ID == "ip:10.0.0.2" || n.ID == "ip:10.0.0.40") && n.Attr["kind"] != "contested" {
+			t.Errorf("graph node %s kind = %q, want contested", n.ID, n.Attr["kind"])
+		}
+	}
+}
+
+// TestSequentialNotDowngradedWhenInfraTruncated: with an infrastructure cap
+// hit, a real gateway/DNS/DHCP server/VIP may be missing from the lists, so a
+// Sequential conflict loses its annotation.
+func TestSequentialNotDowngradedWhenInfraTruncated(t *testing.T) {
+	for _, k := range []string{"facts:gateway", "facts:dns", "facts:dhcp-server", "facts:mgmt-ip", "vrrp-pairs"} {
+		c := []store.IPConflict{{IP: "10.0.0.40", MACs: []string{"aa:aa:aa:aa:aa:0a", "bb:bb:bb:bb:bb:0b"}, Sequential: true}}
+		inv := BuildInventory(nil, nil, nil, nil, c, map[string]int{k: 3})
+		if len(inv.Conflicts) != 1 || inv.Conflicts[0].Sequential {
+			t.Errorf("%s truncated: conflicts = %+v, want not Sequential", k, inv.Conflicts)
+		}
+	}
+}

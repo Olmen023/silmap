@@ -79,6 +79,9 @@ func BuildGraph(inv Inventory) Graph {
 			addKind(q, "querier")
 		}
 	}
+	// contested holds every conflict IP (its node is always materialized). A
+	// Sequential one stays "contested": non-overlapping sightings do not rule
+	// out a takeover of a quiet host (the JSON report carries the windows).
 	contested := map[string]bool{}
 	for _, c := range inv.Conflicts {
 		contested[c.IP] = true
@@ -282,7 +285,7 @@ func containsString(list []string, v string) bool {
 
 // kindOrder is the canonical rendering order for an IP node's "kind" list, so
 // the comma-joined string is stable.
-var kindOrder = []string{"gateway", "dns", "dhcp-server", "mgmt", "silent", "querier", "contested"}
+var kindOrder = []string{"gateway", "dns", "dhcp-server", "mgmt", "silent", "querier", "contested", "reused"}
 
 func joinKinds(kinds map[string]bool) string {
 	var out []string
