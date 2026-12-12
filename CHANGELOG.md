@@ -143,6 +143,26 @@ not yet versioned, so changes are grouped under *Unreleased*.
   `_ospf-x/auth-none._tcp.local` or `_dtp-desirable/x._tcp` no longer fakes a
   finding or a priority target.
 
+- **The report file is written safely.** An unwritable `-o` path is refused
+  before the capture starts, not after hours of capture held in memory. The
+  report is written owner-only (0600, like the audit log) to a temporary file
+  in the same directory and renamed into place once complete, so a failed
+  write (disk full) fails the run instead of leaving a truncated report with
+  exit status 0, and a symlink to a regular file is replaced rather than
+  followed (if only the final rename fails, the complete report is kept and
+  its path reported). A device or FIFO (`/dev/stdout`) is written to directly;
+  a directory is refused. A new `-db` file is created 0600 too.
+
+- **The ROE scope guard drops an address it cannot evaluate.** A crafted ARP
+  frame with a zero protocol-address length yielded the source "<nil>", which
+  does not parse and so skipped the scope check; ARP now needs a 4-byte IPv4
+  and 6-byte MAC address, and the sensor drops any event whose source or
+  management IP does not parse. The DHCP domain (option 15) and the
+  observation summary are now cleaned of control/bidi characters like every
+  other wire string. A storage error (disk full) now stops the capture at once
+  instead of leaving the sensor blocked until the ROE deadline, and the audit
+  trail records it as `store_error`.
+
 - **Application-layer announcements no longer credit the sender with another
   host's identity.** An mDNS response whose A/AAAA records name only other
   addresses (a Bonjour Sleep Proxy, an mDNS reflector) gives no hostname,

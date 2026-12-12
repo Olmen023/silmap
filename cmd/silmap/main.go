@@ -101,6 +101,12 @@ func run(o options) error {
 		return fmt.Errorf("unknown output format %q (want text, json, md, csv, graph or graphml)", o.format)
 	}
 
+	// Fail on an unwritable -o before a capture that may last hours, not
+	// after it, when the inventory would only live in memory.
+	if err := checkOutWritable(o.outFile); err != nil {
+		return err
+	}
+
 	src, err := buildSource(o.live, o.pcapPath, o.iface)
 	if err != nil {
 		return err
@@ -292,6 +298,14 @@ func buildStore(dbPath string) (store.Store, error) {
 	if dbPath == "" {
 		return store.NewMemory(), nil
 	}
+	// The database holds the inventory: create it owner-only, like the audit
+	// log (SQLite gives its journal the database file's mode). An existing
+	// file keeps its mode; ":memory:" and "file:" URIs are not paths.
+	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
+		if f, err := os.OpenFile(dbPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+			f.Close()
+		}
+	}
 	sq, err := store.OpenSQLite(dbPath)
 	if err != nil {
 		return nil, err
@@ -300,18 +314,123 @@ func buildStore(dbPath string) (store.Store, error) {
 	return sq, nil
 }
 
-// emit writes the inventory in the requested format, to a file or stdout.
+// outDirect reports whether the -o path is an existing non-regular file (a
+// device such as /dev/stdout or /dev/null, a FIFO, a /dev/fd entry), which is
+// written to directly: replacing it by rename would swap the device node for a
+// regular file. A directory is an error. The path is resolved through
+// symlinks, so a link to a regular file still takes the atomic path.
+func outDirect(path string) (bool, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false, nil // absent (or unreadable): the atomic path reports it
+	}
+	if fi.IsDir() {
+		return false, fmt.Errorf("-o %s is a directory", path)
+	}
+	return !fi.Mode().IsRegular(), nil
+}
+
+// checkOutWritable verifies a report can be written to path ("" means
+// stdout) before the capture: a directory is refused, and for a regular or
+// new file a temporary file is created and removed next to it. A device or
+// FIFO is not probed (opening a FIFO for writing blocks until a reader comes).
+func checkOutWritable(path string) error {
+	if path == "" {
+		return nil
+	}
+	if direct, err := outDirect(path); err != nil || direct {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".silmap-report-*")
+	if err != nil {
+		return fmt.Errorf("cannot write the report next to %s: %w", path, err)
+	}
+	name := f.Name()
+	f.Close()
+	return os.Remove(name)
+}
+
+// errWriter remembers the first write error, since the renderers do not all
+// check every write: a full disk must fail the run, not leave a truncated
+// report behind an exit status of 0.
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (e *errWriter) Write(p []byte) (int, error) {
+	if e.err != nil {
+		return 0, e.err
+	}
+	n, err := e.w.Write(p)
+	if err != nil {
+		e.err = err
+	}
+	return n, err
+}
+
+// emit writes the inventory in the requested format, to a file or stdout. A
+// file is written owner-only (it is a sensitive inventory) to a temporary file
+// in the same directory and renamed into place only once complete, so a failed
+// run never leaves a truncated report, and an existing symlink at the path is
+// replaced rather than followed.
 func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict) error {
-	w := io.Writer(os.Stdout)
-	if o.outFile != "" {
-		f, err := os.Create(o.outFile)
+	inv := report.BuildInventory(hosts, queriers, wantedIPs, facts, conflicts)
+	inv.Meta = &meta
+	if o.outFile == "" {
+		ew := &errWriter{w: os.Stdout}
+		if err := report.Render(ew, o.format, inv, hosts, o.summary); err != nil {
+			return err
+		}
+		return ew.err
+	}
+	direct, err := outDirect(o.outFile)
+	if err != nil {
+		return err
+	}
+	if direct {
+		f, err := os.OpenFile(o.outFile, os.O_WRONLY, 0)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		w = f
+		ew := &errWriter{w: f}
+		err = report.Render(ew, o.format, inv, hosts, o.summary)
+		if err == nil {
+			err = ew.err
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fmt.Errorf("writing report %s: %w", o.outFile, err)
+		}
+		return nil
 	}
-	inv := report.BuildInventory(hosts, queriers, wantedIPs, facts, conflicts)
-	inv.Meta = &meta
-	return report.Render(w, o.format, inv, hosts, o.summary)
+	f, err := os.CreateTemp(filepath.Dir(o.outFile), ".silmap-report-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	bw := bufio.NewWriter(f)
+	ew := &errWriter{w: bw}
+	err = report.Render(ew, o.format, inv, hosts, o.summary)
+	if err == nil {
+		err = ew.err
+	}
+	if err == nil {
+		err = bw.Flush()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("writing report %s: %w", o.outFile, err)
+	}
+	// The report is complete: if only the rename fails (Windows: the target
+	// is open in another program or read-only), keep it and say where.
+	if err := os.Rename(tmp, o.outFile); err != nil {
+		return fmt.Errorf("report complete but not moved to %s (kept at %s): %w", o.outFile, tmp, err)
+	}
+	return nil
 }
