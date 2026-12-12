@@ -111,6 +111,16 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **The ROE scope guard drops an address it cannot evaluate.** A crafted ARP
+  frame with a zero protocol-address length yielded the source "<nil>", which
+  does not parse and so skipped the scope check; ARP now needs a 4-byte IPv4
+  and 6-byte MAC address, and the sensor drops any event whose source or
+  management IP does not parse. The DHCP domain (option 15) and the
+  observation summary are now cleaned of control/bidi characters like every
+  other wire string. A storage error (disk full) now stops the capture at once
+  instead of leaving the sensor blocked until the ROE deadline, and the audit
+  trail records it as `store_error`.
+
 - **Application-layer announcements no longer credit the sender with another
   host's identity.** An mDNS response whose A/AAAA records name only other
   addresses (a Bonjour Sleep Proxy, an mDNS reflector) gives no hostname,

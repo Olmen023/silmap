@@ -92,8 +92,19 @@ func safeParse(p Parser, f Frame) (ev *model.Event, matched bool) {
 
 // stopReason maps the context error that ended a capture to an audit reason:
 // a deadline (the ROE time-box or expiry) versus an operator interrupt.
-func stopReason(err error) string {
-	if errors.Is(err, context.DeadlineExceeded) {
+// ErrStoreFailed is the cancellation cause a caller passes (via
+// context.WithCancelCause) when it stops the capture because persisting
+// events failed; the audit trail then records "store_error", not an operator
+// interruption.
+var ErrStoreFailed = errors.New("store failed")
+
+// stopReason names why ctx ended, from its cancellation cause.
+func stopReason(ctx context.Context) string {
+	cause := context.Cause(ctx)
+	switch {
+	case errors.Is(cause, ErrStoreFailed):
+		return "store_error"
+	case errors.Is(cause, context.DeadlineExceeded):
 		return "deadline"
 	}
 	return "interrupted"
@@ -122,7 +133,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			reason = stopReason(ctx.Err())
+			reason = stopReason(ctx)
 			return nil
 		case f, ok := <-s.source.Frames():
 			if !ok {
@@ -138,8 +149,10 @@ func (s *Sensor) Run(ctx context.Context) error {
 				if !matched || ev == nil {
 					continue
 				}
+				// An address that does not parse cannot be checked against
+				// the ROE, so it is dropped rather than let through.
 				if ev.SrcIP != "" {
-					if ip := net.ParseIP(ev.SrcIP); ip != nil && !s.roe.InScope(ip) {
+					if ip := net.ParseIP(ev.SrcIP); ip == nil || !s.roe.InScope(ip) {
 						dropped++
 						continue
 					}
@@ -148,7 +161,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 				// source IP would: an out-of-scope one drops the event, exactly
 				// as it did when it was carried as SrcIP.
 				if ev.MgmtIP != "" {
-					if ip := net.ParseIP(ev.MgmtIP); ip != nil && !s.roe.InScope(ip) {
+					if ip := net.ParseIP(ev.MgmtIP); ip == nil || !s.roe.InScope(ip) {
 						dropped++
 						continue
 					}
@@ -158,7 +171,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 				select {
 				case s.out <- *ev:
 				case <-ctx.Done():
-					reason = stopReason(ctx.Err())
+					reason = stopReason(ctx)
 					return nil
 				}
 			}

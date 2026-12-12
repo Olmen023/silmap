@@ -151,9 +151,19 @@ func run(o options) error {
 
 	corr := core.New(st)
 	errc := make(chan error, 1)
-	go func() { errc <- corr.Consume(s.Events()) }()
+	// A persistence error (disk full) ends Consume; cancel the capture so the
+	// sensor does not block on a channel nobody reads until the ROE deadline.
+	runCtx, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
+	go func() {
+		err := corr.Consume(s.Events())
+		if err != nil {
+			cancelRun(fmt.Errorf("%w: %v", sensor.ErrStoreFailed, err))
+		}
+		errc <- err
+	}()
 
-	if err := s.Run(ctx); err != nil {
+	if err := s.Run(runCtx); err != nil {
 		return err
 	}
 	if err := <-errc; err != nil {
