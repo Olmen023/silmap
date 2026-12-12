@@ -1,10 +1,15 @@
 package sensor
 
 import (
+	"bufio"
+	"encoding/binary"
+	"fmt"
 	"io"
 	"os"
 	"sync"
 
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcapgo"
 )
 
@@ -48,13 +53,34 @@ func (s *PcapFileSource) loop() {
 	}
 	defer f.Close()
 
-	r, err := pcapgo.NewReader(f)
+	br := bufio.NewReader(f)
+	raw, rawOK := headerLinkType(br)
+	r, err := pcapgo.NewReader(br)
 	if err != nil {
 		s.setErr(err)
 		return
 	}
+	// Every parser decodes frames as Ethernet; any other link type (raw IP,
+	// Linux SLL/SLL2, 802.11...) would be misread silently as bogus MACs and
+	// hosts. pcapgo keeps only the low 8 bits of the link type (257 would read
+	// as Ethernet), so check the full field when the header is plain pcap; a
+	// gzip-compressed file falls back on pcapgo's truncated value.
+	lt := uint32(r.LinkType())
+	if rawOK {
+		lt = raw
+	}
+	if lt != uint32(layers.LinkTypeEthernet) {
+		s.setErr(fmt.Errorf("unsupported pcap link type %d: only Ethernet (1) is supported; convert the capture (e.g. editcap -T ether) or capture on one Ethernet interface instead of \"any\"", lt))
+		return
+	}
+	// The file is untrusted: its snaplen bounds the per-record allocation, so
+	// a forged snaplen and incl_len of 0xFFFFFFFF would make pcapgo allocate
+	// 4 GiB for one record. Cap it at libpcap's MAXIMUM_SNAPLEN.
+	if r.Snaplen() > maxPcapSnaplen {
+		r.SetSnaplen(maxPcapSnaplen)
+	}
 	for {
-		data, ci, err := r.ReadPacketData()
+		data, ci, err := readPacket(r)
 		if err == io.EOF {
 			return
 		}
@@ -68,6 +94,40 @@ func (s *PcapFileSource) loop() {
 		case s.ch <- Frame{Iface: s.iface, Data: data, Time: ci.Timestamp}:
 		}
 	}
+}
+
+// headerLinkType reads the link type from a classic pcap file header without
+// consuming it: the low 16 bits of the 32-bit field (the upper bits carry the
+// FCS flag and length, which do not change the frame format the parsers
+// decode). ok is false when the header is not an uncompressed pcap header.
+func headerLinkType(br *bufio.Reader) (lt uint32, ok bool) {
+	h, err := br.Peek(24)
+	if err != nil {
+		return 0, false
+	}
+	for _, order := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
+		switch order.Uint32(h[0:4]) {
+		case 0xa1b2c3d4, 0xa1b23c4d: // microsecond, nanosecond resolution
+			return order.Uint32(h[20:24]) & 0xffff, true
+		}
+	}
+	return 0, false
+}
+
+// maxPcapSnaplen is libpcap's MAXIMUM_SNAPLEN, the largest record a capture
+// file may legitimately hold; larger incl_len values are rejected.
+const maxPcapSnaplen = 262144
+
+// readPacket wraps pcapgo's ReadPacketData and turns a panic into an error. On
+// 32-bit platforms pcapgo converts incl_len to a negative int when its top bit
+// is set, which passes its length checks and panics in make.
+func readPacket(r *pcapgo.Reader) (data []byte, ci gopacket.CaptureInfo, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			data, err = nil, fmt.Errorf("malformed pcap record: %v", p)
+		}
+	}()
+	return r.ReadPacketData()
 }
 
 // Frames implements PacketSource.

@@ -124,7 +124,11 @@ Working passive pipeline. gopacket capture is wired with two backends behind
 the `PacketSource` seam:
 
 - **Offline** (`-pcap`): pure-Go `pcapgo` replay of a capture file. Builds and
-  runs anywhere, including Windows without Npcap.
+  runs anywhere, including Windows without Npcap. Only classic pcap files with
+  Ethernet framing are read: a capture taken with `tcpdump -i any` (Linux
+  SLL/SLL2) or of raw IP is refused rather than misread; capture on one
+  Ethernet interface, or convert it with `editcap -T ether`. Records over
+  256 KiB, libpcap's maximum snap length, are rejected.
 - **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
   (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
 

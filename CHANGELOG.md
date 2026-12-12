@@ -111,6 +111,18 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **Hostile pcap files can no longer force huge allocations or be misread.**
+  The `-pcap` reader trusted the file's own snaplen, so a forged snaplen and
+  `incl_len` of 0xFFFFFFFF made it allocate 4 GiB for one record; the snaplen
+  is now capped at libpcap's 256 KiB maximum and larger records are rejected
+  with an error. Captures whose link type is not Ethernet (raw IP, Linux
+  SLL/SLL2…) were decoded as Ethernet, inventing bogus MACs and hosts; they
+  are now refused with an error naming the real link type, read from the full
+  32-bit header field (pcapgo keeps only 8 bits, so 257 would pass as
+  Ethernet; a gzip-compressed capture still falls back on that value). A malformed record that panics the pcap library
+  (a negative length on 32-bit platforms) is reported as an error instead of
+  crashing the sensor.
+
 - **IP conflicts say when their MACs were seen one after another.** In a
   long capture an address DHCP handed to another device (a phone rotating a
   random MAC) read as bare spoofing. Both backends now keep each (IP, MAC)
