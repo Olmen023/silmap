@@ -82,6 +82,11 @@ the crashing inputs it has found kept as regression seeds.
   *suspect* — at a glance you know which MAC is the standby group and which one
   to scrutinize. *Expected* means the MAC has the reserved virtual format, not
   proof of legitimacy: an attacker can also forge the virtual MAC itself.
+  When the MACs of a non-infrastructure IP were seen one after another (each
+  sighting window disjoint, at least 10 minutes apart) the conflict is still
+  a warning but carries each MAC's window and a note that it may be a DHCP
+  lease reassignment: a passive sensor cannot tell that from the takeover of
+  a quiet host.
 - Output as text, JSON, Markdown or CSV, to stdout or a file. The Markdown
   report is engagement-ready: it leads with a ranked "Priority targets"
   shortlist (DCs, gateways, DHCP/DNS servers, network devices, servers), then
