@@ -711,7 +711,7 @@ func (s *SQLite) AddWantedName(querier, name string) error {
 			    OR (SELECT COUNT(DISTINCT name) FROM wanted_names) < ?)
 			   AND (? = '' OR (SELECT COUNT(*) FROM wanted_names WHERE name=? AND querier != '') < ?)`,
 			querier, name,
-			name, MaxWantedNames,
+			name, wantedNameCap,
 			querier, name, querierCap)
 		if err != nil {
 			return err

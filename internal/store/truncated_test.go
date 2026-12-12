@@ -15,6 +15,7 @@ import (
 // of a stored element (or a known one being upgraded) does not count, and that
 // both backends report the same counts.
 func TestTruncatedCountsEachCap(t *testing.T) {
+	lowerCap(t, &wantedNameCap, 4)
 	lowerCap(t, &querierCap, 4)
 	lowerCap(t, &wantedIPCap, 4)
 	forEachBackend(t, func(t *testing.T, s Store) {
@@ -57,7 +58,7 @@ func TestTruncatedCountsEachCap(t *testing.T) {
 		noErr(t, s.AddOSGuess(id, "F00", 0.5, "sig-over"))
 
 		// Queried names, then queriers per name.
-		for i := 0; i < MaxWantedNames; i++ {
+		for i := 0; i < wantedNameCap; i++ {
 			noErr(t, s.AddWantedName("", fmt.Sprintf("N%05d", i)))
 		}
 		noErr(t, s.AddWantedName("", "N00000")) // duplicate

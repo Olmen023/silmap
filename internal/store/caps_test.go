@@ -13,21 +13,22 @@ import (
 )
 
 // TestWantedNamesCapParity guarantees a flood of distinct queried names stops
-// at MaxWantedNames on both backends: the first names are kept, a new one over
+// at the wanted-name cap on both backends: the first names are kept, a new one over
 // the cap is dropped, and a known name still accepts a new querier.
 func TestWantedNamesCapParity(t *testing.T) {
+	lowerCap(t, &wantedNameCap, 64)
 	forEachBackend(t, func(t *testing.T, s Store) {
-		for i := 0; i < MaxWantedNames; i++ {
+		for i := 0; i < wantedNameCap; i++ {
 			noErr(t, s.AddWantedName("", fmt.Sprintf("N%05d", i)))
 		}
 		noErr(t, s.AddWantedName("10.0.0.9", "OVERFLOW"))
 		noErr(t, s.AddWantedName("10.0.0.9", "N00000")) // known name, new querier
 
 		names := s.WantedNames()
-		if len(names) != MaxWantedNames {
-			t.Fatalf("len(WantedNames) = %d, want %d (capped)", len(names), MaxWantedNames)
+		if len(names) != wantedNameCap {
+			t.Fatalf("len(WantedNames) = %d, want %d (capped)", len(names), wantedNameCap)
 		}
-		if names[0] != "N00000" || names[len(names)-1] != fmt.Sprintf("N%05d", MaxWantedNames-1) {
+		if names[0] != "N00000" || names[len(names)-1] != fmt.Sprintf("N%05d", wantedNameCap-1) {
 			t.Errorf("WantedNames kept %q..%q, want the first names", names[0], names[len(names)-1])
 		}
 		qs := s.WantedQueriers()

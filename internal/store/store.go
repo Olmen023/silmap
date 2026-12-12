@@ -472,7 +472,7 @@ func (m *Memory) AddWantedName(querier, name string) error {
 	}
 	qs := m.wanted[name]
 	if qs == nil {
-		if len(m.wanted) >= MaxWantedNames {
+		if len(m.wanted) >= wantedNameCap {
 			m.trunc[truncWantedNames]++
 			return nil // at the cap: a new name is dropped
 		}
@@ -850,11 +850,13 @@ const (
 // a large range does not crowd out the IPs asked for later.
 const MaxWantedIPs = 65536
 
-// querierCap and wantedIPCap are the caps in force; tests lower them to
-// exercise the limit without tens of thousands of inserts.
+// wantedNameCap, querierCap and wantedIPCap are the caps in force; tests
+// lower them to exercise the limit without thousands of inserts (each one is
+// slow on SQLite under the race detector).
 var (
-	querierCap  = maxQueriersPerName
-	wantedIPCap = MaxWantedIPs
+	wantedNameCap = MaxWantedNames
+	querierCap    = maxQueriersPerName
+	wantedIPCap   = MaxWantedIPs
 )
 
 func addUnique(s []string, v string) []string {
