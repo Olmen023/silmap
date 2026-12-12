@@ -132,6 +132,11 @@ not yet versioned, so changes are grouped under *Unreleased*.
   Values above 153,722,867 minutes (about 292 years) overflowed the time-box
   to a negative or arbitrary duration; the ROE is now rejected with the
   maximum in the error. Any real engagement window is unaffected.
+- **The active sweep skips the broadcast address of IPv4-mapped CIDRs.**
+  An in-scope block written as `::ffff:10.0.0.0/120` kept its 16-byte mask,
+  so the network/broadcast skip missed and `10.0.0.255` was probed. Such
+  blocks are now reduced to their IPv4 form first; a mapped prefix shorter
+  than /96, which holds no IPv4 address, is skipped.
 - **Hostile pcap files can no longer force huge allocations or be misread.**
   The `-pcap` reader trusted the file's own snaplen, so a forged snaplen and
   `incl_len` of 0xFFFFFFFF made it allocate 4 GiB for one record; the snaplen

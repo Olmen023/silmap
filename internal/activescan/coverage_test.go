@@ -199,9 +199,11 @@ func TestSweepUncompiledROESendsNothing(t *testing.T) {
 // --- CIDR edge cases ---------------------------------------------------------
 
 // TestTargetsIgnoresIPv6 checks IPv6 blocks contribute no targets (ARP is
-// IPv4-only) and that a scope made only of IPv6 sweeps nothing.
+// IPv4-only) and that a scope made only of IPv6 sweeps nothing. An
+// IPv4-mapped prefix shorter than /96 holds no IPv4 address and must be
+// skipped too (enumerating it would never terminate).
 func TestTargetsIgnoresIPv6(t *testing.T) {
-	mixed := Targets(roeForCIDRs(t, "fd00::/120", "10.0.0.0/30", "2001:db8::1/128"), 1024)
+	mixed := Targets(roeForCIDRs(t, "fd00::/120", "10.0.0.0/30", "2001:db8::1/128", "::ffff:10.0.0.0/80"), 1024)
 	if len(mixed) != 2 {
 		t.Fatalf("mixed scope = %v, want only the 2 IPv4 hosts", mixed)
 	}

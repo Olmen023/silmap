@@ -85,7 +85,8 @@ const maxEnumerate = 1 << 20
 // Targets returns up to max usable IPv4 host addresses to probe inside the
 // ROE's in-scope CIDRs, de-duplicated. The network and broadcast addresses of
 // each block (for masks shorter than /31) are skipped, and IPv6 CIDRs are
-// ignored because ARP is IPv4-only. When the scope has more usable hosts than
+// ignored because ARP is IPv4-only; an IPv4-mapped block
+// ("::ffff:10.0.0.0/120") is swept as its IPv4 equivalent. When the scope has more usable hosts than
 // max, the targets are sampled evenly across the whole range rather than taken
 // from its bottom, so a capped sweep still covers the full segment instead of
 // only its lowest addresses. The selection is deterministic, so an
@@ -115,6 +116,18 @@ func inScopeHosts(r *roe.ROE) []net.IP {
 		ip, n, err := net.ParseCIDR(cidr)
 		if err != nil || ip.To4() == nil {
 			continue // skip malformed or IPv6 blocks
+		}
+		if len(n.Mask) == net.IPv6len {
+			// An IPv4-mapped block ("::ffff:10.0.0.0/120") carries a 16-byte
+			// mask. Reduce it to its IPv4 form, as net.IPNet.Contains does, so
+			// the network/broadcast skip below sees the real IPv4 mask. A mask
+			// shorter than /96 wipes the ::ffff: marker; such a block holds no
+			// IPv4 address (roe.InScope matches none), so skip it.
+			v4 := n.IP.To4()
+			if v4 == nil {
+				continue
+			}
+			n = &net.IPNet{IP: v4, Mask: n.Mask[12:]}
 		}
 		ones, bits := n.Mask.Size()
 		skipEnds := bits-ones >= 2 // /31 and /32 have no network/broadcast to skip
