@@ -13,10 +13,12 @@ import (
 // The differential fuzzer below drives the same event stream through the
 // correlator into both backends and requires every read-back to match: the
 // in-memory store and SQLite must build the same inventory, whatever the
-// order, timing or mix of events. Each event is decoded from 6 input bytes
+// order, timing or mix of events. Each event is decoded from 8 input bytes
 // over small alphabets, so the fuzzer quickly hits shared IPs and MACs (IP
 // conflicts, sighting windows, out-of-order timestamps, FHRP virtual MACs,
-// VRRP pairs) instead of wandering through distinct values.
+// VRRP pairs) and every infrastructure-fact kind instead of wandering through
+// distinct values. The alphabets are far below the store caps, so the
+// truncation counts are covered by the store's own cap tests, not here.
 
 var (
 	parityProtos = []model.Protocol{
@@ -37,21 +39,28 @@ var (
 	parityNames  = []string{"FILESRV", "wpad", "printer", "DC01", "laptop"}
 	parityHints  = []string{"MSFT 5.0", "android-dhcp-11", "dhcpcd-9.4.1", "udhcp 1.36"}
 	parityTTLs   = []uint8{0, 64, 128, 255}
-	paritySvcs   = []string{"_ipp._tcp", "_airplay._tcp", "20", "1c"}
+	paritySvcs   = []string{"airplay", "afp", "20", "1c"} // as the mDNS/NBT-NS parsers emit them
 	parityDevice = []string{"Macmini8,1", "iPhone14,2", "WS-C2960"}
+	parityDomain = []string{"", "CORP", "LAB"}
+	parityRole   = []string{"", "server", "dc"}
 )
 
-// parityEvent decodes one 6-byte record into an event.
+// parityRecord is the number of input bytes decoded into one event.
+const parityRecord = 8
+
+// parityEvent decodes one parityRecord-byte record into an event.
 func parityEvent(b []byte) model.Event {
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	e := model.Event{
-		Protocol:  parityProtos[int(b[0])%len(parityProtos)],
-		Iface:     "eth0",
-		SrcIP:     parityIPs[int(b[1])%len(parityIPs)],
-		SrcMAC:    parityMACs[int(b[2])%len(parityMACs)],
-		Timestamp: base.Add(time.Duration(b[3]) * time.Minute),
+		Protocol: parityProtos[int(b[0])%len(parityProtos)],
+		Iface:    "eth0",
+		SrcIP:    parityIPs[int(b[1])%len(parityIPs)],
+		SrcMAC:   parityMACs[int(b[2])%len(parityMACs)],
+		// Whole minutes (for the sighting-window gap) plus a sub-second part
+		// with trailing non-zero digits, so the stored precision is exercised.
+		Timestamp: base.Add(time.Duration(b[3])*time.Minute + time.Duration(b[7])*1_000_003),
 	}
-	flags, v := b[4], int(b[5])
+	flags, v, more, w := b[4], int(b[5]), b[6], int(b[7])
 	pick := func(s []string) string { return s[v%len(s)] }
 	if flags&0x01 != 0 {
 		e.Hostname = pick(parityNames)
@@ -70,18 +79,46 @@ func parityEvent(b []byte) model.Event {
 	if flags&0x40 != 0 {
 		// A gateway: for HSRP/VRRP this is the advertised virtual IP.
 		e.Routers = []string{parityIPs[1+v%(len(parityIPs)-1)]}
-		e.Domain, e.Role = "CORP", "server"
 	}
 	if flags&0x80 != 0 {
 		e.Device = pick(parityDevice)
 		e.MgmtIP = parityIPs[1+(v>>2)%(len(parityIPs)-1)]
-		e.DHCPServer = e.MgmtIP
+	}
+	// Domain and role vary independently, empty included, so the first
+	// non-empty value per field must win on both backends.
+	e.Domain = parityDomain[w%len(parityDomain)]
+	e.Role = parityRole[(w/3)%len(parityRole)]
+	infraIP := parityIPs[1+(w>>4)%(len(parityIPs)-1)]
+	if more&0x01 != 0 {
+		e.Resolvers = []string{infraIP}
+	}
+	if more&0x02 != 0 {
+		e.NetDomain = parityDomain[1+w%2]
+	}
+	if more&0x04 != 0 {
+		e.VLAN = uint16(1 + w%3)
+	}
+	if more&0x08 != 0 {
+		e.VLANs = []uint16{10, uint16(20 + w%3)}
+	}
+	if more&0x10 != 0 {
+		e.VTPDomain = parityDomain[1+w%2] + " (revision 1)"
+	}
+	if more&0x20 != 0 {
+		e.STPRoot = parityMACs[1+w%(len(parityMACs)-1)] + " (priority 32768)"
+	}
+	if more&0x40 != 0 {
+		e.Routes = []string{"10.20.0.0/16", "0.0.0.0/0"}[w%2:]
+	}
+	if more&0x80 != 0 {
+		e.DHCPServer = infraIP // not tied to MgmtIP, so mgmt-ip is tested on its own
 	}
 	return e
 }
 
-// paritySnapshot reads everything a report is built from, as JSON so time
-// values compare by instant and the internal host IDs are left out.
+// paritySnapshot reads everything a report is built from, as JSON: times
+// compare by their RFC 3339 text, as the JSON report shows them, and the
+// internal host IDs are left out.
 func paritySnapshot(t *testing.T, s store.Store) string {
 	t.Helper()
 	snap := struct {
@@ -145,16 +182,20 @@ func feed(t *testing.T, s store.Store, events []model.Event) {
 
 func FuzzBackendParity(f *testing.F) {
 	// An IP held by one MAC, then by another after a quiet gap (sequential).
-	f.Add([]byte{0, 1, 1, 0, 0, 0, 0, 1, 1, 5, 0, 0, 0, 1, 2, 40, 0, 0})
+	f.Add([]byte{0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 5, 0, 0, 0, 0, 0, 1, 2, 40, 0, 0, 0, 0})
 	// The same IP claimed by two MACs at once, plus an HSRP virtual gateway.
-	f.Add([]byte{0, 4, 1, 3, 0, 0, 0, 4, 2, 4, 0, 0, 7, 4, 3, 5, 0x40, 3})
+	f.Add([]byte{0, 4, 1, 3, 0, 0, 0, 0, 0, 4, 2, 4, 0, 0, 0, 0, 7, 4, 3, 5, 0x40, 3, 0, 4})
 	// Out-of-order timestamps, names, OS hints, queries and device facts.
-	f.Add([]byte{2, 2, 6, 90, 0xff, 1, 3, 3, 5, 10, 0x27, 2, 1, 2, 6, 2, 0x8d, 4})
+	f.Add([]byte{2, 2, 6, 90, 0xff, 1, 0, 7, 3, 3, 5, 10, 0x27, 2, 0, 200, 1, 2, 6, 2, 0x8d, 4, 0, 13})
 	// VRRP advertisements for one VIP from two nodes, then both claim it.
-	f.Add([]byte{6, 1, 1, 0, 0x40, 3, 6, 2, 2, 0, 0x40, 3, 0, 4, 1, 1, 0, 0, 0, 4, 2, 2, 0, 0})
+	f.Add([]byte{6, 1, 1, 0, 0x40, 3, 0, 0, 6, 2, 2, 0, 0x40, 3, 0, 0, 0, 4, 1, 1, 0, 0, 0, 0, 0, 4, 2, 2, 0, 0, 0, 0})
+
+	// Every infrastructure-fact kind, a management IP on its own, then a
+	// quiet-gap conflict on that IP (mgmt-ip alone must keep it contested).
+	f.Add([]byte{8, 0, 1, 0, 0x80, 0, 0x7f, 0x30, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 2, 60, 0, 0, 0, 0})
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		const rec, maxEvents = 6, 64
+		const rec, maxEvents = parityRecord, 64
 		var events []model.Event
 		for i := 0; i+rec <= len(data) && len(events) < maxEvents; i += rec {
 			events = append(events, parityEvent(data[i:i+rec]))
