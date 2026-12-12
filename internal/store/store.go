@@ -119,6 +119,11 @@ CREATE TABLE IF NOT EXISTS vrrp_vips (
     ip TEXT NOT NULL, mac TEXT NOT NULL,
     UNIQUE(ip, mac)
 );
+-- UpsertHost looks a host up by mac, or by ip when the MAC is unknown;
+-- AddWantedName checks whether a name is already known.
+CREATE INDEX IF NOT EXISTS hosts_mac ON hosts(mac);
+CREATE INDEX IF NOT EXISTS hosts_ip ON hosts(ip);
+CREATE INDEX IF NOT EXISTS wanted_names_name ON wanted_names(name);
 `
 
 // Store persists raw observations and the derived host graph.
@@ -218,8 +223,11 @@ func conflictsFrom(bindings map[string]map[string]bool, vrrp map[string]map[stri
 
 // Memory is an in-memory Store, used when no engagement DB file is given.
 type Memory struct {
-	mu       sync.Mutex
-	obs      []model.Event
+	mu sync.Mutex
+	// bindings is every (source IP → source MACs) pair seen in an observation
+	// with both set: all Conflicts needs from the log, so the events themselves
+	// are not kept (they would grow by the whole event on every packet).
+	bindings map[string]map[string]bool
 	byKey    map[string]*model.Host
 	byID     map[int64]*model.Host
 	wanted   map[string]map[string]bool // queried name → set of querier IPs
@@ -240,6 +248,7 @@ var _ Store = (*Memory)(nil)
 // NewMemory returns an empty in-memory store.
 func NewMemory() *Memory {
 	return &Memory{
+		bindings: map[string]map[string]bool{},
 		byKey:    map[string]*model.Host{},
 		byID:     map[int64]*model.Host{},
 		wanted:   map[string]map[string]bool{},
@@ -273,18 +282,25 @@ func vrrpPairs(e model.Event) [][2]string {
 	return out
 }
 
-// AddWantedName records that querier asked for name.
+// AddWantedName records that querier asked for name. Bounded: a NEW name is
+// dropped once MaxWantedNames distinct names are held, and a NEW querier of a
+// name once it already has maxQueriersPerName (first come, first kept).
 func (m *Memory) AddWantedName(querier, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if name == "" {
 		return nil
 	}
-	if m.wanted[name] == nil {
-		m.wanted[name] = map[string]bool{}
+	qs := m.wanted[name]
+	if qs == nil {
+		if len(m.wanted) >= MaxWantedNames {
+			return nil // at the cap: a new name is dropped
+		}
+		qs = map[string]bool{}
+		m.wanted[name] = qs
 	}
-	if querier != "" {
-		m.wanted[name][querier] = true
+	if querier != "" && !qs[querier] && len(qs) < querierCap {
+		qs[querier] = true
 	}
 	return nil
 }
@@ -318,11 +334,12 @@ func (m *Memory) WantedQueriers() map[string][]string {
 	return out
 }
 
-// AddWantedIP records an IP that was ARP-requested.
+// AddWantedIP records an IP that was ARP-requested. A NEW IP is dropped once
+// MaxWantedIPs distinct IPs are held.
 func (m *Memory) AddWantedIP(ip string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ip != "" {
+	if ip != "" && (m.wantedIP[ip] || len(m.wantedIP) < wantedIPCap) {
 		m.wantedIP[ip] = true
 	}
 	return nil
@@ -399,11 +416,17 @@ func identityKey(ip, mac string) string {
 	return "i:" + ip
 }
 
-// SaveObservation appends an event to the append-only log.
+// SaveObservation records what Conflicts needs from an event: its (source IP,
+// source MAC) binding when both are set, and its VRRP (VIP, MAC) pairs.
 func (m *Memory) SaveObservation(e model.Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.obs = append(m.obs, e)
+	if e.SrcIP != "" && e.SrcMAC != "" {
+		if m.bindings[e.SrcIP] == nil {
+			m.bindings[e.SrcIP] = map[string]bool{}
+		}
+		m.bindings[e.SrcIP][e.SrcMAC] = true
+	}
 	for _, p := range vrrpPairs(e) {
 		vip, mac := p[0], p[1]
 		if m.vrrp[vip][mac] || m.nvrrp >= MaxFactsPerKind {
@@ -470,7 +493,8 @@ func (m *Memory) AddService(hostID int64, _ model.Protocol, name string) error {
 // AddOSGuess records an OS family inference from one signal and recomputes the
 // winning family. Distinct signals that agree on a family corroborate it
 // (noisy-OR); the highest corroborated confidence wins. The signal keeps the
-// best confidence seen for that (family, signal) pair.
+// best confidence seen for that (family, signal) pair. Families and signals
+// per host are capped at maxOSFamilies and maxOSSignals.
 func (m *Memory) AddOSGuess(hostID int64, family string, confidence float64, signal string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -485,8 +509,14 @@ func (m *Memory) AddOSGuess(hostID int64, family string, confidence float64, sig
 	}
 	sigs := fams[family]
 	if sigs == nil {
+		if len(fams) >= maxOSFamilies {
+			return nil // at the cap: a new family is dropped
+		}
 		sigs = map[string]float64{}
 		fams[family] = sigs
+	}
+	if _, seen := sigs[signal]; !seen && len(sigs) >= maxOSSignals {
+		return nil // at the cap: a new signal is dropped
 	}
 	if confidence > sigs[signal] {
 		sigs[signal] = confidence
@@ -540,21 +570,11 @@ func (m *Memory) AddSource(hostID int64, proto string) error {
 	return nil
 }
 
-// Conflicts reports IPs bound to more than one MAC across the observation log.
+// Conflicts reports IPs bound to more than one MAC across the observations.
 func (m *Memory) Conflicts() []IPConflict {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	bindings := map[string]map[string]bool{}
-	for _, e := range m.obs {
-		if e.SrcIP == "" || e.SrcMAC == "" {
-			continue
-		}
-		if bindings[e.SrcIP] == nil {
-			bindings[e.SrcIP] = map[string]bool{}
-		}
-		bindings[e.SrcIP][e.SrcMAC] = true
-	}
-	return conflictsFrom(bindings, m.vrrp)
+	return conflictsFrom(m.bindings, m.vrrp)
 }
 
 // Hosts returns a snapshot of discovered hosts, sorted by IP then MAC.
@@ -595,6 +615,39 @@ const maxPerHost = 64
 // or the database without limit. Well above what a real segment advertises.
 // Exported so writers (core) can stop at the cap instead of amplifying writes.
 const MaxFactsPerKind = 256
+
+// maxOSFamilies and maxOSSignals bound the OS guesses kept per host: distinct
+// families, and distinct signals per family. fingerprint.OS accepts any hint
+// (every distinct DHCP vendor class is a new signal), so without a cap a host
+// could grow them, and the recomputation on each add, without limit. A new
+// family or signal over the cap is dropped (first come, first kept); a known
+// one still keeps its best confidence. Far above what one real host shows.
+const (
+	maxOSFamilies = 16
+	maxOSSignals  = 16
+)
+
+// MaxWantedNames bounds the distinct names queried over LLMNR/NBT-NS, and
+// maxQueriersPerName the distinct hosts recorded as asking for one name, so a
+// query flood cannot grow memory or the database without limit. A new name or
+// querier over the cap is dropped. Well above a real segment.
+const (
+	MaxWantedNames     = 4096
+	maxQueriersPerName = 256 // a corporate segment's hosts all asking for "wpad"
+)
+
+// MaxWantedIPs bounds the distinct ARP-requested (who-has) IPs kept, so an ARP
+// sweep of a large range cannot grow memory or the database without limit; a
+// new IP over the cap is dropped. Covers a full /16, so a legitimate sweep of
+// a large range does not crowd out the IPs asked for later.
+const MaxWantedIPs = 65536
+
+// querierCap and wantedIPCap are the caps in force; tests lower them to
+// exercise the limit without tens of thousands of inserts.
+var (
+	querierCap  = maxQueriersPerName
+	wantedIPCap = MaxWantedIPs
+)
 
 func addUnique(s []string, v string) []string {
 	if v == "" {

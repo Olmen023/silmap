@@ -42,6 +42,20 @@ func OpenSQLite(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("database %s uses an older silmap schema (%s); use a new -db file", path, problem)
 	}
+	// Only now that the file is accepted (a refused one stays untouched): WAL
+	// makes each insert an append instead of a rollback-journal rewrite, and
+	// synchronous=NORMAL is the safe setting for it (a crash loses at most the
+	// last transactions, never corrupts the file). journal_mode is persistent
+	// and answers with a row; an in-memory database keeps "memory", no error.
+	var mode string
+	if err := db.QueryRow(`PRAGMA journal_mode=WAL`).Scan(&mode); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`PRAGMA synchronous=NORMAL`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(Schema); err != nil {
 		db.Close()
 		return nil, err
@@ -167,7 +181,15 @@ func queryStrings(db *sql.DB, q string, args ...any) ([]string, error) {
 }
 
 // Close closes the database.
-func (s *SQLite) Close() error { return s.db.Close() }
+// Close checkpoints the write-ahead log into the database and leaves it in
+// rollback-journal mode, so the closed file is self-contained: a copy of the
+// .db alone (as evidence) holds everything, and it opens on read-only media.
+// Both steps are best effort; the close error is what is returned.
+func (s *SQLite) Close() error {
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	_, _ = s.db.Exec(`PRAGMA journal_mode=DELETE`)
+	return s.db.Close()
+}
 
 func ts(t time.Time) string { return t.Format(time.RFC3339Nano) }
 
@@ -272,23 +294,48 @@ func (s *SQLite) AddService(hostID int64, proto model.Protocol, name string) err
 // AddOSGuess records an OS family inference with its confidence. A repeated
 // (host, family, signal) keeps the highest confidence seen, matching the
 // in-memory store (UPSERT, SQLite >= 3.24, bundled by modernc.org/sqlite).
+// Like the in-memory store, a NEW family is dropped once the host holds
+// maxOSFamilies, and a NEW signal once its family holds maxOSSignals; a known
+// (family, signal) passes the guard and still upgrades its confidence.
 func (s *SQLite) AddOSGuess(hostID int64, family string, confidence float64, signal string) error {
 	if family == "" {
 		return nil
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO os_guesses(host_id,family,confidence,signal) VALUES(?,?,?,?)
+		`INSERT INTO os_guesses(host_id,family,confidence,signal)
+		 SELECT ?,?,?,? WHERE
+		   (EXISTS(SELECT 1 FROM os_guesses WHERE host_id=? AND family=?)
+		    OR (SELECT COUNT(DISTINCT family) FROM os_guesses WHERE host_id=?) < ?)
+		   AND (EXISTS(SELECT 1 FROM os_guesses WHERE host_id=? AND family=? AND signal=?)
+		    OR (SELECT COUNT(*) FROM os_guesses WHERE host_id=? AND family=?) < ?)
 		 ON CONFLICT(host_id,family,signal) DO UPDATE SET confidence = MAX(confidence, excluded.confidence)`,
-		hostID, family, confidence, signal)
+		hostID, family, confidence, signal,
+		hostID, family,
+		hostID, maxOSFamilies,
+		hostID, family, signal,
+		hostID, family, maxOSSignals)
 	return err
 }
 
-// AddDomainRel records the host's domain and/or role.
+// AddDomainRel records the host's domain and/or role, first non-empty of each
+// wins as in the in-memory store. Only a value the host still lacks is stored,
+// so a host holds at most two rows however many (domain, role) pairs a flood
+// announces; Hosts reads them in arrival order.
 func (s *SQLite) AddDomainRel(hostID int64, domain, role string) error {
 	if domain == "" && role == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO domain_rels(host_id,domain,role) VALUES(?,?,?)`, hostID, domain, role)
+	_, err := s.db.Exec(
+		`INSERT OR IGNORE INTO domain_rels(host_id,domain,role)
+		 SELECT ?, d, r FROM (SELECT
+		   CASE WHEN ? != '' AND NOT EXISTS(SELECT 1 FROM domain_rels WHERE host_id=? AND domain != '')
+		        THEN ? ELSE '' END AS d,
+		   CASE WHEN ? != '' AND NOT EXISTS(SELECT 1 FROM domain_rels WHERE host_id=? AND role != '')
+		        THEN ? ELSE '' END AS r)
+		 WHERE d != '' OR r != ''`,
+		hostID,
+		domain, hostID, domain,
+		role, hostID, role)
 	return err
 }
 
@@ -319,21 +366,36 @@ func (s *SQLite) AddSource(hostID int64, proto string) error {
 	return err
 }
 
-// AddWantedName records that querier asked for name.
+// AddWantedName records that querier asked for name. Bounded like the
+// in-memory store: a NEW name is dropped once MaxWantedNames distinct names
+// are stored, and a NEW querier once the name has maxQueriersPerName (the
+// unknown-querier "" row does not count). UNIQUE(querier,name) dedupes.
 func (s *SQLite) AddWantedName(querier, name string) error {
 	if name == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO wanted_names(querier,name) VALUES(?,?)`, querier, name)
+	_, err := s.db.Exec(
+		`INSERT OR IGNORE INTO wanted_names(querier,name)
+		 SELECT ?,? WHERE
+		   (EXISTS(SELECT 1 FROM wanted_names WHERE name=?)
+		    OR (SELECT COUNT(DISTINCT name) FROM wanted_names) < ?)
+		   AND (? = '' OR (SELECT COUNT(*) FROM wanted_names WHERE name=? AND querier != '') < ?)`,
+		querier, name,
+		name, MaxWantedNames,
+		querier, name, querierCap)
 	return err
 }
 
-// AddWantedIP records an ARP-requested IP.
+// AddWantedIP records an ARP-requested IP; a NEW one is dropped once
+// MaxWantedIPs are stored (OR IGNORE dedupes a known one).
 func (s *SQLite) AddWantedIP(ip string) error {
 	if ip == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO wanted_ips(ip) VALUES(?)`, ip)
+	_, err := s.db.Exec(
+		`INSERT OR IGNORE INTO wanted_ips(ip)
+		 SELECT ? WHERE (SELECT COUNT(*) FROM wanted_ips) < ?`,
+		ip, wantedIPCap)
 	return err
 }
 
@@ -489,17 +551,20 @@ func (s *SQLite) Hosts() []model.Host {
 	}
 	rows.Close()
 
-	s.attach(`SELECT host_id,name FROM hostnames`, func(id int64, v string) {
+	// ORDER BY rowid (rows are never deleted, so it is arrival order) keeps each
+	// list in the order the values were first recorded, like the in-memory
+	// store: Hostnames[0] is the first name announced, not the first by index.
+	s.attach(`SELECT host_id,name FROM hostnames ORDER BY rowid`, func(id int64, v string) {
 		if h := hosts[id]; h != nil {
 			h.Hostnames = addUnique(h.Hostnames, v)
 		}
 	})
-	s.attach(`SELECT host_id,name FROM services`, func(id int64, v string) {
+	s.attach(`SELECT host_id,name FROM services ORDER BY rowid`, func(id int64, v string) {
 		if h := hosts[id]; h != nil {
 			h.Services = addUnique(h.Services, v)
 		}
 	})
-	s.attach(`SELECT host_id,protocol FROM host_sources`, func(id int64, v string) {
+	s.attach(`SELECT host_id,protocol FROM host_sources ORDER BY rowid`, func(id int64, v string) {
 		if h := hosts[id]; h != nil {
 			h.Sources = addUnique(h.Sources, v)
 		}
@@ -534,7 +599,7 @@ func (s *SQLite) Hosts() []model.Host {
 		}
 	}
 
-	if dr, err := s.db.Query(`SELECT host_id,domain,role FROM domain_rels`); err == nil {
+	if dr, err := s.db.Query(`SELECT host_id,domain,role FROM domain_rels ORDER BY rowid`); err == nil {
 		for dr.Next() {
 			var id int64
 			var dom, role string

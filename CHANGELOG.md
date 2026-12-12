@@ -111,6 +111,18 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **The store no longer grows without limit on hostile traffic, and both
+  backends agree on order.** The in-memory store keeps only the (source IP,
+  MAC) bindings IP-conflict detection needs instead of every event. Both
+  backends now cap, first come first kept: OS guesses at 16 families per host
+  and 16 signals per family, queried LLMNR/NBT-NS names at 4096 with 256
+  queriers each, and ARP-requested IPs at 65536 (a /16). SQLite stores at most the first
+  domain and the first role per host (one row per announced pair before),
+  returns hostnames, services and sources in arrival order (`Hostnames[0]` is
+  the first name announced, as in memory), indexes `hosts(mac)`, `hosts(ip)`
+  and `wanted_names(name)`, and opens in WAL mode with `synchronous=NORMAL`; on close it checkpoints
+  the log and returns to rollback-journal mode, so the `.db` file alone is
+  complete evidence. SIGTERM now stops a run cleanly, like Ctrl-C.
 - **LLMNR reverse lookups and VRRP failovers no longer raise false findings.**
   A Windows reverse lookup over LLMNR (`*.in-addr.arpa` / `*.ip6.arpa`, any
   case, with or without the trailing dot) is no longer a queried name (no
