@@ -278,7 +278,7 @@ func TestDiscoveryMgmtIPNoFalseConflict(t *testing.T) {
 		t.Errorf("SVI host IP = %q, want 10.0.0.3", h.IP)
 	}
 
-	inv := report.BuildInventory(st.Hosts(), st.WantedQueriers(), st.WantedIPs(), st.NetFacts(), st.Conflicts())
+	inv := report.BuildInventory(st.Hosts(), st.WantedQueriers(), st.WantedIPs(), st.NetFacts(), st.Conflicts(), st.Truncated())
 	if len(inv.MgmtIPs) != 1 || inv.MgmtIPs[0] != (report.MgmtAddr{IP: "10.0.0.3", Device: "sw-core"}) {
 		t.Errorf("inventory mgmt IPs = %+v, want [{10.0.0.3 sw-core}]", inv.MgmtIPs)
 	}

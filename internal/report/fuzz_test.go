@@ -170,7 +170,7 @@ func fuzzInventory(v string) ([]model.Host, Inventory, string) {
 		{Kind: "route", Value: v},
 	}
 	conflicts := []store.IPConflict{{IP: fuzzIPB, MACs: []string{fuzzMACB, "aa:bb:cc:00:00:66"}}}
-	return hosts, BuildInventory(hosts, queriers, []string{"10.0.0.99"}, facts, conflicts), q
+	return hosts, BuildInventory(hosts, queriers, []string{"10.0.0.99"}, facts, conflicts, nil), q
 }
 
 // structureVaries reports whether v legitimately changes the report structure

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver (no cgo), registers "sqlite"
@@ -15,9 +16,97 @@ import (
 // pure-Go modernc.org/sqlite driver so it builds and runs without cgo.
 type SQLite struct {
 	db *sql.DB
+
+	mu sync.Mutex
+	// trunc counts the new elements each cap dropped (Store.Truncated). The caps
+	// are enforced inside the INSERT … SELECT … WHERE statements, so a refused
+	// element shows as an INSERT that changed no row and was not already stored
+	// (a duplicate is not a drop; see insertCapped). The counter lives in process
+	// memory, not in the database: it covers this run only, and a reopened
+	// database starts again at zero (its earlier drops are not recorded).
+	trunc map[string]int
+	// readErr is the first error a read hit (Store.ReadErr).
+	readErr error
 }
 
 var _ Store = (*SQLite)(nil)
+
+// Truncated returns how many new elements each cap dropped in this process
+// (nil if none).
+func (s *SQLite) Truncated() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return copyCounts(s.trunc)
+}
+
+// ReadErr returns the first error a read (Query, Scan or row iteration) hit.
+func (s *SQLite) ReadErr() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readErr
+}
+
+func (s *SQLite) drop(key string) {
+	s.mu.Lock()
+	s.trunc[key]++
+	s.mu.Unlock()
+}
+
+func (s *SQLite) noteRead(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.readErr == nil {
+		s.readErr = err
+	}
+	s.mu.Unlock()
+}
+
+// each runs a read query and calls scan on every row. A Query, Scan or
+// iteration error is recorded for ReadErr instead of being lost; a row whose
+// scan fails is skipped. The rows are closed before each returns (one open
+// connection: a nested query would block).
+func (s *SQLite) each(q string, scan func(*sql.Rows) error, args ...any) {
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		s.noteRead(err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		s.noteRead(scan(rows))
+	}
+	s.noteRead(rows.Err())
+}
+
+// changed reports whether an Exec changed at least one row.
+func changed(res sql.Result) (bool, error) {
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// insertCapped runs a capped INSERT OR IGNORE. When it changes no row, the
+// element was either already stored (a duplicate, OR IGNORE) or refused by the
+// cap: exists (a SELECT EXISTS(…) query) tells them apart, and only a refusal
+// counts one drop against key. The extra query runs only on a no-op insert.
+func (s *SQLite) insertCapped(key, insert string, args []any, exists string, existsArgs ...any) error {
+	res, err := s.db.Exec(insert, args...)
+	if err != nil {
+		return err
+	}
+	if ok, err := changed(res); ok || err != nil {
+		return err
+	}
+	var dup bool
+	if err := s.db.QueryRow(exists, existsArgs...).Scan(&dup); err != nil {
+		return err
+	}
+	if !dup {
+		s.drop(key)
+	}
+	return nil
+}
 
 // OpenSQLite opens (creating if needed) the engagement database at path and
 // applies the schema. A database written by an older silmap version whose
@@ -60,7 +149,7 @@ func OpenSQLite(path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
-	return &SQLite{db: db}, nil
+	return &SQLite{db: db, trunc: map[string]int{}}, nil
 }
 
 // schemaRequirement is a table shape the current Schema guarantees but that an
@@ -207,10 +296,11 @@ func (s *SQLite) SaveObservation(e model.Event) error {
 	// (VIP, sender MAC) pairs Conflicts needs are kept apart, bounded in total
 	// at MaxFactsPerKind like the in-memory store.
 	for _, p := range vrrpPairs(e) {
-		if _, err := s.db.Exec(
+		if err := s.insertCapped(truncVRRPPairs,
 			`INSERT OR IGNORE INTO vrrp_vips(ip,mac)
 			 SELECT ?,? WHERE (SELECT COUNT(*) FROM vrrp_vips) < ?`,
-			p[0], p[1], MaxFactsPerKind); err != nil {
+			[]any{p[0], p[1], MaxFactsPerKind},
+			`SELECT EXISTS(SELECT 1 FROM vrrp_vips WHERE ip=? AND mac=?)`, p[0], p[1]); err != nil {
 			return err
 		}
 	}
@@ -270,11 +360,11 @@ func (s *SQLite) AddHostname(hostID int64, name string) error {
 	// input (many distinct hostnames announced for one host) cannot grow the
 	// on-disk DB without bound. UNIQUE(host_id,name) makes OR IGNORE dedupe; the
 	// count guard bounds the distinct total at maxPerHost.
-	_, err := s.db.Exec(
+	return s.insertCapped(truncHostNames,
 		`INSERT OR IGNORE INTO hostnames(host_id,name)
 		 SELECT ?,? WHERE (SELECT COUNT(*) FROM hostnames WHERE host_id=?) < ?`,
-		hostID, name, hostID, maxPerHost)
-	return err
+		[]any{hostID, name, hostID, maxPerHost},
+		`SELECT EXISTS(SELECT 1 FROM hostnames WHERE host_id=? AND name=?)`, hostID, name)
 }
 
 // AddService records a service a host offers.
@@ -284,11 +374,15 @@ func (s *SQLite) AddService(hostID int64, proto model.Protocol, name string) err
 	}
 	// Bounded per host at write time (as hostnames are) so a flood of crafted
 	// distinct services cannot grow the DB without bound.
-	_, err := s.db.Exec(
+	// The duplicate check ignores the protocol: Hosts merges services by name
+	// (as the in-memory store keeps them), so a name already held under another
+	// protocol is not lost from the report and is not counted as a drop.
+	return s.insertCapped(truncHostServices,
 		`INSERT OR IGNORE INTO services(host_id,protocol,name)
-		 SELECT ?,?,? WHERE (SELECT COUNT(*) FROM services WHERE host_id=?) < ?`,
-		hostID, string(proto), name, hostID, maxPerHost)
-	return err
+		 SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM services WHERE host_id=? AND name=?)
+		    OR (SELECT COUNT(DISTINCT name) FROM services WHERE host_id=?) < ?`,
+		[]any{hostID, string(proto), name, hostID, name, hostID, maxPerHost},
+		`SELECT EXISTS(SELECT 1 FROM services WHERE host_id=? AND name=?)`, hostID, name)
 }
 
 // AddOSGuess records an OS family inference with its confidence. A repeated
@@ -301,7 +395,7 @@ func (s *SQLite) AddOSGuess(hostID int64, family string, confidence float64, sig
 	if family == "" {
 		return nil
 	}
-	_, err := s.db.Exec(
+	res, err := s.db.Exec(
 		`INSERT INTO os_guesses(host_id,family,confidence,signal)
 		 SELECT ?,?,?,? WHERE
 		   (EXISTS(SELECT 1 FROM os_guesses WHERE host_id=? AND family=?)
@@ -314,7 +408,26 @@ func (s *SQLite) AddOSGuess(hostID int64, family string, confidence float64, sig
 		hostID, maxOSFamilies,
 		hostID, family, signal,
 		hostID, family, maxOSSignals)
-	return err
+	if err != nil {
+		return err
+	}
+	// A known (family, signal) always passes the guard and the upsert changes
+	// its row, so no changed row means a cap refused it: the signal cap when
+	// the family is already held, else the family cap.
+	if ok, err := changed(res); ok || err != nil {
+		return err
+	}
+	var famKnown bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM os_guesses WHERE host_id=? AND family=?)`,
+		hostID, family).Scan(&famKnown); err != nil {
+		return err
+	}
+	if famKnown {
+		s.drop(truncOSSignals)
+	} else {
+		s.drop(truncOSFamilies)
+	}
+	return nil
 }
 
 // AddDomainRel records the host's domain and/or role, first non-empty of each
@@ -374,7 +487,7 @@ func (s *SQLite) AddWantedName(querier, name string) error {
 	if name == "" {
 		return nil
 	}
-	_, err := s.db.Exec(
+	res, err := s.db.Exec(
 		`INSERT OR IGNORE INTO wanted_names(querier,name)
 		 SELECT ?,? WHERE
 		   (EXISTS(SELECT 1 FROM wanted_names WHERE name=?)
@@ -383,7 +496,29 @@ func (s *SQLite) AddWantedName(querier, name string) error {
 		querier, name,
 		name, MaxWantedNames,
 		querier, name, querierCap)
-	return err
+	if err != nil {
+		return err
+	}
+	if ok, err := changed(res); ok || err != nil {
+		return err
+	}
+	// No row changed: a duplicate (querier, name), a new name refused by the
+	// name cap, or a new querier of a known name refused by the querier cap.
+	var nameKnown, rowKnown bool
+	if err := s.db.QueryRow(
+		`SELECT EXISTS(SELECT 1 FROM wanted_names WHERE name=?),
+		        EXISTS(SELECT 1 FROM wanted_names WHERE querier=? AND name=?)`,
+		name, querier, name).Scan(&nameKnown, &rowKnown); err != nil {
+		return err
+	}
+	switch {
+	case rowKnown:
+	case !nameKnown:
+		s.drop(truncWantedNames)
+	default:
+		s.drop(truncWantedQueriers)
+	}
+	return nil
 }
 
 // AddWantedIP records an ARP-requested IP; a NEW one is dropped once
@@ -392,27 +527,24 @@ func (s *SQLite) AddWantedIP(ip string) error {
 	if ip == "" {
 		return nil
 	}
-	_, err := s.db.Exec(
+	return s.insertCapped(truncWantedIPs,
 		`INSERT OR IGNORE INTO wanted_ips(ip)
 		 SELECT ? WHERE (SELECT COUNT(*) FROM wanted_ips) < ?`,
-		ip, wantedIPCap)
-	return err
+		[]any{ip, wantedIPCap},
+		`SELECT EXISTS(SELECT 1 FROM wanted_ips WHERE ip=?)`, ip)
 }
 
 // WantedIPs returns the ARP-requested IPs, sorted.
 func (s *SQLite) WantedIPs() []string {
-	rows, err := s.db.Query(`SELECT ip FROM wanted_ips ORDER BY ip`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
 	var out []string
-	for rows.Next() {
+	s.each(`SELECT ip FROM wanted_ips ORDER BY ip`, func(r *sql.Rows) error {
 		var ip string
-		if rows.Scan(&ip) == nil {
-			out = append(out, ip)
+		if err := r.Scan(&ip); err != nil {
+			return err
 		}
-	}
+		out = append(out, ip)
+		return nil
+	})
 	return out
 }
 
@@ -425,97 +557,73 @@ func (s *SQLite) AddNetFact(kind, value string) error {
 	if kind == "" || value == "" {
 		return nil
 	}
-	_, err := s.db.Exec(
+	return s.insertCapped(truncFactKey(kind),
 		`INSERT OR IGNORE INTO net_facts(kind,value)
 		 SELECT ?,? WHERE (SELECT COUNT(*) FROM net_facts WHERE kind=?) < ?`,
-		kind, value, kind, MaxFactsPerKind)
-	return err
+		[]any{kind, value, kind, MaxFactsPerKind},
+		`SELECT EXISTS(SELECT 1 FROM net_facts WHERE kind=? AND value=?)`, kind, value)
 }
 
 // NetFacts returns the infrastructure facts, sorted by kind then value.
 func (s *SQLite) NetFacts() []NetFact {
-	rows, err := s.db.Query(`SELECT kind,value FROM net_facts ORDER BY kind, value`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
 	var out []NetFact
-	for rows.Next() {
+	s.each(`SELECT kind,value FROM net_facts ORDER BY kind, value`, func(r *sql.Rows) error {
 		var f NetFact
-		if rows.Scan(&f.Kind, &f.Value) == nil {
-			out = append(out, f)
+		if err := r.Scan(&f.Kind, &f.Value); err != nil {
+			return err
 		}
-	}
+		out = append(out, f)
+		return nil
+	})
 	return out
 }
 
 // Conflicts reports IPs bound to more than one MAC across the observation log.
 func (s *SQLite) Conflicts() []IPConflict {
-	rows, err := s.db.Query(
-		`SELECT DISTINCT src_ip, src_mac FROM observations
-		 WHERE src_ip != '' AND src_mac != ''`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	bindings := map[string]map[string]bool{}
-	for rows.Next() {
-		var ip, mac string
-		if rows.Scan(&ip, &mac) == nil {
-			if bindings[ip] == nil {
-				bindings[ip] = map[string]bool{}
-			}
-			bindings[ip][mac] = true
-		}
-	}
-	rows.Close() // one open connection: close before the next query
-	vrrp := map[string]map[string]bool{}
-	if vr, err := s.db.Query(`SELECT ip, mac FROM vrrp_vips`); err == nil {
-		for vr.Next() {
+	// pairs reads a two-column (ip, mac) query into a set per IP.
+	pairs := func(q string) map[string]map[string]bool {
+		set := map[string]map[string]bool{}
+		s.each(q, func(r *sql.Rows) error {
 			var ip, mac string
-			if vr.Scan(&ip, &mac) == nil {
-				if vrrp[ip] == nil {
-					vrrp[ip] = map[string]bool{}
-				}
-				vrrp[ip][mac] = true
+			if err := r.Scan(&ip, &mac); err != nil {
+				return err
 			}
-		}
-		vr.Close()
+			if set[ip] == nil {
+				set[ip] = map[string]bool{}
+			}
+			set[ip][mac] = true
+			return nil
+		})
+		return set
 	}
+	bindings := pairs(`SELECT DISTINCT src_ip, src_mac FROM observations
+		 WHERE src_ip != '' AND src_mac != ''`)
+	vrrp := pairs(`SELECT ip, mac FROM vrrp_vips`)
 	return conflictsFrom(bindings, vrrp)
 }
 
 // WantedNames returns the distinct queried names, sorted.
 func (s *SQLite) WantedNames() []string {
-	rows, err := s.db.Query(`SELECT DISTINCT name FROM wanted_names ORDER BY name`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
 	var out []string
-	for rows.Next() {
+	s.each(`SELECT DISTINCT name FROM wanted_names ORDER BY name`, func(r *sql.Rows) error {
 		var n string
-		if rows.Scan(&n) == nil {
-			out = append(out, n)
+		if err := r.Scan(&n); err != nil {
+			return err
 		}
-	}
+		out = append(out, n)
+		return nil
+	})
 	return out
 }
 
 // WantedQueriers maps every queried name to the sorted querier IPs that asked
 // for it (empty when only an unknown-source query was seen).
 func (s *SQLite) WantedQueriers() map[string][]string {
-	rows, err := s.db.Query(
-		`SELECT name, querier FROM wanted_names ORDER BY name, querier`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
 	out := map[string][]string{}
-	for rows.Next() {
+	s.each(`SELECT name, querier FROM wanted_names ORDER BY name, querier`, func(r *sql.Rows) error {
 		var name, q string
-		if rows.Scan(&name, &q) != nil {
-			continue
+		if err := r.Scan(&name, &q); err != nil {
+			return err
 		}
 		if _, ok := out[name]; !ok {
 			out[name] = nil
@@ -523,24 +631,21 @@ func (s *SQLite) WantedQueriers() map[string][]string {
 		if q != "" {
 			out[name] = append(out[name], q)
 		}
-	}
+		return nil
+	})
 	return out
 }
 
 // Hosts assembles the host graph snapshot, sorted by IP.
 func (s *SQLite) Hosts() []model.Host {
-	rows, err := s.db.Query(`SELECT id,ip,mac,iface,vendor,device,first_seen,last_seen FROM hosts ORDER BY ip`)
-	if err != nil {
-		return nil
-	}
 	hosts := map[int64]*model.Host{}
 	var order []int64
-	for rows.Next() {
+	s.each(`SELECT id,ip,mac,iface,vendor,device,first_seen,last_seen FROM hosts ORDER BY ip`, func(r *sql.Rows) error {
 		var h model.Host
 		var fs, ls string
 		var vendor, device sql.NullString
-		if err := rows.Scan(&h.ID, &h.IP, &h.MAC, &h.Iface, &vendor, &device, &fs, &ls); err != nil {
-			continue
+		if err := r.Scan(&h.ID, &h.IP, &h.MAC, &h.Iface, &vendor, &device, &fs, &ls); err != nil {
+			return err
 		}
 		h.Vendor = vendor.String
 		h.Device = device.String
@@ -548,8 +653,8 @@ func (s *SQLite) Hosts() []model.Host {
 		h.LastSeen, _ = time.Parse(time.RFC3339Nano, ls)
 		hosts[h.ID] = &h
 		order = append(order, h.ID)
-	}
-	rows.Close()
+		return nil
+	})
 
 	// ORDER BY rowid (rows are never deleted, so it is arrival order) keeps each
 	// list in the order the values were first recorded, like the in-memory
@@ -572,50 +677,48 @@ func (s *SQLite) Hosts() []model.Host {
 	// Gather every (family, signal, confidence) per host, then project the
 	// winning family with the same corroboration rule as the in-memory store.
 	perHost := map[int64]map[string]map[string]float64{}
-	if og, err := s.db.Query(`SELECT host_id,family,confidence,signal FROM os_guesses`); err == nil {
-		for og.Next() {
-			var id int64
-			var fam, sig string
-			var conf float64
-			if og.Scan(&id, &fam, &conf, &sig) == nil {
-				fams := perHost[id]
-				if fams == nil {
-					fams = map[string]map[string]float64{}
-					perHost[id] = fams
-				}
-				if fams[fam] == nil {
-					fams[fam] = map[string]float64{}
-				}
-				if conf > fams[fam][sig] {
-					fams[fam][sig] = conf
-				}
-			}
+	s.each(`SELECT host_id,family,confidence,signal FROM os_guesses`, func(r *sql.Rows) error {
+		var id int64
+		var fam, sig string
+		var conf float64
+		if err := r.Scan(&id, &fam, &conf, &sig); err != nil {
+			return err
 		}
-		og.Close()
-	}
+		fams := perHost[id]
+		if fams == nil {
+			fams = map[string]map[string]float64{}
+			perHost[id] = fams
+		}
+		if fams[fam] == nil {
+			fams[fam] = map[string]float64{}
+		}
+		if conf > fams[fam][sig] {
+			fams[fam][sig] = conf
+		}
+		return nil
+	})
 	for id, fams := range perHost {
 		if h := hosts[id]; h != nil {
 			h.OS, h.OSConfidence, h.OSSignals = combineOSGuesses(fams)
 		}
 	}
 
-	if dr, err := s.db.Query(`SELECT host_id,domain,role FROM domain_rels ORDER BY rowid`); err == nil {
-		for dr.Next() {
-			var id int64
-			var dom, role string
-			if dr.Scan(&id, &dom, &role) == nil {
-				if h := hosts[id]; h != nil {
-					if dom != "" && h.Domain == "" {
-						h.Domain = dom
-					}
-					if role != "" && h.Role == "" {
-						h.Role = role
-					}
-				}
+	s.each(`SELECT host_id,domain,role FROM domain_rels ORDER BY rowid`, func(r *sql.Rows) error {
+		var id int64
+		var dom, role string
+		if err := r.Scan(&id, &dom, &role); err != nil {
+			return err
+		}
+		if h := hosts[id]; h != nil {
+			if dom != "" && h.Domain == "" {
+				h.Domain = dom
+			}
+			if role != "" && h.Role == "" {
+				h.Role = role
 			}
 		}
-		dr.Close()
-	}
+		return nil
+	})
 
 	out := make([]model.Host, 0, len(order))
 	for _, id := range order {
@@ -628,16 +731,13 @@ func (s *SQLite) Hosts() []model.Host {
 }
 
 func (s *SQLite) attach(q string, f func(int64, string)) {
-	rows, err := s.db.Query(q)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-	for rows.Next() {
+	s.each(q, func(r *sql.Rows) error {
 		var id int64
 		var v string
-		if rows.Scan(&id, &v) == nil {
-			f(id, v)
+		if err := r.Scan(&id, &v); err != nil {
+			return err
 		}
-	}
+		f(id, v)
+		return nil
+	})
 }

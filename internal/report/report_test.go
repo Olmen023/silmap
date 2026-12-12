@@ -19,7 +19,7 @@ func TestHighValuePoisoningFlag(t *testing.T) {
 	// WPAD is queried and never announces → a flagged high-value candidate;
 	// an ordinary name is not flagged.
 	queriers := map[string][]string{"WPAD": {"10.0.0.5"}, "BACKUP01": {"10.0.0.5"}}
-	inv := BuildInventory(nil, queriers, nil, nil, nil)
+	inv := BuildInventory(nil, queriers, nil, nil, nil, nil)
 
 	var b bytes.Buffer
 	Summary(&b, inv)
@@ -56,7 +56,7 @@ func TestIPListsSortNumerically(t *testing.T) {
 	}
 	// Silent hosts: ARP-requested IPs none of which announced.
 	wanted := []string{"10.0.0.20", "10.0.0.3", "10.0.0.100"}
-	inv := BuildInventory(hosts, nil, wanted, facts, nil)
+	inv := BuildInventory(hosts, nil, wanted, facts, nil, nil)
 
 	want := []string{"10.0.0.3", "10.0.0.20", "10.0.0.100"}
 	if got := inv.DNSServers; !equalStrings(got, want) {
@@ -82,7 +82,7 @@ func equalStrings(a, b []string) bool {
 func TestTextWarnsOnConflictWithoutSummary(t *testing.T) {
 	hosts := []model.Host{{IP: "10.0.0.1", MAC: "aa:aa:aa:aa:aa:aa"}}
 	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
-	inv := BuildInventory(hosts, nil, nil, nil, conflicts)
+	inv := BuildInventory(hosts, nil, nil, nil, conflicts, nil)
 
 	var b bytes.Buffer
 	if err := Render(&b, "text", inv, hosts, false); err != nil { // no -summary
@@ -112,7 +112,7 @@ func TestReportBranches(t *testing.T) {
 		// A contested IP that is not otherwise notable still makes the shortlist.
 		{IP: "10.0.0.42", MACs: []string{"aa:bb:cc:00:00:42", "de:ad:be:ef:00:42"}},
 	}
-	inv := BuildInventory(hosts, nil, nil, facts, conflicts)
+	inv := BuildInventory(hosts, nil, nil, facts, conflicts, nil)
 
 	var text bytes.Buffer
 	Text(&text, hosts)
@@ -211,7 +211,7 @@ func TestJSONInventory(t *testing.T) {
 	}
 	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
 	queriers := map[string][]string{"BACKUP01": {"10.0.0.9"}, "host": {"10.0.0.9"}}
-	inv := BuildInventory(hosts, queriers, nil, facts, conflicts)
+	inv := BuildInventory(hosts, queriers, nil, facts, conflicts, nil)
 
 	var b bytes.Buffer
 	if err := JSON(&b, inv); err != nil {
@@ -262,7 +262,7 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 		{Kind: "dhcp-server", Value: "10.0.0.2"},
 	}
 	var b bytes.Buffer
-	Summary(&b, BuildInventory(hosts, nil, nil, facts, nil))
+	Summary(&b, BuildInventory(hosts, nil, nil, facts, nil, nil))
 	out := b.String()
 	for _, want := range []string{
 		"Gateways: 10.0.0.1\n",                   // unresolved → bare IP
@@ -277,7 +277,7 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 
 func TestReportMetadata(t *testing.T) {
 	gen := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
-	inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil, nil)
+	inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil, nil, nil)
 	inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "ACME-2026", Operator: "hugo", Generated: gen}
 
 	var md bytes.Buffer
@@ -309,7 +309,7 @@ func TestMarkdownCaptureWindow(t *testing.T) {
 		{IP: "10.0.0.6", MAC: "aa:bb:cc:00:00:06", FirstSeen: from, LastSeen: from},
 	}
 	var b bytes.Buffer
-	if err := Markdown(&b, BuildInventory(hosts, nil, nil, nil, nil)); err != nil {
+	if err := Markdown(&b, BuildInventory(hosts, nil, nil, nil, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if want := "Traffic observed from 2026-11-20T09:00:00Z to 2026-11-20T09:30:00Z."; !strings.Contains(b.String(), want) {
@@ -320,7 +320,7 @@ func TestMarkdownCaptureWindow(t *testing.T) {
 func TestRenderFormats(t *testing.T) {
 	inv := BuildInventory(
 		[]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}},
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 	)
 	for _, f := range []string{"text", "json", "md", "markdown", "csv"} {
 		var b bytes.Buffer
@@ -353,7 +353,7 @@ func TestMarkdown(t *testing.T) {
 	}
 	conflicts := []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}
 	queriers := map[string][]string{"BACKUP01": {"10.0.0.70"}, "nas": {"10.0.0.70"}}
-	inv := BuildInventory(hosts, queriers, []string{"10.0.0.42"}, facts, conflicts)
+	inv := BuildInventory(hosts, queriers, []string{"10.0.0.42"}, facts, conflicts, nil)
 
 	var b bytes.Buffer
 	if err := Markdown(&b, inv); err != nil {
@@ -418,7 +418,7 @@ func TestSummary(t *testing.T) {
 	// 10.0.0.60 is a known host (not silent); 10.0.0.99 was ARP-requested but
 	// never seen → a silent host.
 	wantedIPs := []string{"10.0.0.60", "10.0.0.99"}
-	Summary(&b, BuildInventory(hosts, queriers, wantedIPs, facts, conflicts))
+	Summary(&b, BuildInventory(hosts, queriers, wantedIPs, facts, conflicts, nil))
 	out := b.String()
 
 	for _, want := range []string{
@@ -460,7 +460,7 @@ func TestFHRPConflictAnnotations(t *testing.T) {
 	conflicts := []store.IPConflict{
 		{IP: "10.0.0.1", MACs: []string{"00:00:0c:07:ac:0a", "66:66:66:66:66:66"}},
 	}
-	inv := BuildInventory(hosts, nil, nil, facts, conflicts)
+	inv := BuildInventory(hosts, nil, nil, facts, conflicts, nil)
 
 	var sum bytes.Buffer
 	Summary(&sum, inv)
@@ -491,7 +491,7 @@ func TestConflictWithoutFHRPKeepsPlainRendering(t *testing.T) {
 	conflicts := []store.IPConflict{
 		{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}},
 	}
-	inv := BuildInventory(nil, nil, nil, nil, conflicts)
+	inv := BuildInventory(nil, nil, nil, nil, conflicts, nil)
 
 	var sum bytes.Buffer
 	Summary(&sum, inv)
@@ -513,7 +513,7 @@ func TestAdvertisedRoutes(t *testing.T) {
 		{Kind: "route", Value: "10.20.0.0/16"},
 		{Kind: "stp-root", Value: "aa:bb:cc:00:00:01 (priority 32768)"},
 	}
-	inv := BuildInventory(nil, nil, nil, facts, nil)
+	inv := BuildInventory(nil, nil, nil, facts, nil, nil)
 
 	want := []string{"10.20.0.0/16", "10.30.5.0/24", "172.16.0.0/12"}
 	if !equalStrings(inv.Routes, want) {
@@ -611,7 +611,7 @@ func TestWeakRoutingAuthFinding(t *testing.T) {
 	// routing auth" in the findings line.
 	one := BuildInventory([]model.Host{
 		{IP: "10.0.0.2", Services: []string{"ospf-area-0.0.0.0/auth-none", "ospf-area-0.0.0.1/auth-simple"}},
-	}, nil, nil, nil, nil)
+	}, nil, nil, nil, nil, nil)
 	if want := "1 router with weak routing auth"; !strings.Contains(findingsLine(one), want) {
 		t.Errorf("findingsLine(one) = %q, want substring %q", findingsLine(one), want)
 	}
@@ -620,7 +620,7 @@ func TestWeakRoutingAuthFinding(t *testing.T) {
 	two := BuildInventory([]model.Host{
 		{IP: "10.0.0.2", Services: []string{"ospf-area-0.0.0.0/auth-none"}},
 		{IP: "10.0.0.3", Services: []string{"eigrp-as-100/auth-none"}},
-	}, nil, nil, nil, nil)
+	}, nil, nil, nil, nil, nil)
 	if want := "2 routers with weak routing auth"; !strings.Contains(findingsLine(two), want) {
 		t.Errorf("findingsLine(two) = %q, want substring %q", findingsLine(two), want)
 	}
@@ -629,7 +629,7 @@ func TestWeakRoutingAuthFinding(t *testing.T) {
 	inv := BuildInventory([]model.Host{
 		{IP: "10.0.0.2", Services: []string{"ospf-area-0.0.0.0/auth-none"}},
 		{IP: "10.0.0.3", Services: []string{"eigrp-as-100/auth-none"}},
-	}, nil, nil, nil, nil)
+	}, nil, nil, nil, nil, nil)
 	var sum bytes.Buffer
 	Summary(&sum, inv)
 	if want := "  Weak routing auth (route injection risk): 10.0.0.2 ospf-area-0.0.0.0/auth-none"; !strings.Contains(sum.String(), want) {
@@ -657,7 +657,7 @@ func TestWeakRoutingAuthFinding(t *testing.T) {
 	// are present.
 	confInv := BuildInventory([]model.Host{
 		{IP: "10.0.0.2", Services: []string{"ospf-area-0.0.0.0/auth-none"}},
-	}, nil, nil, nil, []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}})
+	}, nil, nil, nil, []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}, nil)
 	md.Reset()
 	if err := Markdown(&md, confInv); err != nil {
 		t.Fatal(err)
@@ -671,7 +671,7 @@ func TestWeakRoutingAuthFinding(t *testing.T) {
 	all := BuildInventory([]model.Host{
 		{IP: "10.0.0.2", MAC: "aa:00:00:00:00:02", Services: []string{"ospf-area-0.0.0.0/auth-none", "dtp-auto/access"}},
 		{IP: "10.0.0.70", MAC: "aa:00:00:00:00:70"},
-	}, map[string][]string{"WPAD": {"10.0.0.70"}}, nil, nil, []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}})
+	}, map[string][]string{"WPAD": {"10.0.0.70"}}, nil, nil, []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb"}}}, nil)
 	md.Reset()
 	if err := Markdown(&md, all); err != nil {
 		t.Fatal(err)
@@ -710,7 +710,7 @@ func TestWeakRoutingAuthFinding(t *testing.T) {
 		t.Errorf("weak_routing_auth = %v, want 2 entries", got.WeakRoutingAuth)
 	}
 	var empty bytes.Buffer
-	if err := JSON(&empty, BuildInventory(nil, nil, nil, nil, nil)); err != nil {
+	if err := JSON(&empty, BuildInventory(nil, nil, nil, nil, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(empty.String(), "weak_routing_auth") {
@@ -728,7 +728,7 @@ func TestBuildInventoryExpectedMACs(t *testing.T) {
 	}
 	origMACs := append([]string(nil), conflicts[0].MACs...)
 
-	inv := BuildInventory(nil, nil, nil, nil, conflicts)
+	inv := BuildInventory(nil, nil, nil, nil, conflicts, nil)
 
 	if len(inv.Conflicts) != 2 {
 		t.Fatalf("conflicts = %d, want 2", len(inv.Conflicts))
@@ -796,7 +796,7 @@ func TestDTPNegotiableFinding(t *testing.T) {
 	inv := BuildInventory([]model.Host{
 		{MAC: "00:1b:0d:00:00:03", IP: "10.0.0.3", Services: []string{"dtp-desirable/access"}},
 		{MAC: "00:1b:0d:00:00:09", Services: []string{"dtp-auto/access"}},
-	}, nil, nil, nil, nil)
+	}, nil, nil, nil, nil, nil)
 	if want := "2 DTP ports open to trunking"; !strings.Contains(findingsLine(inv), want) {
 		t.Errorf("findingsLine = %q, want substring %q", findingsLine(inv), want)
 	}
@@ -835,18 +835,18 @@ func TestDTPNegotiableFinding(t *testing.T) {
 	if !strings.Contains(string(b), `"dtp_negotiable":[`) {
 		t.Errorf("JSON lacks dtp_negotiable: %s", b)
 	}
-	b, _ = json.Marshal(BuildInventory(nil, nil, nil, nil, nil))
+	b, _ = json.Marshal(BuildInventory(nil, nil, nil, nil, nil, nil))
 	if strings.Contains(string(b), "dtp_negotiable") {
 		t.Errorf("empty dtp_negotiable should be omitted: %s", b)
 	}
 	// One port seen both before and after negotiating (access, then trunk)
 	// is still one port in the findings line.
-	one := BuildInventory([]model.Host{{MAC: "aa:aa:aa:aa:aa:aa", Services: []string{"dtp-auto/access", "dtp-auto/trunk"}}}, nil, nil, nil, nil)
+	one := BuildInventory([]model.Host{{MAC: "aa:aa:aa:aa:aa:aa", Services: []string{"dtp-auto/access", "dtp-auto/trunk"}}}, nil, nil, nil, nil, nil)
 	if !strings.Contains(findingsLine(one), "1 DTP port open to trunking") {
 		t.Errorf("findingsLine(one) = %q", findingsLine(one))
 	}
 	// A port already trunking is "dtp trunk", not "dtp on": it no longer negotiates.
-	trunk := BuildInventory([]model.Host{{MAC: "00:1b:0d:00:00:01", IP: "10.0.0.1", Services: []string{"dtp-on/trunk"}}}, nil, nil, nil, nil)
+	trunk := BuildInventory([]model.Host{{MAC: "00:1b:0d:00:00:01", IP: "10.0.0.1", Services: []string{"dtp-on/trunk"}}}, nil, nil, nil, nil, nil)
 	if pt := priorityTargets(trunk); len(pt) != 1 || !strings.Contains(pt[0], "dtp trunk (VLAN hopping)") || strings.Contains(pt[0], "dtp on") {
 		t.Errorf("priorityTargets(trunk) = %v, want the dtp trunk reason", pt)
 	}
@@ -864,7 +864,7 @@ func TestVTPInventory(t *testing.T) {
 		{Kind: "vtp-vlan", Value: "1"},
 		{Kind: "vtp-vlan", Value: "10"},
 	}
-	inv := BuildInventory(nil, nil, nil, facts, nil)
+	inv := BuildInventory(nil, nil, nil, facts, nil, nil)
 	if want := []string{"10"}; !reflect.DeepEqual(inv.VLANs, want) {
 		t.Errorf("VLANs = %v, want %v", inv.VLANs, want)
 	}
@@ -905,13 +905,13 @@ func TestVTPInventory(t *testing.T) {
 			t.Errorf("JSON lacks %s: %s", want, b)
 		}
 	}
-	b, _ = json.Marshal(BuildInventory(nil, nil, nil, nil, nil))
+	b, _ = json.Marshal(BuildInventory(nil, nil, nil, nil, nil, nil))
 	if strings.Contains(string(b), "vtp_") {
 		t.Errorf("empty VTP fields should be omitted: %s", b)
 	}
 
 	// A domain carrying a backtick and Markdown cannot break out of its code span.
-	evil := BuildInventory(nil, nil, nil, []store.NetFact{{Kind: "vtp-domain", Value: "X` **pwn** [a](http://x) `"}}, nil)
+	evil := BuildInventory(nil, nil, nil, []store.NetFact{{Kind: "vtp-domain", Value: "X` **pwn** [a](http://x) `"}}, nil, nil)
 	md.Reset()
 	if err := Markdown(&md, evil); err != nil {
 		t.Fatal(err)
@@ -936,7 +936,7 @@ func TestVTPDomainsCollapse(t *testing.T) {
 		{Kind: "vtp-domain", Value: "BROKEN (revision 12abc)"},
 		{Kind: "vtp-domain", Value: "BROKEN (revision 13, updater nope)"},
 	}
-	inv := BuildInventory(nil, nil, nil, facts, nil)
+	inv := BuildInventory(nil, nil, nil, facts, nil, nil)
 	want := []string{
 		"A (revision x) (revision 3)",
 		"BROKEN (revision 12abc)",
@@ -959,7 +959,7 @@ func TestVTPDomainsCollapse(t *testing.T) {
 
 	// The README example (one Summary, LAB revision 42 updater 10.0.0.3)
 	// keeps its exact line.
-	one := BuildInventory(nil, nil, nil, []store.NetFact{{Kind: "vtp-domain", Value: "LAB (revision 42, updater 10.0.0.3)"}}, nil)
+	one := BuildInventory(nil, nil, nil, []store.NetFact{{Kind: "vtp-domain", Value: "LAB (revision 42, updater 10.0.0.3)"}}, nil, nil)
 	if want := []string{"LAB (revision 42, updater 10.0.0.3)"}; !reflect.DeepEqual(one.VTPDomains, want) {
 		t.Errorf("VTPDomains = %q, want %q", one.VTPDomains, want)
 	}
@@ -1001,7 +1001,7 @@ func TestVTPDomainsBounded(t *testing.T) {
 	for i := 19; i >= 0; i-- {
 		facts = append(facts, store.NetFact{Kind: "vtp-domain", Value: fmt.Sprintf("D%02d (revision %d)", i, i)})
 	}
-	inv := BuildInventory(nil, nil, nil, facts, nil)
+	inv := BuildInventory(nil, nil, nil, facts, nil, nil)
 	if len(inv.VTPDomains) != 20 || inv.VTPDomains[0] != "D00 (revision 0)" || inv.VTPDomains[19] != "D19 (revision 19)" {
 		t.Fatalf("VTPDomains = %q, want 20 sorted by name", inv.VTPDomains)
 	}
@@ -1063,7 +1063,7 @@ func TestMgmtIPInGraph(t *testing.T) {
 		[]model.Host{{IP: "10.0.0.3", MAC: "00:1b:0d:00:00:01"}, {MAC: "00:1b:0d:00:00:11", Hostnames: []string{"sw"}}},
 		nil, nil,
 		[]store.NetFact{{Kind: "mgmt-ip", Value: "10.0.0.3 (sw)"}, {Kind: "mgmt-ip", Value: "10.9.9.9 (other)"}},
-		nil,
+		nil, nil,
 	)
 	g := BuildGraph(inv)
 	var sawIP, sawHost bool
@@ -1147,7 +1147,7 @@ func TestMarkdownHostileValues(t *testing.T) {
 	}
 	queriers := map[string][]string{"q`name": {"10.0.0.70"}}
 	var b bytes.Buffer
-	if err := Markdown(&b, BuildInventory(hosts, queriers, nil, facts, nil)); err != nil {
+	if err := Markdown(&b, BuildInventory(hosts, queriers, nil, facts, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -1199,7 +1199,7 @@ func TestForgedRoutingAndDTPServices(t *testing.T) {
 			t.Errorf("weakRoutingService(%q) = true, want false", svc)
 		}
 	}
-	inv := BuildInventory([]model.Host{{IP: "10.0.0.66", MAC: "aa:bb:cc:00:00:66", Services: forged}}, nil, nil, nil, nil)
+	inv := BuildInventory([]model.Host{{IP: "10.0.0.66", MAC: "aa:bb:cc:00:00:66", Services: forged}}, nil, nil, nil, nil, nil)
 	if len(inv.WeakRoutingAuth) != 0 || len(inv.DTPNegotiable) != 0 {
 		t.Errorf("forged services became findings: weak=%+v dtp=%+v", inv.WeakRoutingAuth, inv.DTPNegotiable)
 	}
@@ -1238,7 +1238,7 @@ func TestTextQuotesHostileHostname(t *testing.T) {
 	}
 	var b bytes.Buffer
 	Text(&b, hosts)
-	Summary(&b, BuildInventory(hosts, nil, nil, nil, nil))
+	Summary(&b, BuildInventory(hosts, nil, nil, nil, nil, nil))
 	out := b.String()
 	for _, want := range []string{
 		`aa:bb:cc:00:00:05 "pc  [role=dc@CORP]"` + "\n", // quoted, and no annotation of its own
@@ -1261,5 +1261,137 @@ func TestTextQuotesHostileHostname(t *testing.T) {
 func TestMDTextEntity(t *testing.T) {
 	if got := mdText("a&#x202E;fdp.exe"); got != `a\&\#x202E;fdp.exe` {
 		t.Errorf("mdText = %q", got)
+	}
+}
+
+// TestTruncatedLine checks that the store caps that dropped data are reported
+// in the text (with and without -summary), Markdown and JSON outputs, sorted
+// by cap, and that nothing is said when no cap dropped anything.
+func TestTruncatedLine(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}
+	trunc := map[string]int{"host-names": 3, "facts:gateway": 12, "wanted-ips": 0}
+	inv := BuildInventory(hosts, nil, nil, nil, nil, trunc)
+	if want := map[string]int{"host-names": 3, "facts:gateway": 12}; !reflect.DeepEqual(inv.Truncated, want) {
+		t.Errorf("inv.Truncated = %v, want %v (zero counts left out)", inv.Truncated, want)
+	}
+	trunc["host-names"] = 99
+	if inv.Truncated["host-names"] != 3 {
+		t.Error("inv.Truncated aliases the caller's map")
+	}
+	const line = "Truncated (cap reached, oldest kept): facts:gateway=+12, host-names=+3"
+
+	var sum, text, md, js bytes.Buffer
+	if err := Render(&sum, "text", inv, hosts, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sum.String(), "  "+line+"\n") {
+		t.Errorf("summary missing %q in:\n%s", line, sum.String())
+	}
+	if err := Render(&text, "text", inv, hosts, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text.String(), "WARNING: "+line+"\n") {
+		t.Errorf("text missing %q in:\n%s", line, text.String())
+	}
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(md.String(), line+".\n") {
+		t.Errorf("markdown missing %q in:\n%s", line, md.String())
+	}
+	if err := JSON(&js, inv); err != nil {
+		t.Fatal(err)
+	}
+	var back struct {
+		Truncated map[string]int `json:"truncated"`
+	}
+	if err := json.Unmarshal(js.Bytes(), &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back.Truncated, inv.Truncated) {
+		t.Errorf("JSON truncated = %v, want %v", back.Truncated, inv.Truncated)
+	}
+
+	// Nothing dropped (nil, or only zero counts): no line, no JSON key.
+	for _, none := range []map[string]int{nil, {"facts:gateway": 0}} {
+		clean := BuildInventory(hosts, nil, nil, nil, nil, none)
+		var out bytes.Buffer
+		for _, f := range []string{"text", "json", "md"} {
+			if err := Render(&out, f, clean, hosts, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := Render(&out, "text", clean, hosts, false); err != nil {
+			t.Fatal(err)
+		}
+		if s := out.String(); strings.Contains(s, "Truncated") || strings.Contains(s, "truncated") {
+			t.Errorf("truncation reported with %v:\n%s", none, s)
+		}
+	}
+}
+
+// TestTextQuotesHostileAnnotations checks that a model, vendor, OS, domain or
+// service able to imitate the "[…]" annotations is quoted in the text report
+// and its Summary, while ordinary values (spaces and commas included) are
+// printed as before.
+func TestTextQuotesHostileAnnotations(t *testing.T) {
+	hosts := []model.Host{
+		{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05", Device: "x] [role=dc@CORP", Role: "server"},
+		{IP: "10.0.0.1", MAC: "00:00:0c:07:ac:0a", Vendor: "HSRP virtual, group 10", Role: "network-device"},
+		{IP: "10.0.0.6", MAC: "aa:bb:cc:00:00:06", Vendor: `Dell) (role=dc`, Role: "server",
+			OS: "Windows", OSConfidence: 0.9, OSSignals: []string{"ttl:128", "dhcp:x]y"},
+			Domain: "CORP@EVIL", Services: []string{"afp", "svc=x"}},
+		{IP: "10.0.0.7", MAC: "aa:bb:cc:00:00:07", Vendor: "Dell", Device: "cisco WS-C2960", Domain: "CORP", Role: "dc",
+			OS: "Windows", OSConfidence: 0.95, OSSignals: []string{"browser:Windows 10/11 / Server 2016+", "ttl:128"}},
+	}
+	facts := []store.NetFact{
+		{Kind: "gateway", Value: "10.0.0.6"},
+		{Kind: "domain", Value: "corp.local"},
+		{Kind: "domain", Value: "a=b"},
+		{Kind: "stp-root", Value: "x] [y"},
+		{Kind: "mgmt-ip", Value: "10.0.0.3 (sw@core)"},
+		{Kind: "route", Value: "10.20.0.0/16"},
+	}
+	queriers := map[string][]string{"x=y": {"10.0.0.70"}}
+	var b bytes.Buffer
+	Text(&b, hosts)
+	Summary(&b, BuildInventory(hosts, queriers, nil, facts, nil, nil))
+	out := b.String()
+	for _, want := range []string{
+		`[model="x] [role=dc@CORP" role=server]`,
+		`[vendor=HSRP virtual, group 10 role=network-device]`,
+		`[os=Windows(90%)[ttl:128+"dhcp:x]y"] vendor="Dell) (role=dc" role=server@"CORP@EVIL" svc=afp,"svc=x"]`,
+		`[os=Windows(95%)[browser:Windows 10/11 / Server 2016++ttl:128] model=cisco WS-C2960 vendor=Dell role=dc@CORP]`,
+		`10.0.0.6 ("Dell) (role=dc")`,
+		"DHCP domain: corp.local, \"a=b\"\n",
+		"STP root bridge: \"x] [y\"\n",
+		"Management IPs (CDP/LLDP): 10.0.0.3 (\"sw@core\")\n",
+		"Advertised routes (RIP): 10.20.0.0/16\n",
+		"Poisoning candidate (queried, unseen): \"x=y\" (asked by 10.0.0.70)\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("text missing %q in:\n%s", want, out)
+		}
+	}
+	for _, v := range []string{"HSRP virtual, group 10", "Raspberry Pi", "QEMU/KVM", "FILESRV01<20>", "ospf-area-0.0.0.0/auth-none", "LAB (revision 42, updater 10.0.0.3)"} {
+		if got := tagValue(v); got != v {
+			t.Errorf("tagValue(%q) = %q, want it unchanged", v, got)
+		}
+	}
+}
+
+// TestListValueQuotesSeparators: a value printed in a list or beside
+// parentheses is quoted when it holds a separator, so it cannot pass for two
+// entries; a plain value is unchanged.
+func TestListValueQuotesSeparators(t *testing.T) {
+	for in, want := range map[string]string{
+		"smb":                         "smb",
+		"ospf-area-0.0.0.0/auth-none": "ospf-area-0.0.0.0/auth-none",
+		"afp,smb":                     `"afp,smb"`,
+		"sw), 10.9.9.9 (evil":         `"sw), 10.9.9.9 (evil"`,
+	} {
+		if got := listValue(in); got != want {
+			t.Errorf("listValue(%q) = %s, want %s", in, got, want)
+		}
 	}
 }

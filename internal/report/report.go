@@ -75,36 +75,80 @@ func hostLabel(s string) string {
 	return strconv.Quote(s)
 }
 
+// tagValue renders an untrusted value for the text report: inside the
+// "[…]" annotations and in the Summary lines. A value holding "[", "]", "=",
+// "@", a double quote or a backslash is shown Go-quoted, so it cannot close
+// the brackets or pass for another "key=value" / "role@domain" tag (a model
+// "x] [role=dc@CORP"); any other value is shown as is. Spaces and commas do
+// not trigger quoting, so ordinary values ("HSRP virtual, group 10") read
+// unchanged.
+func tagValue(s string) string {
+	if !strings.ContainsAny(s, "[]=@\"\\") {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
+// tagValues applies tagValue to each value.
+func tagValues(vals []string) []string {
+	out := make([]string, len(vals))
+	for i, v := range vals {
+		out[i] = tagValue(v)
+	}
+	return out
+}
+
+// listValue is tagValue for a value printed inside a list or next to
+// parentheses (services joined by ",", OS signals, "ip (device)", "name
+// (asked by …)"): it also quotes on ",", "(" and ")", so a crafted "afp,smb"
+// or "sw), 10.9.9.9 (evil" cannot pass for two entries. "+" (the OS-signal
+// separator) is not a trigger: real signals contain it ("Server 2016+").
+func listValue(s string) string {
+	if !strings.ContainsAny(s, "[]=@\"\\,()") {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
+// listValues applies listValue to each value.
+func listValues(vals []string) []string {
+	out := make([]string, len(vals))
+	for i, v := range vals {
+		out[i] = listValue(v)
+	}
+	return out
+}
+
 func annotations(h model.Host) []string {
 	var tags []string
 	if h.OS != "" {
-		tag := "os=" + h.OS
+		tag := "os=" + tagValue(h.OS)
 		if h.OSConfidence > 0 {
 			tag += fmt.Sprintf("(%.0f%%)", h.OSConfidence*100)
 		}
 		// More than one independent signal backing the family means the guess
 		// is corroborated; show the signals so the confidence is auditable.
 		if len(h.OSSignals) > 1 {
-			tag += "[" + strings.Join(h.OSSignals, "+") + "]"
+			tag += "[" + strings.Join(listValues(h.OSSignals), "+") + "]"
 		}
 		tags = append(tags, tag)
 	}
 	if h.Device != "" {
-		tags = append(tags, "model="+h.Device)
+		tags = append(tags, "model="+tagValue(h.Device))
 	}
 	if h.Vendor != "" {
-		tags = append(tags, "vendor="+h.Vendor)
+		tags = append(tags, "vendor="+tagValue(h.Vendor))
 	}
 	switch {
 	case h.Role != "" && h.Domain != "":
-		tags = append(tags, "role="+h.Role+"@"+h.Domain)
+		tags = append(tags, "role="+tagValue(h.Role)+"@"+tagValue(h.Domain))
 	case h.Role != "":
-		tags = append(tags, "role="+h.Role)
+		tags = append(tags, "role="+tagValue(h.Role))
 	case h.Domain != "":
-		tags = append(tags, "domain="+h.Domain)
+		tags = append(tags, "domain="+tagValue(h.Domain))
 	}
 	if len(h.Services) > 0 {
-		tags = append(tags, "svc="+strings.Join(h.Services, ","))
+		tags = append(tags, "svc="+strings.Join(listValues(h.Services), ","))
 	}
 	if len(h.Sources) > 1 {
 		tags = append(tags, fmt.Sprintf("via=%d", len(h.Sources)))
@@ -153,6 +197,9 @@ func Summary(w io.Writer, inv Inventory) {
 	if f := findingsLine(inv); f != "" {
 		fmt.Fprintf(w, "  Findings: %s\n", f)
 	}
+	if t := truncatedCounts(inv.Truncated); t != "" {
+		fmt.Fprintf(w, "  %s%s\n", truncatedLabel, t)
+	}
 	fmt.Fprintf(w, "  OS: %s\n", joinCounts(osCount))
 	group(w, "Domain controllers", dcs)
 	group(w, "Servers", servers)
@@ -165,16 +212,16 @@ func Summary(w io.Writer, inv Inventory) {
 	// against the host graph, so an infrastructure address that also announced
 	// itself is shown with its identity.
 	if len(inv.Gateways) > 0 {
-		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(inv.Gateways, hosts, hostLabel, plain), ", "))
+		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(inv.Gateways, hosts, hostLabel, tagValue), ", "))
 	}
 	if len(inv.DNSServers) > 0 {
-		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(inv.DNSServers, hosts, hostLabel, plain), ", "))
+		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(inv.DNSServers, hosts, hostLabel, tagValue), ", "))
 	}
 	if len(inv.DHCPServers) > 0 {
-		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(inv.DHCPServers, hosts, hostLabel, plain), ", "))
+		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(inv.DHCPServers, hosts, hostLabel, tagValue), ", "))
 	}
 	if len(inv.Domains) > 0 {
-		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(inv.Domains, ", "))
+		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(listValues(inv.Domains), ", "))
 	}
 	if len(inv.VLANs) > 0 {
 		fmt.Fprintf(w, "  VLANs: %s\n", strings.Join(inv.VLANs, ", "))
@@ -184,13 +231,13 @@ func Summary(w io.Writer, inv Inventory) {
 	}
 	vtpShown, vtpMore := capLines(inv.VTPDomains, vtpMaxDomainLines)
 	for _, d := range vtpShown {
-		fmt.Fprintf(w, "  VTP domain: %s\n", d)
+		fmt.Fprintf(w, "  VTP domain: %s\n", tagValue(d))
 	}
 	if vtpMore > 0 {
 		fmt.Fprintf(w, "  VTP domain: … and %d more\n", vtpMore)
 	}
 	if len(inv.STPRoots) > 0 {
-		fmt.Fprintf(w, "  STP root bridge: %s\n", strings.Join(inv.STPRoots, ", "))
+		fmt.Fprintf(w, "  STP root bridge: %s\n", strings.Join(tagValues(inv.STPRoots), ", "))
 	}
 	if len(inv.MgmtIPs) > 0 {
 		labels := make([]string, 0, len(inv.MgmtIPs))
@@ -200,7 +247,7 @@ func Summary(w io.Writer, inv Inventory) {
 		fmt.Fprintf(w, "  Management IPs (CDP/LLDP): %s\n", strings.Join(labels, ", "))
 	}
 	if len(inv.Routes) > 0 {
-		fmt.Fprintf(w, "  Advertised routes (RIP): %s\n", strings.Join(inv.Routes, ", "))
+		fmt.Fprintf(w, "  Advertised routes (RIP): %s\n", strings.Join(tagValues(inv.Routes), ", "))
 	}
 	for _, a := range inv.WeakRoutingAuth {
 		fmt.Fprintf(w, "  Weak routing auth (route injection risk): %s %s\n", a.IP, a.Service)
@@ -227,7 +274,7 @@ func Summary(w io.Writer, inv Inventory) {
 	// environment expects to exist — candidate targets. When we know which
 	// host asked, it is a concrete LLMNR/NBT-NS poisoning (Responder) target.
 	for _, u := range inv.QueriedUnseen {
-		line := u.Name + highValueNote(u.Name)
+		line := listValue(u.Name) + highValueNote(u.Name)
 		if len(u.Queriers) > 0 {
 			line += " (asked by " + strings.Join(u.Queriers, ", ") + ")"
 		}
@@ -266,6 +313,11 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 			for _, c := range inv.Conflicts {
 				fmt.Fprintf(w, "WARNING: IP conflict (possible ARP spoofing): %s claimed by %s\n",
 					c.IP, strings.Join(conflictMACs(c), ", "))
+			}
+			// A full cap hides whatever came after it (a real gateway behind
+			// a flood of forged ones), so say so without -summary too.
+			if t := truncatedCounts(inv.Truncated); t != "" {
+				fmt.Fprintf(w, "WARNING: %s%s\n", truncatedLabel, t)
 			}
 		}
 		return nil
@@ -621,14 +673,11 @@ func dashIfEmpty(s string) string {
 	return s
 }
 
-// plain returns s unchanged: the identity formatter for annotateIPs.
-func plain(s string) string { return s }
-
 // annotateIPs renders each infrastructure IP, appending the identity of the
 // host that owns it (hostname and/or OS) when one announced itself — so a
 // gateway or DNS server that is also a discovered host is shown as such. The
 // hostname and the OS come from the wire, so they pass through name and osFmt
-// (hostLabel/plain for text, mdText for Markdown).
+// (hostLabel/tagValue for text, mdText for Markdown).
 func annotateIPs(ips []string, hosts []model.Host, name, osFmt func(string) string) []string {
 	byIP := make(map[string]model.Host, len(hosts))
 	for _, h := range hosts {
@@ -800,12 +849,13 @@ type MgmtAddr struct {
 	Device string `json:"device,omitempty"`
 }
 
-// label renders a management address as "ip (device)", or just the IP.
+// label renders a management address for the text report as "ip (device)",
+// or just the IP; the advertised device name passes through tagValue.
 func (m MgmtAddr) label() string {
 	if m.Device == "" {
 		return m.IP
 	}
-	return m.IP + " (" + m.Device + ")"
+	return m.IP + " (" + listValue(m.Device) + ")"
 }
 
 // mgmtAddrs parses the "mgmt-ip" facts, written by core as "<ip>" or
@@ -962,7 +1012,7 @@ func group(w io.Writer, title string, hs []model.Host) {
 			l += " " + hostLabel(h.Hostnames[0])
 		}
 		if h.Vendor != "" {
-			l += " (" + h.Vendor + ")"
+			l += " (" + tagValue(h.Vendor) + ")"
 		}
 		labels = append(labels, l)
 	}
@@ -990,6 +1040,12 @@ type Inventory struct {
 	Conflicts       []store.IPConflict `json:"conflicts,omitempty"`
 	WeakRoutingAuth []WeakAuth         `json:"weak_routing_auth,omitempty"`
 	DTPNegotiable   []DTPPort          `json:"dtp_negotiable,omitempty"`
+	// Truncated counts, per store cap ("facts:gateway", "host-names", …), the
+	// new elements dropped because the cap was full (store.Store.Truncated):
+	// the oldest values were kept, so the inventory may miss later ones (a
+	// flood of forged gateways can hide the real one). Absent when nothing was
+	// dropped.
+	Truncated map[string]int `json:"truncated,omitempty"`
 }
 
 // Meta records which engagement produced a report and when, so the exported
@@ -1003,8 +1059,20 @@ type Meta struct {
 
 // BuildInventory assembles an Inventory from a store snapshot. queriers maps
 // each queried name to the hosts that asked for it (store.WantedQueriers);
-// wantedIPs are the IPs that were ARP-requested (store.WantedIPs).
-func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict) Inventory {
+// wantedIPs are the IPs that were ARP-requested (store.WantedIPs); truncated
+// is the store's drop count per cap (store.Truncated), nil when none.
+func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict, truncated map[string]int) Inventory {
+	// Copied (zero counts dropped) so the inventory never aliases the caller's map.
+	var trunc map[string]int
+	for k, n := range truncated {
+		if n <= 0 {
+			continue
+		}
+		if trunc == nil {
+			trunc = map[string]int{}
+		}
+		trunc[k] = n
+	}
 	// Add the FHRP virtual MACs to each conflict's Expected (which may already
 	// hold the VRRP cluster nodes the store recognised), deduplicated and on a
 	// copy, so the caller's store snapshot is never mutated.
@@ -1031,7 +1099,29 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		Conflicts:       out,
 		WeakRoutingAuth: weakRoutingAuth(hosts),
 		DTPNegotiable:   dtpNegotiable(hosts),
+		Truncated:       trunc,
 	}
+}
+
+// truncatedLabel is the lead of the line that reports the store caps that
+// dropped data.
+const truncatedLabel = "Truncated (cap reached, oldest kept): "
+
+// truncatedCounts renders the drop counts sorted by cap, e.g.
+// "facts:gateway=+12, host-names=+3", or "" when nothing was dropped.
+func truncatedCounts(m map[string]int) string {
+	keys := make([]string, 0, len(m))
+	for k, n := range m {
+		if n > 0 {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s=+%d", k, m[k])
+	}
+	return strings.Join(parts, ", ")
 }
 
 // expectedMACs returns the conflict's legitimate claimants, sorted and without
@@ -1109,6 +1199,9 @@ func Markdown(w io.Writer, inv Inventory) error {
 	}
 	if f := findingsLine(inv); f != "" {
 		p("Findings: %s.\n", f)
+	}
+	if t := truncatedCounts(inv.Truncated); t != "" {
+		p("%s%s.\n", truncatedLabel, mdText(t))
 	}
 	p("\n")
 

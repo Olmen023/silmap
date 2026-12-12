@@ -160,7 +160,46 @@ type Store interface {
 	// (possible ARP spoofing / IP conflict), derived from the observation log.
 	Conflicts() []IPConflict
 	Hosts() []model.Host
+	// Truncated counts, per cap, the NEW elements dropped because the cap was
+	// already reached (first come, first kept): "facts:<kind>", "host-names",
+	// "host-services", "os-families", "os-signals", "wanted-names",
+	// "wanted-queriers", "wanted-ips" and "vrrp-pairs". A duplicate of a stored
+	// element is not a drop. nil when nothing was dropped. Both backends count
+	// in process memory, so the count covers this run only (see SQLite).
+	Truncated() map[string]int
+	// ReadErr returns the first error a read (Hosts, NetFacts, Wanted*,
+	// Conflicts) hit, or nil: those methods return what they could read, so a
+	// caller must check this before trusting a short or empty result. Always nil
+	// for the in-memory store.
+	ReadErr() error
 	Close() error
+}
+
+// Keys of Store.Truncated, one per cap; a fact kind's cap is truncFactKey(kind).
+const (
+	truncHostNames      = "host-names"
+	truncHostServices   = "host-services"
+	truncOSFamilies     = "os-families"
+	truncOSSignals      = "os-signals"
+	truncWantedNames    = "wanted-names"
+	truncWantedQueriers = "wanted-queriers"
+	truncWantedIPs      = "wanted-ips"
+	truncVRRPPairs      = "vrrp-pairs"
+)
+
+func truncFactKey(kind string) string { return "facts:" + kind }
+
+// copyCounts returns a copy of a drop counter, or nil when nothing was dropped,
+// so both backends report "no truncation" the same way.
+func copyCounts(m map[string]int) map[string]int {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
 
 // NetFact is a network-wide infrastructure fact learned passively, e.g.
@@ -241,6 +280,8 @@ type Memory struct {
 	vrrp   map[string]map[string]bool
 	nvrrp  int
 	nextID int64
+	// trunc counts the new elements each cap dropped (see Store.Truncated).
+	trunc map[string]int
 }
 
 var _ Store = (*Memory)(nil)
@@ -256,8 +297,19 @@ func NewMemory() *Memory {
 		facts:    map[NetFact]bool{},
 		osg:      map[int64]map[string]map[string]float64{},
 		vrrp:     map[string]map[string]bool{},
+		trunc:    map[string]int{},
 	}
 }
+
+// Truncated returns how many new elements each cap dropped (nil if none).
+func (m *Memory) Truncated() map[string]int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return copyCounts(m.trunc)
+}
+
+// ReadErr is always nil: in-memory reads cannot fail.
+func (m *Memory) ReadErr() error { return nil }
 
 // vrrpPairs returns the (VIP, sender MAC) pairs a VRRP advertisement carries:
 // one per advertised virtual IP, keyed by the MAC it was sent from. Nothing for
@@ -294,12 +346,17 @@ func (m *Memory) AddWantedName(querier, name string) error {
 	qs := m.wanted[name]
 	if qs == nil {
 		if len(m.wanted) >= MaxWantedNames {
+			m.trunc[truncWantedNames]++
 			return nil // at the cap: a new name is dropped
 		}
 		qs = map[string]bool{}
 		m.wanted[name] = qs
 	}
-	if querier != "" && !qs[querier] && len(qs) < querierCap {
+	if querier != "" && !qs[querier] {
+		if len(qs) >= querierCap {
+			m.trunc[truncWantedQueriers]++
+			return nil // at the cap: a new querier is dropped
+		}
 		qs[querier] = true
 	}
 	return nil
@@ -339,9 +396,14 @@ func (m *Memory) WantedQueriers() map[string][]string {
 func (m *Memory) AddWantedIP(ip string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ip != "" && (m.wantedIP[ip] || len(m.wantedIP) < wantedIPCap) {
-		m.wantedIP[ip] = true
+	if ip == "" || m.wantedIP[ip] {
+		return nil
 	}
+	if len(m.wantedIP) >= wantedIPCap {
+		m.trunc[truncWantedIPs]++
+		return nil // at the cap: a new IP is dropped
+	}
+	m.wantedIP[ip] = true
 	return nil
 }
 
@@ -372,6 +434,7 @@ func (m *Memory) AddNetFact(kind, value string) error {
 		return nil // already present (dedupe)
 	}
 	if m.countKind(kind) >= MaxFactsPerKind {
+		m.trunc[truncFactKey(kind)]++
 		return nil // at the cap: a new value is dropped
 	}
 	m.facts[nf] = true
@@ -429,8 +492,12 @@ func (m *Memory) SaveObservation(e model.Event) error {
 	}
 	for _, p := range vrrpPairs(e) {
 		vip, mac := p[0], p[1]
-		if m.vrrp[vip][mac] || m.nvrrp >= MaxFactsPerKind {
-			continue // already present, or at the cap: a new pair is dropped
+		if m.vrrp[vip][mac] {
+			continue // already present
+		}
+		if m.nvrrp >= MaxFactsPerKind {
+			m.trunc[truncVRRPPairs]++
+			continue // at the cap: a new pair is dropped
 		}
 		if m.vrrp[vip] == nil {
 			m.vrrp[vip] = map[string]bool{}
@@ -475,7 +542,10 @@ func (m *Memory) AddHostname(hostID int64, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if h := m.byID[hostID]; h != nil {
-		h.Hostnames = addUnique(h.Hostnames, name)
+		var dropped bool
+		if h.Hostnames, dropped = addCapped(h.Hostnames, name); dropped {
+			m.trunc[truncHostNames]++
+		}
 	}
 	return nil
 }
@@ -485,7 +555,10 @@ func (m *Memory) AddService(hostID int64, _ model.Protocol, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if h := m.byID[hostID]; h != nil {
-		h.Services = addUnique(h.Services, name)
+		var dropped bool
+		if h.Services, dropped = addCapped(h.Services, name); dropped {
+			m.trunc[truncHostServices]++
+		}
 	}
 	return nil
 }
@@ -510,12 +583,14 @@ func (m *Memory) AddOSGuess(hostID int64, family string, confidence float64, sig
 	sigs := fams[family]
 	if sigs == nil {
 		if len(fams) >= maxOSFamilies {
+			m.trunc[truncOSFamilies]++
 			return nil // at the cap: a new family is dropped
 		}
 		sigs = map[string]float64{}
 		fams[family] = sigs
 	}
 	if _, seen := sigs[signal]; !seen && len(sigs) >= maxOSSignals {
+		m.trunc[truncOSSignals]++
 		return nil // at the cap: a new signal is dropped
 	}
 	if confidence > sigs[signal] {
@@ -650,16 +725,23 @@ var (
 )
 
 func addUnique(s []string, v string) []string {
+	s, _ = addCapped(s, v)
+	return s
+}
+
+// addCapped appends v to s unless it is empty or already there; dropped
+// reports a NEW value refused because s already holds maxPerHost.
+func addCapped(s []string, v string) (out []string, dropped bool) {
 	if v == "" {
-		return s
+		return s, false
 	}
 	for _, x := range s {
 		if x == v {
-			return s
+			return s, false
 		}
 	}
 	if len(s) >= maxPerHost {
-		return s
+		return s, true
 	}
-	return append(s, v)
+	return append(s, v), false
 }

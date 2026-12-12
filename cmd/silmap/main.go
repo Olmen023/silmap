@@ -185,7 +185,17 @@ func run(o options) error {
 	}
 
 	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC()}
-	return emit(o, meta, st.Hosts(), st.WantedQueriers(), st.WantedIPs(), st.NetFacts(), st.Conflicts())
+	if err := emit(o, meta, st.Hosts(), st.WantedQueriers(), st.WantedIPs(), st.NetFacts(), st.Conflicts(), st.Truncated()); err != nil {
+		return err
+	}
+	// The store reads return what they could read: a database read error
+	// leaves a short or empty inventory that would pass for a quiet segment.
+	// The report is still written (what was read stands), but the run fails so
+	// the exit status flags it as incomplete.
+	if rerr := st.ReadErr(); rerr != nil {
+		return fmt.Errorf("reading the inventory store failed, the report may be incomplete: %w", rerr)
+	}
+	return nil
 }
 
 // buildSource selects the capture backend: live (linux+cgo), an offline pcap
@@ -375,8 +385,8 @@ func (e *errWriter) Write(p []byte) (int, error) {
 // in the same directory and renamed into place only once complete, so a failed
 // run never leaves a truncated report, and an existing symlink at the path is
 // replaced rather than followed.
-func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict) error {
-	inv := report.BuildInventory(hosts, queriers, wantedIPs, facts, conflicts)
+func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict, truncated map[string]int) error {
+	inv := report.BuildInventory(hosts, queriers, wantedIPs, facts, conflicts, truncated)
 	inv.Meta = &meta
 	if o.outFile == "" {
 		ew := &errWriter{w: os.Stdout}

@@ -307,7 +307,7 @@ func TestBuildStore(t *testing.T) {
 func TestEmitToFileAndErrors(t *testing.T) {
 	meta := report.Meta{Tool: "silmap test", Engagement: "E-EMIT", Operator: "op"}
 	out := filepath.Join(t.TempDir(), "emit.json")
-	if err := emit(options{format: "json", outFile: out}, meta, nil, nil, nil, nil, nil); err != nil {
+	if err := emit(options{format: "json", outFile: out}, meta, nil, nil, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(out)
@@ -317,7 +317,7 @@ func TestEmitToFileAndErrors(t *testing.T) {
 	if !strings.Contains(string(b), "E-EMIT") {
 		t.Errorf("emitted report lacks the engagement metadata:\n%s", b)
 	}
-	if err := emit(options{format: "xml", outFile: filepath.Join(t.TempDir(), "x")}, meta, nil, nil, nil, nil, nil); err == nil {
+	if err := emit(options{format: "xml", outFile: filepath.Join(t.TempDir(), "x")}, meta, nil, nil, nil, nil, nil, nil); err == nil {
 		t.Error("emit with an unknown format should error")
 	}
 }

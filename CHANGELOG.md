@@ -111,6 +111,21 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **The report says when a store cap dropped data, quotes forged annotations
+  and fails on a database read error.** A full cap (facts per kind, hostnames
+  and services per host, OS families and signals, queried names and their
+  queriers, ARP-requested IPs, VRRP pairs) used to drop new values silently, so
+  a flood of forged DHCP gateways could hide the real one. Both backends now
+  count each new value a cap refused (a duplicate is not counted; SQLite counts
+  in process memory, for the current run only), and the text, `-summary` and
+  Markdown reports add a line such as `Truncated (cap reached, oldest kept):
+  facts:gateway=+12`; JSON gains `truncated`. In the text report a model,
+  vendor, OS, OS signal, domain or service, and in the summary a vendor,
+  domain, VTP domain, STP root, management device name, route or queried name,
+  holding `[`, `]`, `=`, `@`, `"` or `\` is shown Go-quoted, so it cannot
+  imitate other annotations. SQLite reads no longer swallow `Query`/`Scan`/
+  iteration errors: the report is still written, but silmap then exits non-zero
+  instead of passing a short or empty inventory for a quiet segment.
 - **The store no longer grows without limit on hostile traffic, and both
   backends agree on order.** The in-memory store keeps only the (source IP,
   MAC) bindings IP-conflict detection needs instead of every event. Both
