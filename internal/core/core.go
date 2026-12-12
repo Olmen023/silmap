@@ -64,6 +64,21 @@ func cleanText(s string) string {
 	return s
 }
 
+// mgmtFact renders a "mgmt-ip" fact value: the management IP, followed by the
+// advertising device's name in parentheses when known ("10.0.0.3 (core-sw)").
+// It returns "" when there is no IP. The report splits it back at the first
+// space (an IP never contains one).
+func mgmtFact(ip, device string) string {
+	ip = cleanText(ip)
+	if ip == "" {
+		return ""
+	}
+	if device = cleanText(device); device != "" {
+		return ip + " (" + device + ")"
+	}
+	return ip
+}
+
 // Consume reads events until the channel closes, projecting each one into the
 // store. It returns the first persistence error, if any.
 func (c *Correlator) Consume(events <-chan model.Event) error {
@@ -116,6 +131,14 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		}
 		if e.STPRoot != "" {
 			_ = c.store.AddNetFact("stp-root", e.STPRoot)
+		}
+		// A CDP/LLDP management address is kept as a fact, never as the
+		// sender's IP: the frame comes from a port MAC while the address lives
+		// on another interface (an SVI), so it must not feed host identity or
+		// the IP-conflict check. The advertising device's name rides along so
+		// the report can say whose address it is.
+		if v := mgmtFact(e.MgmtIP, e.Hostname); v != "" {
+			_ = c.store.AddNetFact("mgmt-ip", v)
 		}
 		// Advertised routes (RIP) are network-wide too: the subnets a router
 		// says are reachable beyond this segment.

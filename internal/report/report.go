@@ -173,6 +173,13 @@ func Summary(w io.Writer, inv Inventory) {
 	if len(inv.STPRoots) > 0 {
 		fmt.Fprintf(w, "  STP root bridge: %s\n", strings.Join(inv.STPRoots, ", "))
 	}
+	if len(inv.MgmtIPs) > 0 {
+		labels := make([]string, 0, len(inv.MgmtIPs))
+		for _, m := range inv.MgmtIPs {
+			labels = append(labels, m.label())
+		}
+		fmt.Fprintf(w, "  Management IPs (CDP/LLDP): %s\n", strings.Join(labels, ", "))
+	}
 	if len(inv.Routes) > 0 {
 		fmt.Fprintf(w, "  Advertised routes (RIP): %s\n", strings.Join(inv.Routes, ", "))
 	}
@@ -615,6 +622,12 @@ func priorityTargets(inv Inventory) []string {
 			add(h.IP, "server")
 		}
 	}
+	// A device's advertised management address (CDP/LLDP) is where it is
+	// administered from: as valuable as the device itself, and no longer a
+	// host's own IP (the frame came from a port MAC), so listed explicitly.
+	for _, m := range inv.MgmtIPs {
+		add(m.IP, "management IP")
+	}
 	for _, a := range inv.WeakRoutingAuth {
 		add(a.IP, "weak routing auth ("+weakRoutingProto(a.Service)+")")
 	}
@@ -681,6 +694,60 @@ func factValues(facts []store.NetFact, kind string) []string {
 		}
 	}
 	return out
+}
+
+// MgmtAddr is a management address a device advertised over CDP/LLDP, with the
+// device's advertised name when known. It is network-wide intel, deliberately
+// kept off the host graph: the CDP/LLDP frame comes from a port MAC, while the
+// address lives on another interface (an SVI) that answers ARP with its own MAC.
+type MgmtAddr struct {
+	IP     string `json:"ip"`
+	Device string `json:"device,omitempty"`
+}
+
+// label renders a management address as "ip (device)", or just the IP.
+func (m MgmtAddr) label() string {
+	if m.Device == "" {
+		return m.IP
+	}
+	return m.IP + " (" + m.Device + ")"
+}
+
+// mgmtAddrs parses the "mgmt-ip" facts, written by core as "<ip>" or
+// "<ip> (<device>)", sorted by numeric IP then device name. A value without
+// the parenthesised suffix is taken whole as the IP.
+func mgmtAddrs(values []string) []MgmtAddr {
+	out := make([]MgmtAddr, 0, len(values))
+	for _, v := range values {
+		m := MgmtAddr{IP: v}
+		if i := strings.Index(v, " ("); i > 0 && strings.HasSuffix(v, ")") {
+			m = MgmtAddr{IP: v[:i], Device: v[i+2 : len(v)-1]}
+		}
+		out = append(out, m)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].IP != out[j].IP {
+			return ipLess(out[i].IP, out[j].IP)
+		}
+		return out[i].Device < out[j].Device
+	})
+	// One entry per IP: CDP and LLDP may name the same switch differently
+	// (sw-core.lab.local / sw-core) or one may give no name.
+	var merged []MgmtAddr
+	for _, m := range out {
+		if n := len(merged); n > 0 && merged[n-1].IP == m.IP {
+			if m.Device != "" {
+				if merged[n-1].Device == "" {
+					merged[n-1].Device = m.Device
+				} else {
+					merged[n-1].Device += ", " + m.Device
+				}
+			}
+			continue
+		}
+		merged = append(merged, m)
+	}
+	return merged
 }
 
 // vtpMaxDomainLines caps the "VTP domain" lines printed by the text and
@@ -821,6 +888,7 @@ type Inventory struct {
 	VTPVLANs        []string           `json:"vtp_vlans,omitempty"`
 	VTPDomains      []string           `json:"vtp_domains,omitempty"`
 	STPRoots        []string           `json:"stp_roots,omitempty"`
+	MgmtIPs         []MgmtAddr         `json:"mgmt_ips,omitempty"`
 	Routes          []string           `json:"routes,omitempty"`
 	QueriedUnseen   []UnseenName       `json:"queried_unseen,omitempty"`
 	SilentHosts     []string           `json:"silent_hosts,omitempty"`
@@ -865,6 +933,7 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		VTPVLANs:        sortNumeric(factValues(facts, "vtp-vlan")),
 		VTPDomains:      vtpDomains(factValues(facts, "vtp-domain")),
 		STPRoots:        factValues(facts, "stp-root"),
+		MgmtIPs:         mgmtAddrs(factValues(facts, "mgmt-ip")),
 		Routes:          sortRoutes(factValues(facts, "route")),
 		QueriedUnseen:   unresolvedNames(hosts, queriers),
 		SilentHosts:     sortIPs(silentHosts(hosts, wantedIPs)),
@@ -950,7 +1019,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("\n")
 
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
-	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.Routes) > 0 {
+	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.MgmtIPs) > 0 || len(inv.Routes) > 0 {
 		p("## Infrastructure\n\n")
 		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv.Hosts))
 		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv.Hosts))
@@ -968,6 +1037,18 @@ func Markdown(w io.Writer, inv Inventory) error {
 			p("- **VTP domain:** … and %d more\n", vtpMore)
 		}
 		mdList(w, "STP root bridge", inv.STPRoots)
+		// The device name comes off the wire: render it as inline code.
+		if len(inv.MgmtIPs) > 0 {
+			labels := make([]string, 0, len(inv.MgmtIPs))
+			for _, m := range inv.MgmtIPs {
+				l := m.IP
+				if m.Device != "" {
+					l += " (" + mdCode(m.Device) + ")"
+				}
+				labels = append(labels, l)
+			}
+			mdList(w, "Management IPs (CDP/LLDP)", labels)
+		}
 		mdList(w, "Advertised routes", inv.Routes)
 		p("\n")
 	}

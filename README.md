@@ -137,11 +137,18 @@ Nineteen passive parsers feed the correlator:
 - **WS-Discovery** (UDP 3702) — SOAP announcements from Windows Function
   Discovery, printers, NAS boxes and IP cameras, classified by `<Types>`.
 - **LLDP** (EtherType 0x88cc) — switch/router/phone system name, management IP,
-  role from the advertised capabilities and the 802.1 port VLAN.
+  role from the advertised capabilities and the 802.1 port VLAN. The
+  management IP (from LLDP or CDP) is reported as such, not as the sending
+  port's address: a switch sends from each port's MAC while its SVI answers ARP
+  from another.
 - **CDP** (SNAP 0x2000) — the Cisco equivalent, plus the exact platform/model
   string (e.g. `cisco WS-C2960`) and the native VLAN.
 - **HSRP** (UDP 1985) / **VRRP** (IP proto 112) — the virtual gateway IP
-  clients route through, Cisco-proprietary and open-standard respectively.
+  clients route through, Cisco-proprietary and open-standard respectively. A
+  hello sent from the virtual MAC is attributed to the virtual IP, not to the
+  active router's real address (which is not recorded from it), so the router
+  talking from its burned-in MAC raises no false IP conflict. Only HSRPv1 and
+  IPv4 VRRP are decoded.
 - **STP** (802.1D Config and 802.1w/MSTP BPDUs) — the spanning-tree root
   bridge, the logical center of the switched segment.
 - **OSPF** (IP proto 89) — OSPFv2 Hello packets leak a router's router-id, area
@@ -256,9 +263,10 @@ parsers) and `make fuzz` (fuzz the parsers).
 ## Example output
 
 ```
-Passive inventory — 12 host(s)
+Passive inventory — 13 host(s)
+10.0.0.1        00:00:0c:07:ac:0a  [vendor=HSRP virtual, group 10 role=network-device via=2]
 10.0.0.1        66:66:66:66:66:66  [vendor=locally administered]
-10.0.0.2        00:00:0c:07:ac:0a  [vendor=HSRP virtual, group 10 role=network-device svc=ospf-area-0.0.0.0/auth-none via=3]
+10.0.0.2        00:00:0c:00:00:02  [vendor=Cisco role=network-device svc=ospf-area-0.0.0.0/auth-none]
 10.0.0.3        00:1b:0d:00:00:03 core-sw  [model=cisco WS-C2960 role=network-device svc=eigrp-as-100/auth-none,dtp-desirable/access,vtp-v2 via=6]
 10.0.0.4        4c:5e:0c:00:00:04 edge-rtr  [os=network-device(90%) model=RB951Ui-2HnD vendor=MikroTik role=network-device svc=routeros-6.49.10]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
@@ -270,12 +278,12 @@ Passive inventory — 12 host(s)
 10.0.0.70       00:14:22:00:00:70 laptop01  [os=Windows(90%) vendor=Dell via=3]
 10.0.1.2        52:54:00:00:01:02  [vendor=QEMU/KVM role=network-device svc=rip-v2/auth-none via=2]
 
-Summary — 12 host(s)
+Summary — 13 host(s)
   Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host, 3 routers with weak routing auth, 1 DTP port open to trunking
-  OS: Apple=1 Linux=1 Windows=3 network-device=1 unknown=6
+  OS: Apple=1 Linux=1 Windows=3 network-device=1 unknown=7
   Domain controllers: (none)
   Servers: 10.0.0.60 FILESRV01 (Dell)
-  Network devices: 10.0.0.2 (HSRP virtual, group 10), 10.0.0.3 core-sw, 10.0.0.4 edge-rtr (MikroTik), 10.0.1.2 (QEMU/KVM)
+  Network devices: 10.0.0.1 (HSRP virtual, group 10), 10.0.0.2 (Cisco), 10.0.0.3 core-sw, 10.0.0.4 edge-rtr (MikroTik), 10.0.1.2 (QEMU/KVM)
   Virtual machines: 10.0.0.20 (VMware), 10.0.1.2 (QEMU/KVM)
   Randomized / locally-administered MACs: 10.0.0.1 (locally administered)
   Gateways: 10.0.0.1, 10.0.1.1
@@ -286,6 +294,7 @@ Summary — 12 host(s)
   VTP VLANs: 1, 10, 20, 99
   VTP domain: LAB (revision 42, updater 10.0.0.3)
   STP root bridge: 00:1b:0d:00:00:03 (priority 32768)
+  Management IPs (CDP/LLDP): 10.0.0.3 (core-sw)
   Advertised routes (RIP): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12
   Weak routing auth (route injection risk): 10.0.0.2 ospf-area-0.0.0.0/auth-none
   Weak routing auth (route injection risk): 10.0.0.3 eigrp-as-100/auth-none
@@ -323,8 +332,8 @@ omitted when empty.
 | `mac` | `mac:<mac>` | _(none)_ |
 
 An `ip` node is materialized only for an address that no host owns but still
-plays a role (`kind` = `gateway`, `dns`, `dhcp-server`, `silent`, `querier`,
-`contested`), or for a contested IP. A `mac` node is materialized only for a
+plays a role (`kind` = `gateway`, `dns`, `dhcp-server`, `mgmt` — a CDP/LLDP
+management address —, `silent`, `querier`, `contested`), or for a contested IP. A `mac` node is materialized only for a
 conflict MAC no host carries.
 
 ### Edge types

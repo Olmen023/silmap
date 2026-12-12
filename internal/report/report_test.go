@@ -453,7 +453,9 @@ func TestSummary(t *testing.T) {
 // FHRP virtual MAC is annotated in all three renderings: the virtual MAC is
 // "… — expected" and the other claimant is "(suspect)".
 func TestFHRPConflictAnnotations(t *testing.T) {
-	hosts := []model.Host{{IP: "10.0.0.2", MAC: "00:00:0c:07:ac:0a"}}
+	// The virtual MAC's host is known under the VIP: HSRP hellos from it are
+	// attributed to the virtual IP, not the router's real IP.
+	hosts := []model.Host{{IP: "10.0.0.1", MAC: "00:00:0c:07:ac:0a"}}
 	facts := []store.NetFact{{Kind: "gateway", Value: "10.0.0.1"}}
 	conflicts := []store.IPConflict{
 		{IP: "10.0.0.1", MACs: []string{"00:00:0c:07:ac:0a", "66:66:66:66:66:66"}},
@@ -1033,5 +1035,49 @@ func TestVTPDomainsBounded(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "D19 (revision 19)") {
 		t.Errorf("JSON should keep every collapsed domain: %s", b)
+	}
+}
+
+// TestMgmtAddrs checks the "mgmt-ip" facts parse back into (IP, device) pairs,
+// sorted numerically by IP, one entry per IP (a bare IP merges into the named
+// one, and two names for one IP are joined).
+func TestMgmtAddrs(t *testing.T) {
+	got := mgmtAddrs([]string{"10.0.0.20 (sw-b)", "10.0.0.3 (sw-a)", "10.0.0.3", "fe80::1 (ap (lobby))", "10.0.0.20 (sw-b.lab)"})
+	want := []MgmtAddr{
+		{IP: "10.0.0.3", Device: "sw-a"},
+		{IP: "10.0.0.20", Device: "sw-b, sw-b.lab"},
+		{IP: "fe80::1", Device: "ap (lobby)"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("mgmtAddrs = %+v, want %+v", got, want)
+	}
+	if got := mgmtAddrs(nil); got != nil {
+		t.Errorf("mgmtAddrs(nil) = %+v, want nil", got)
+	}
+}
+
+// TestMgmtIPInGraph checks a management IP no host owns becomes an "ip" node
+// of kind "mgmt", and a host that owns one carries infra "mgmt".
+func TestMgmtIPInGraph(t *testing.T) {
+	inv := BuildInventory(
+		[]model.Host{{IP: "10.0.0.3", MAC: "00:1b:0d:00:00:01"}, {MAC: "00:1b:0d:00:00:11", Hostnames: []string{"sw"}}},
+		nil, nil,
+		[]store.NetFact{{Kind: "mgmt-ip", Value: "10.0.0.3 (sw)"}, {Kind: "mgmt-ip", Value: "10.9.9.9 (other)"}},
+		nil,
+	)
+	g := BuildGraph(inv)
+	var sawIP, sawHost bool
+	for _, n := range g.Nodes {
+		switch n.ID {
+		case "ip:10.9.9.9":
+			sawIP = n.Attr["kind"] == "mgmt"
+		case "host:10.0.0.3|00:1b:0d:00:00:01":
+			sawHost = n.Attr["infra"] == "mgmt"
+		case "ip:10.0.0.3":
+			t.Errorf("unexpected ip node for a host-owned management IP")
+		}
+	}
+	if !sawIP || !sawHost {
+		t.Errorf("mgmt ip node=%v host infra=%v, want both; nodes %+v", sawIP, sawHost, g.Nodes)
 	}
 }

@@ -28,6 +28,12 @@ func (VRRP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 	v := l.(*layers.VRRPv2)
+	// gopacket decodes VRRP addresses 4 bytes at a time, so a VRRPv3-over-IPv6
+	// advert would yield bogus IPv4 "VIPs" that then become SrcIP. Only IPv4
+	// VRRP is parsed.
+	if pkt.Layer(layers.LayerTypeIPv4) == nil {
+		return nil, false
+	}
 
 	var routers []string
 	for _, ip := range v.IPAddress {
@@ -42,14 +48,17 @@ func (VRRP) Parse(f sensor.Frame) (*model.Event, bool) {
 	// VRRP's IP TTL is fixed at 255 by the RFC, not an initial-TTL OS signal,
 	// so it is deliberately not passed on.
 	mac, ip, _ := srcAddrs(pkt)
+	// The master advertises from the virtual MAC with its real IP: attribute
+	// the hello to the (first) virtual IP instead — see fhrpSource.
+	srcIP, summary := fhrpSource(mac, ip, routers[0], "vrrp advertisement")
 	return &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoVRRP,
 		Iface:     f.Iface,
-		SrcIP:     ip,
+		SrcIP:     srcIP,
 		SrcMAC:    mac,
 		Role:      "network-device", // the speaker is a router
 		Routers:   routers,
-		Summary:   "vrrp advertisement, vip " + routers[0],
+		Summary:   summary,
 	}, true
 }

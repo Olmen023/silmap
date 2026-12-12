@@ -3,6 +3,7 @@ package store
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"silmap/internal/model"
 )
@@ -42,6 +43,36 @@ func TestMemoryConflicts(t *testing.T) {
 	m := NewMemory()
 	feedBindings(t, m)
 	assertConflict(t, m.Conflicts())
+}
+
+// TestHostsSameIPOrderedByMAC checks two hosts sharing an IP (an FHRP virtual
+// MAC and an impostor both claiming the gateway) come back in MAC order from
+// both backends, so reports listing them are deterministic.
+func TestHostsSameIPOrderedByMAC(t *testing.T) {
+	db, err := OpenSQLite(filepath.Join(t.TempDir(), "h.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, s := range []Store{NewMemory(), db} {
+		for _, mac := range []string{"66:66:66:66:66:66", "00:00:0c:07:ac:0a", "00:00:0c:00:00:02"} {
+			ip := "10.0.0.1"
+			if mac == "00:00:0c:00:00:02" {
+				ip = "10.0.0.2"
+			}
+			if _, err := s.UpsertHost(ip, mac, "eth0", time.Unix(0, 0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got []string
+		for _, h := range s.Hosts() {
+			got = append(got, h.IP+"|"+h.MAC)
+		}
+		want := []string{"10.0.0.1|00:00:0c:07:ac:0a", "10.0.0.1|66:66:66:66:66:66", "10.0.0.2|00:00:0c:00:00:02"}
+		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+			t.Errorf("%T hosts = %v, want %v", s, got, want)
+		}
+	}
 }
 
 func TestSQLiteConflicts(t *testing.T) {

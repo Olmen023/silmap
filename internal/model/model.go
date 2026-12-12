@@ -76,6 +76,12 @@ type Event struct {
 	// STPRoot is the spanning-tree root bridge ("mac (priority N)") a BPDU
 	// names: the logical center of the switched segment.
 	STPRoot string
+	// MgmtIP is the management address a device advertises over CDP/LLDP. It is
+	// deliberately NOT SrcIP: a switch sends CDP/LLDP from each port's own MAC
+	// while the management IP lives on an SVI answering ARP with another MAC, so
+	// binding the two would fake an IP conflict and attach an address to the
+	// port that may not even be on this segment. Recorded as a "mgmt-ip" fact.
+	MgmtIP string
 	// Summary is a one-line description, never full packet contents.
 	Summary string
 }

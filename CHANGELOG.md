@@ -111,6 +111,19 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **No false "possible ARP spoofing" from first-hop redundancy or switch
+  management.** The active HSRP router / VRRP master sends hellos from the
+  virtual MAC with its real IP, so that IP got tied to the virtual MAC and the
+  router's own burned-in MAC was flagged as the suspect; a hello from a virtual
+  MAC is now attributed to the virtual IP (the real address is not kept, as it
+  may be outside the ROE scope). CDP/LLDP management addresses (an SVI that
+  answers ARP from another MAC, or not on the segment at all) are no longer
+  used as the sending port's IP: they go to their own field (a "Management
+  IPs (CDP/LLDP)" line, `mgmt_ips` in JSON, an `ip` node of kind `mgmt`, one
+  entry per address) and an out-of-scope one still drops the event, as
+  before. VRRP over IPv6, which gopacket decodes into bogus IPv4 addresses, is
+  ignored. Hosts sharing an IP are listed in MAC order.
+
 - **Passive parser edge cases.** WS-Discovery lost a device's `<Types>` (so a
   printer was not labelled one) when the opening tag carried attributes such
   as `xmlns:wprt="..."`; NBT-NS treated the owner's own name in a refresh with

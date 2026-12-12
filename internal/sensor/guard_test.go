@@ -166,3 +166,40 @@ func TestSensorSurvivesParserPanic(t *testing.T) {
 		t.Errorf("events = %+v, want one from the surviving parser", got)
 	}
 }
+
+// mgmtParser reports the frame's bytes as a management IP with no source IP,
+// as CDP/LLDP do.
+type mgmtParser struct{}
+
+func (mgmtParser) Protocol() model.Protocol { return "test" }
+func (mgmtParser) Parse(f Frame) (*model.Event, bool) {
+	return &model.Event{Protocol: "test", Iface: f.Iface, SrcMAC: "00:11:22:33:44:55", MgmtIP: string(f.Data)}, true
+}
+
+// TestSensorScopeGuardMgmtIP: a management IP outside the ROE drops the event,
+// as it did when CDP/LLDP carried it as SrcIP; the scope guard is not
+// weakened by moving it to its own field.
+func TestSensorScopeGuardMgmtIP(t *testing.T) {
+	r := loadTestROE(t)
+	audit, err := NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Close()
+	src := newFakeSource(
+		Frame{Iface: "eth0", Data: []byte("10.0.0.5")},    // in scope -> kept
+		Frame{Iface: "eth0", Data: []byte("192.168.1.9")}, // out of scope -> dropped
+	)
+	s := New(r, src, audit, mgmtParser{})
+	go s.Run(context.Background())
+	var got []model.Event
+	for e := range s.Events() {
+		got = append(got, e)
+	}
+	if len(got) != 1 || got[0].MgmtIP != "10.0.0.5" {
+		t.Fatalf("events = %+v, want only the in-scope management IP", got)
+	}
+	if st := s.Stats(); st.Dropped != 1 {
+		t.Errorf("dropped = %d, want 1", st.Dropped)
+	}
+}

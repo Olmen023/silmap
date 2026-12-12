@@ -48,12 +48,14 @@ func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if mac == "" && ip == "" && host == "" {
 		return nil, false
 	}
+	// The management address goes to MgmtIP, never SrcIP: a switch sends LLDP
+	// from each port's MAC, while that IP (an SVI) answers ARP with another MAC.
 	return &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoLLDP,
 		Iface:     f.Iface,
-		SrcIP:     ip,
 		SrcMAC:    mac,
+		MgmtIP:    ip,
 		Hostname:  host,
 		Role:      role,
 		VLAN:      vlan,

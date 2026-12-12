@@ -218,7 +218,32 @@ func TestOfflinePipeline(t *testing.T) {
 		return model.Host{}
 	}
 
-	sw := byIP("10.0.0.3") // the LLDP switch
+	byMAC := func(mac string) model.Host {
+		for _, h := range hosts {
+			if h.MAC == mac {
+				return h
+			}
+		}
+		t.Fatalf("host %s not found in %+v", mac, hosts)
+		return model.Host{}
+	}
+
+	// The LLDP switch: its management address is NOT the sending port's IP (a
+	// switch sends LLDP from each port's MAC), so the host is MAC-only and the
+	// address is kept as a "mgmt-ip" fact naming the device.
+	sw := byMAC("aa:bb:cc:00:00:03")
+	if sw.IP != "" {
+		t.Errorf("switch IP = %q, want empty (the LLDP management IP is not the port's)", sw.IP)
+	}
+	mgmt := false
+	for _, f := range st.NetFacts() {
+		if f.Kind == "mgmt-ip" && f.Value == "10.0.0.3 (core-sw)" {
+			mgmt = true
+		}
+	}
+	if !mgmt {
+		t.Errorf("LLDP management IP missing from net facts: %+v", st.NetFacts())
+	}
 	if len(sw.Hostnames) != 1 || sw.Hostnames[0] != "core-sw" {
 		t.Errorf("switch hostnames = %v, want [core-sw]", sw.Hostnames)
 	}
@@ -245,8 +270,15 @@ func TestOfflinePipeline(t *testing.T) {
 		t.Errorf("SSDP host sources = %v, want [ssdp]", ssdpHost.Sources)
 	}
 
-	// The HSRP router announced itself and the virtual gateway.
-	rtr := byIP("10.0.0.2")
+	// The HSRP hello came from the group's virtual MAC, so it is attributed to
+	// the virtual gateway IP (10.0.0.1), not the router's real IP (10.0.0.2).
+	rtr := byIP("10.0.0.1")
+	if rtr.MAC != "00:00:0c:07:ac:0a" {
+		t.Errorf("router MAC = %q, want the HSRP virtual MAC", rtr.MAC)
+	}
+	if c := st.Conflicts(); len(c) != 0 {
+		t.Errorf("conflicts = %+v, want none", c)
+	}
 	if rtr.Role != "network-device" || len(rtr.Sources) != 1 || rtr.Sources[0] != "hsrp" {
 		t.Errorf("router = {role:%q sources:%v}, want network-device / [hsrp]", rtr.Role, rtr.Sources)
 	}

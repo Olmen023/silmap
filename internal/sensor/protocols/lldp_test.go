@@ -63,8 +63,11 @@ func TestLLDPParse(t *testing.T) {
 	if ev.Role != "network-device" {
 		t.Errorf("Role = %q, want network-device (bridge/router caps)", ev.Role)
 	}
-	if ev.SrcIP != "10.0.0.2" {
-		t.Errorf("SrcIP = %q, want 10.0.0.2 (management address)", ev.SrcIP)
+	if ev.MgmtIP != "10.0.0.2" {
+		t.Errorf("MgmtIP = %q, want 10.0.0.2 (management address)", ev.MgmtIP)
+	}
+	if ev.SrcIP != "" {
+		t.Errorf("SrcIP = %q, want empty (the management address is not the port's)", ev.SrcIP)
 	}
 	if ev.VLAN != 10 {
 		t.Errorf("VLAN = %d, want 10 (802.1 port VLAN ID)", ev.VLAN)

@@ -311,13 +311,15 @@ func TestRenderGraphFormats(t *testing.T) {
 
 // TestGraphClaimFromHostUnderOtherIP checks that a conflict MAC belonging to a
 // host known under a different IP links from that host, not from an orphan mac
-// node: the store keys hosts by MAC, so an HSRP router answering for the
-// virtual gateway IP is one host (its own IP) that also claims the gateway.
+// node: the store keys hosts by MAC, so an impostor first seen under its own IP
+// (10.0.0.66) that later also claims the gateway is one host that claims it.
+// The HSRP virtual MAC is known under the virtual IP itself: its hellos are
+// attributed to the VIP, not to the router's real IP.
 func TestGraphClaimFromHostUnderOtherIP(t *testing.T) {
 	inv := Inventory{
 		Hosts: []model.Host{
-			{IP: "10.0.0.1", MAC: "66:66:66:66:66:66"},
-			{IP: "10.0.0.2", MAC: "00:00:0c:07:ac:0a"},
+			{IP: "10.0.0.1", MAC: "00:00:0c:07:ac:0a"},
+			{IP: "10.0.0.66", MAC: "66:66:66:66:66:66"},
 		},
 		Gateways:  []string{"10.0.0.1"},
 		Conflicts: []store.IPConflict{{IP: "10.0.0.1", MACs: []string{"00:00:0c:07:ac:0a", "66:66:66:66:66:66"}}},
@@ -329,8 +331,8 @@ func TestGraphClaimFromHostUnderOtherIP(t *testing.T) {
 		}
 	}
 	want := map[string]bool{
-		"host:10.0.0.2|00:00:0c:07:ac:0a": true,
-		"host:10.0.0.1|66:66:66:66:66:66": true,
+		"host:10.0.0.1|00:00:0c:07:ac:0a":  true,
+		"host:10.0.0.66|66:66:66:66:66:66": true,
 	}
 	for _, e := range g.Edges {
 		if e.Type != "claims" {
@@ -352,8 +354,8 @@ func TestGraphClaimFromHostUnderOtherIP(t *testing.T) {
 func TestGraphClaimsExpectedAttribute(t *testing.T) {
 	inv := Inventory{
 		Hosts: []model.Host{
+			{IP: "10.0.0.1", MAC: "00:00:0c:07:ac:0a"},
 			{IP: "10.0.0.1", MAC: "66:66:66:66:66:66"},
-			{IP: "10.0.0.2", MAC: "00:00:0c:07:ac:0a"},
 		},
 		Gateways: []string{"10.0.0.1"},
 		Conflicts: []store.IPConflict{{
@@ -370,7 +372,7 @@ func TestGraphClaimsExpectedAttribute(t *testing.T) {
 			continue
 		}
 		switch e.Source {
-		case "host:10.0.0.2|00:00:0c:07:ac:0a":
+		case "host:10.0.0.1|00:00:0c:07:ac:0a":
 			fhrp++
 			if e.Attr["expected"] != "true" {
 				t.Errorf("FHRP claim edge missing expected=true: %+v", e)

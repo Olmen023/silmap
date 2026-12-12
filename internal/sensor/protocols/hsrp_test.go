@@ -12,7 +12,8 @@ import (
 
 // TestHSRPParse builds an HSRPv1 Hello from an active router (real IP 10.0.0.2)
 // announcing the virtual gateway 10.0.0.1, and checks the parser recovers the
-// virtual IP as a gateway and marks the speaker a network device.
+// virtual IP as a gateway and marks the speaker a network device. The hello
+// comes from the virtual MAC, so it speaks for the virtual IP, not the real one.
 func TestHSRPParse(t *testing.T) {
 	srcMAC, _ := net.ParseMAC("00:00:0c:07:ac:0a") // HSRP virtual MAC range
 	eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x02}, EthernetType: layers.EthernetTypeIPv4}
@@ -32,8 +33,8 @@ func TestHSRPParse(t *testing.T) {
 	if !ok {
 		t.Fatal("HSRP frame not parsed")
 	}
-	if ev.SrcIP != "10.0.0.2" {
-		t.Errorf("SrcIP = %q, want 10.0.0.2 (the real router)", ev.SrcIP)
+	if ev.SrcIP != "10.0.0.1" {
+		t.Errorf("SrcIP = %q, want 10.0.0.1 (the VIP the virtual MAC answers for)", ev.SrcIP)
 	}
 	if len(ev.Routers) != 1 || ev.Routers[0] != "10.0.0.1" {
 		t.Errorf("Routers = %v, want [10.0.0.1] (virtual gateway)", ev.Routers)

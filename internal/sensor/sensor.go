@@ -144,6 +144,15 @@ func (s *Sensor) Run(ctx context.Context) error {
 						continue
 					}
 				}
+				// A CDP/LLDP management IP describes the device as much as a
+				// source IP would: an out-of-scope one drops the event, exactly
+				// as it did when it was carried as SrcIP.
+				if ev.MgmtIP != "" {
+					if ip := net.ParseIP(ev.MgmtIP); ip != nil && !s.roe.InScope(ip) {
+						dropped++
+						continue
+					}
+				}
 				events++
 				byProto[ev.Protocol]++
 				select {

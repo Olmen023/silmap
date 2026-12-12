@@ -45,8 +45,10 @@ func TestVRRPParse(t *testing.T) {
 	if !ok {
 		t.Fatal("VRRP frame not parsed")
 	}
-	if ev.SrcIP != "10.0.0.2" {
-		t.Errorf("SrcIP = %q, want 10.0.0.2 (the master router)", ev.SrcIP)
+	// Sent from the virtual MAC: the hello speaks for the VIP, not the master's
+	// real IP (which would otherwise be bound to the virtual MAC).
+	if ev.SrcIP != "10.0.0.1" {
+		t.Errorf("SrcIP = %q, want 10.0.0.1 (the VIP the virtual MAC answers for)", ev.SrcIP)
 	}
 	if len(ev.Routers) != 1 || ev.Routers[0] != "10.0.0.1" {
 		t.Errorf("Routers = %v, want [10.0.0.1] (virtual gateway)", ev.Routers)

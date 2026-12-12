@@ -66,6 +66,11 @@ func BuildGraph(inv Inventory) Graph {
 	for _, ip := range inv.DHCPServers {
 		addKind(ip, "dhcp-server")
 	}
+	mgmtIPs := map[string]bool{}
+	for _, m := range inv.MgmtIPs {
+		mgmtIPs[m.IP] = true
+		addKind(m.IP, "mgmt")
+	}
 	for _, ip := range inv.SilentHosts {
 		addKind(ip, "silent")
 	}
@@ -114,6 +119,9 @@ func BuildGraph(inv Inventory) Graph {
 		}
 		if containsString(inv.DHCPServers, h.IP) {
 			infra = append(infra, "dhcp-server")
+		}
+		if h.IP != "" && mgmtIPs[h.IP] {
+			infra = append(infra, "mgmt")
 		}
 		set("infra", strings.Join(infra, ","))
 
@@ -274,7 +282,7 @@ func containsString(list []string, v string) bool {
 
 // kindOrder is the canonical rendering order for an IP node's "kind" list, so
 // the comma-joined string is stable.
-var kindOrder = []string{"gateway", "dns", "dhcp-server", "silent", "querier", "contested"}
+var kindOrder = []string{"gateway", "dns", "dhcp-server", "mgmt", "silent", "querier", "contested"}
 
 func joinKinds(kinds map[string]bool) string {
 	var out []string

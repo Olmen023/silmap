@@ -494,7 +494,7 @@ func (m *Memory) Conflicts() []IPConflict {
 	return conflictsFrom(bindings)
 }
 
-// Hosts returns a snapshot of discovered hosts, sorted by IP.
+// Hosts returns a snapshot of discovered hosts, sorted by IP then MAC.
 func (m *Memory) Hosts() []model.Host {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -502,8 +502,21 @@ func (m *Memory) Hosts() []model.Host {
 	for _, h := range m.byID {
 		out = append(out, *h)
 	}
-	sort.Slice(out, func(i, j int) bool { return lessIP(out[i].IP, out[j].IP) })
+	sortHosts(out)
 	return out
+}
+
+// sortHosts orders hosts numerically by IP, then by MAC. Hosts are keyed by
+// MAC, so two of them can share an IP (an FHRP virtual MAC and an impostor
+// both claiming the virtual gateway): the MAC tie-break keeps the order
+// deterministic. Shared by both store backends.
+func sortHosts(hs []model.Host) {
+	sort.Slice(hs, func(i, j int) bool {
+		if hs[i].IP != hs[j].IP {
+			return lessIP(hs[i].IP, hs[j].IP)
+		}
+		return hs[i].MAC < hs[j].MAC
+	})
 }
 
 // Close is a no-op for the in-memory store.

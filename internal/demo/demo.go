@@ -95,13 +95,17 @@ func Frames() [][]byte {
 	// Browser corroborates OS=Windows via the version string (not just TTL).
 	out = append(out, browse(mac("00:14:22:00:00:65"), net.IP{10, 0, 0, 65}, "DESKTOP07", "CORP", 10, 0, 0x00000001))
 
-	// HSRP: the virtual gateway 10.0.0.1, announced by router 10.0.0.2.
+	// HSRP: the virtual gateway 10.0.0.1, announced by the active router
+	// 10.0.0.2. As on a real network the hello leaves from the group's virtual
+	// MAC with the router's real IP as source; silmap attributes it to the
+	// virtual IP (the address that MAC answers for), not to 10.0.0.2.
 	out = append(out, hsrp(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 1}))
 
-	// OSPF: router 10.0.0.2 (MAC 00:00:0c:07:ac:0a, the same HSRP router) as
-	// router-id 10.0.0.2, DR 10.0.0.2, area 0, no authentication — a
-	// route-injection finding.
-	out = append(out, ospf(mac("00:00:0c:07:ac:0a"), net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 2}))
+	// OSPF: the same router 10.0.0.2, speaking from its own burned-in MAC
+	// (00:00:0c:00:00:02) as router-id 10.0.0.2, DR 10.0.0.2, area 0, no
+	// authentication — a route-injection finding. Its real IP stays bound to
+	// its real MAC, so the HSRP hello above causes no false IP conflict.
+	out = append(out, ospf(mac("00:00:0c:00:00:02"), net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 2}, net.IP{10, 0, 0, 2}))
 
 	// VRRP: the open-standard FHRP guarding the second in-scope subnet. Router
 	// 10.0.1.2 advertises the virtual gateway 10.0.1.1 for 10.0.1.0/24.
@@ -112,7 +116,10 @@ func Frames() [][]byte {
 	// — with no authentication, a route-injection finding.
 	out = append(out, ripv2(mac("52:54:00:00:01:02"), net.IP{10, 0, 1, 2}))
 
-	// LLDP: a core switch (10.0.0.3) advertising its name, capabilities and VLAN.
+	// LLDP: a core switch advertising its name, capabilities, VLAN and its
+	// management IP 10.0.0.3 — reported as a management address, not as the
+	// sending MAC's own IP (the switch's host gets 10.0.0.3 from its EIGRP
+	// hello below, which is sent from that IP).
 	out = append(out, lldp(mac("00:1b:0d:00:00:03"), net.IP{10, 0, 0, 3}, "core-sw", 10))
 
 	// CDP from the same core switch: Cisco's own discovery, speaking alongside

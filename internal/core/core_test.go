@@ -360,6 +360,39 @@ func TestCorrelatorFHRPVendor(t *testing.T) {
 	}
 }
 
+// TestCorrelatorMgmtIPFact checks that a CDP/LLDP management address becomes
+// a "mgmt-ip" fact naming the device (bare IP when unnamed) and never the
+// port host's IP, so it cannot feed an IP conflict.
+func TestCorrelatorMgmtIPFact(t *testing.T) {
+	st := store.NewMemory()
+	ch := make(chan model.Event, 3)
+	ch <- model.Event{Protocol: model.ProtoCDP, Iface: "eth0", SrcMAC: "00:1b:0d:00:00:11", MgmtIP: "10.0.0.3", Hostname: "sw\ncore", Timestamp: time.Now()}
+	ch <- model.Event{Protocol: model.ProtoLLDP, Iface: "eth0", SrcMAC: "00:1b:0d:00:00:12", MgmtIP: "10.0.0.4", Timestamp: time.Now()}
+	ch <- model.Event{Protocol: model.ProtoARP, Iface: "eth0", SrcIP: "10.0.0.3", SrcMAC: "00:1b:0d:00:00:01", Timestamp: time.Now()}
+	close(ch)
+	if err := New(st).Consume(ch); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range st.NetFacts() {
+		if f.Kind == "mgmt-ip" {
+			got = append(got, f.Value)
+		}
+	}
+	// The device name is cleaned like any hostname (the newline is dropped).
+	if want := []string{"10.0.0.3 (swcore)", "10.0.0.4"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("mgmt-ip facts = %q, want %q", got, want)
+	}
+	for _, h := range st.Hosts() {
+		if h.MAC != "00:1b:0d:00:00:01" && h.IP != "" {
+			t.Errorf("port host %s got IP %q, want none", h.MAC, h.IP)
+		}
+	}
+	if cs := st.Conflicts(); len(cs) != 0 {
+		t.Errorf("conflicts = %+v, want none", cs)
+	}
+}
+
 // TestCorrelatorProjects feeds a stream of events through the correlator and
 // checks that hostnames, services, sources and queried names land on the
 // right places in the host graph.

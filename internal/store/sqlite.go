@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -530,8 +529,8 @@ func (s *SQLite) Hosts() []model.Host {
 		out = append(out, *hosts[id])
 	}
 	// Order numerically by IP (SQL ORDER BY ip is a lexical TEXT sort, which puts
-	// 10.0.0.20 before 10.0.0.3), matching the in-memory store.
-	sort.Slice(out, func(i, j int) bool { return lessIP(out[i].IP, out[j].IP) })
+	// 10.0.0.20 before 10.0.0.3), then by MAC, matching the in-memory store.
+	sortHosts(out)
 	return out
 }
 

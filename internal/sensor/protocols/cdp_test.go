@@ -61,8 +61,11 @@ func TestCDPParse(t *testing.T) {
 	if ev.Hostname != "switch01" {
 		t.Errorf("Hostname = %q, want switch01", ev.Hostname)
 	}
-	if ev.SrcIP != "10.0.0.3" {
-		t.Errorf("SrcIP = %q, want 10.0.0.3", ev.SrcIP)
+	if ev.MgmtIP != "10.0.0.3" {
+		t.Errorf("MgmtIP = %q, want 10.0.0.3", ev.MgmtIP)
+	}
+	if ev.SrcIP != "" {
+		t.Errorf("SrcIP = %q, want empty (the advertised address is not the port's)", ev.SrcIP)
 	}
 	if ev.Role != "network-device" {
 		t.Errorf("Role = %q, want network-device (L2-switch cap)", ev.Role)

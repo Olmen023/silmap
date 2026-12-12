@@ -6,6 +6,7 @@ import (
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
+	"silmap/internal/fingerprint"
 	"silmap/internal/model"
 	"silmap/internal/sensor"
 )
@@ -45,14 +46,36 @@ func (HSRP) Parse(f sensor.Frame) (*model.Event, bool) {
 	// Note: HSRP's IP TTL is protocol-fixed at 1 (link-local), not the sender's
 	// initial TTL, so it is deliberately NOT passed on as a TTL OS signal.
 	mac, ip, _ := srcAddrs(pkt)
+	srcIP, summary := fhrpSource(mac, ip, vip.String(), "hsrp group announce")
 	return &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoHSRP,
 		Iface:     f.Iface,
-		SrcIP:     ip,
+		SrcIP:     srcIP,
 		SrcMAC:    mac,
 		Role:      "network-device", // the speaker is a router
 		Routers:   []string{vip.String()},
-		Summary:   "hsrp group announce, vip " + vip.String(),
+		Summary:   summary,
 	}, true
+}
+
+// fhrpSource picks the IP an HSRP/VRRP hello is attributed to. The active
+// router / master sends its hellos from the group's VIRTUAL MAC but with its
+// own REAL IP as the IP source; binding that real IP to the virtual MAC would
+// make the router's own ARP (from its burned-in MAC) look like a second
+// claimant of its address — a false "possible ARP spoofing". So when the
+// source MAC is an FHRP virtual MAC, the hello speaks for the virtual IP (the
+// address that MAC legitimately answers for) and the real IP is kept only in
+// the summary. A hello from a burned-in MAC (standby router, or HSRP use-bia)
+// keeps the normal (real IP, real MAC) attribution.
+func fhrpSource(mac, realIP, vip, what string) (srcIP, summary string) {
+	summary = what + ", vip " + vip
+	if _, virtual := fingerprint.FHRPVirtual(mac); !virtual {
+		return realIP, summary
+	}
+	// The real IP is deliberately not kept, not even in the summary: only the
+	// VIP goes through the ROE scope guard (as SrcIP), and the real address
+	// may be outside scope. The router shows up under its real IP when it
+	// talks from its burned-in MAC (ARP, OSPF, ...).
+	return vip, summary
 }
