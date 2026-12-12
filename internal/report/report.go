@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"silmap/internal/fingerprint"
 	"silmap/internal/model"
@@ -47,13 +48,31 @@ func Text(w io.Writer, hosts []model.Host) {
 	for _, h := range hosts {
 		line := fmt.Sprintf("%-15s %-17s", h.IP, h.MAC)
 		if len(h.Hostnames) > 0 {
-			line += " " + strings.Join(h.Hostnames, ",")
+			names := make([]string, len(h.Hostnames))
+			for i, n := range h.Hostnames {
+				names[i] = hostLabel(n)
+			}
+			line += " " + strings.Join(names, ",")
 		}
 		if tags := annotations(h); len(tags) > 0 {
 			line += "  [" + strings.Join(tags, " ") + "]"
 		}
 		fmt.Fprintln(w, line)
 	}
+}
+
+// hostLabel renders an untrusted hostname for the text report. An ordinary
+// name is shown as is; one containing whitespace, brackets, parentheses, "=",
+// "@", a comma, a quote or a backslash is shown Go-quoted, so it cannot pass
+// for the "[os=… role=…]" annotations, a vendor in parentheses or a second
+// hostname.
+func hostLabel(s string) string {
+	if strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune("[]()=@,\"\\", r)
+	}) < 0 {
+		return s
+	}
+	return strconv.Quote(s)
 }
 
 func annotations(h model.Host) []string {
@@ -146,13 +165,13 @@ func Summary(w io.Writer, inv Inventory) {
 	// against the host graph, so an infrastructure address that also announced
 	// itself is shown with its identity.
 	if len(inv.Gateways) > 0 {
-		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(inv.Gateways, hosts), ", "))
+		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(inv.Gateways, hosts, hostLabel, plain), ", "))
 	}
 	if len(inv.DNSServers) > 0 {
-		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(inv.DNSServers, hosts), ", "))
+		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(inv.DNSServers, hosts, hostLabel, plain), ", "))
 	}
 	if len(inv.DHCPServers) > 0 {
-		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(inv.DHCPServers, hosts), ", "))
+		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(inv.DHCPServers, hosts, hostLabel, plain), ", "))
 	}
 	if len(inv.Domains) > 0 {
 		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(inv.Domains, ", "))
@@ -385,19 +404,61 @@ func weakRoutingAuth(hosts []model.Host) []WeakAuth {
 // weakRoutingService reports whether svc is an OSPF/EIGRP/RIP service whose
 // authentication is absent ("none") or cleartext ("simple").
 func weakRoutingService(svc string) bool {
-	switch {
-	case strings.HasPrefix(svc, "ospf-"), strings.HasPrefix(svc, "eigrp-"), strings.HasPrefix(svc, "rip-"):
-	default:
-		return false
-	}
-	return strings.HasSuffix(svc, "/auth-none") || strings.HasSuffix(svc, "/auth-simple")
+	_, auth, ok := routingService(svc)
+	return ok && (auth == "none" || auth == "simple")
 }
 
-// weakRoutingProto returns the routing protocol prefix of a weak-auth service
-// (the part before the first "-": ospf/eigrp/rip).
+// routingService parses a routing-protocol service label in the exact form
+// the OSPF, EIGRP and RIP parsers build — "ospf-area-<dotted IPv4>/auth-<a>",
+// "eigrp-as-<0..65535>/auth-<a>" or "rip-v<0..255>/auth-<a>", with <a> one of
+// their auth modes — and returns the protocol and the auth mode. Services are
+// pooled per host whatever protocol reported them, so any other label (an
+// mDNS, NBT-NS or SSDP service shaped to look similar) yields ok=false and
+// never becomes a routing finding.
+func routingService(svc string) (proto, auth string, ok bool) {
+	head, auth, found := strings.Cut(svc, "/auth-")
+	if !found {
+		return "", "", false
+	}
+	switch auth {
+	case "none", "simple", "crypto", "md5", "sha256", "unknown":
+	default:
+		return "", "", false
+	}
+	if area, isOSPF := strings.CutPrefix(head, "ospf-area-"); isOSPF {
+		ip := net.ParseIP(area).To4()
+		if ip == nil || ip.String() != area {
+			return "", "", false
+		}
+		return "ospf", auth, true
+	}
+	if asn, isEIGRP := strings.CutPrefix(head, "eigrp-as-"); isEIGRP {
+		if !canonicalUint(asn, 16) {
+			return "", "", false
+		}
+		return "eigrp", auth, true
+	}
+	if ver, isRIP := strings.CutPrefix(head, "rip-v"); isRIP {
+		if !canonicalUint(ver, 8) {
+			return "", "", false
+		}
+		return "rip", auth, true
+	}
+	return "", "", false
+}
+
+// canonicalUint reports whether s is an unsigned decimal of at most bits bits
+// written exactly as the parsers print it (no sign, no leading zeros).
+func canonicalUint(s string, bits int) bool {
+	n, err := strconv.ParseUint(s, 10, bits)
+	return err == nil && strconv.FormatUint(n, 10) == s
+}
+
+// weakRoutingProto returns the routing protocol of a weak-auth service
+// (ospf/eigrp/rip).
 func weakRoutingProto(svc string) string {
-	if i := strings.IndexByte(svc, '-'); i >= 0 {
-		return svc[:i]
+	if proto, _, ok := routingService(svc); ok {
+		return proto
 	}
 	return svc
 }
@@ -432,8 +493,12 @@ func dtpNegotiable(hosts []model.Host) []DTPPort {
 	seen := make(map[string]bool)
 	for _, h := range hosts {
 		for _, svc := range h.Services {
-			negotiates := strings.HasPrefix(svc, "dtp-desirable/") || strings.HasPrefix(svc, "dtp-auto/")
-			trunking := strings.HasPrefix(svc, "dtp-") && strings.HasSuffix(svc, "/trunk")
+			mode, oper, ok := dtpService(svc)
+			if !ok {
+				continue
+			}
+			negotiates := mode == "desirable" || mode == "auto"
+			trunking := oper == "trunk"
 			if !negotiates && !trunking {
 				continue
 			}
@@ -452,6 +517,30 @@ func dtpNegotiable(hosts []model.Host) []DTPPort {
 		return out[i].Service < out[j].Service
 	})
 	return out
+}
+
+// dtpService parses a DTP service label in the exact form the DTP parser
+// builds, "dtp-<mode>/<access|trunk>" with mode one of on, off, desirable,
+// auto, nonegotiate or unknown. Any other label — such as an mDNS service an
+// attacker named "dtp-desirable/x" — yields ok=false.
+func dtpService(svc string) (mode, oper string, ok bool) {
+	rest, found := strings.CutPrefix(svc, "dtp-")
+	if !found {
+		return "", "", false
+	}
+	mode, oper, found = strings.Cut(rest, "/")
+	if !found {
+		return "", "", false
+	}
+	switch mode {
+	case "on", "off", "desirable", "auto", "nonegotiate", "unknown":
+	default:
+		return "", "", false
+	}
+	if oper != "access" && oper != "trunk" {
+		return "", "", false
+	}
+	return mode, oper, true
 }
 
 // distinctDTPMACs counts the distinct ports (MACs) among DTP entries: a port
@@ -532,10 +621,15 @@ func dashIfEmpty(s string) string {
 	return s
 }
 
+// plain returns s unchanged: the identity formatter for annotateIPs.
+func plain(s string) string { return s }
+
 // annotateIPs renders each infrastructure IP, appending the identity of the
 // host that owns it (hostname and/or OS) when one announced itself — so a
-// gateway or DNS server that is also a discovered host is shown as such.
-func annotateIPs(ips []string, hosts []model.Host) []string {
+// gateway or DNS server that is also a discovered host is shown as such. The
+// hostname and the OS come from the wire, so they pass through name and osFmt
+// (hostLabel/plain for text, mdText for Markdown).
+func annotateIPs(ips []string, hosts []model.Host, name, osFmt func(string) string) []string {
 	byIP := make(map[string]model.Host, len(hosts))
 	for _, h := range hosts {
 		byIP[h.IP] = h
@@ -549,10 +643,10 @@ func annotateIPs(ips []string, hosts []model.Host) []string {
 		}
 		var parts []string
 		if len(h.Hostnames) > 0 {
-			parts = append(parts, h.Hostnames[0])
+			parts = append(parts, name(h.Hostnames[0]))
 		}
 		if h.OS != "" {
-			parts = append(parts, h.OS)
+			parts = append(parts, osFmt(h.OS))
 		}
 		if len(parts) > 0 {
 			out[i] = ip + " (" + strings.Join(parts, ", ") + ")"
@@ -581,7 +675,8 @@ func sortNumeric(vals []string) []string {
 // domain controllers first, then gateways, DHCP and DNS servers, then other
 // network devices and servers, routers with weak routing auth and switch ports
 // negotiating DTP trunks. Each IP appears once, carrying every reason it
-// is interesting plus its host identity when known.
+// is interesting plus its host identity when known. The lines are Markdown:
+// the hostname and OS are escaped with mdText.
 func priorityTargets(inv Inventory) []string {
 	reasons := map[string][]string{}
 	var order []string
@@ -649,7 +744,7 @@ func priorityTargets(inv Inventory) []string {
 
 	out := make([]string, 0, len(order))
 	for _, ip := range order {
-		out = append(out, annotateIPs([]string{ip}, inv.Hosts)[0]+" — "+strings.Join(reasons[ip], ", "))
+		out = append(out, annotateIPs([]string{ip}, inv.Hosts, mdText, mdText)[0]+" — "+strings.Join(reasons[ip], ", "))
 	}
 	return out
 }
@@ -864,7 +959,7 @@ func group(w io.Writer, title string, hs []model.Host) {
 	for _, h := range hs {
 		l := h.IP
 		if len(h.Hostnames) > 0 {
-			l += " " + h.Hostnames[0]
+			l += " " + hostLabel(h.Hostnames[0])
 		}
 		if h.Vendor != "" {
 			l += " (" + h.Vendor + ")"
@@ -1006,7 +1101,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("# Passive network inventory\n\n")
 	if m := inv.Meta; m != nil && (m.Engagement != "" || m.Operator != "" || m.Tool != "" || !m.Generated.IsZero()) {
 		p("_%s · engagement %s · operator %s · generated %s_\n\n",
-			dashIfEmpty(m.Tool), dashIfEmpty(m.Engagement), dashIfEmpty(m.Operator), m.Generated.UTC().Format(time.RFC3339))
+			dashIfEmpty(mdText(m.Tool)), dashIfEmpty(mdText(m.Engagement)), dashIfEmpty(mdText(m.Operator)), m.Generated.UTC().Format(time.RFC3339))
 	}
 	p("%d host(s) observed, without transmitting.\n", len(inv.Hosts))
 	if from, to, ok := captureWindow(inv.Hosts); ok {
@@ -1031,22 +1126,24 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("| IP | MAC | Hostname | OS | Model | Vendor | Role | Services |\n")
 	p("|----|-----|----------|----|-------|--------|------|----------|\n")
 	for _, h := range inv.Hosts {
+		// Every value is escaped with mdText (by cell, or part by part in
+		// osCell), so a hostname cannot split the row or render as a link/HTML.
 		p("| %s | %s | %s | %s | %s | %s | %s | %s |\n",
-			cell(h.IP), cell(h.MAC), cell(strings.Join(h.Hostnames, ", ")),
-			cell(osCell(h)), cell(h.Device), cell(h.Vendor),
-			cell(roleCell(h)), cell(strings.Join(h.Services, ", ")))
+			cell(h.IP), cell(h.MAC), dashIfEmpty(mdJoin(h.Hostnames)),
+			dashIfEmpty(osCell(h)), cell(h.Device), cell(h.Vendor),
+			cell(roleCell(h)), dashIfEmpty(mdJoin(h.Services)))
 	}
 	p("\n")
 
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
 	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.MgmtIPs) > 0 || len(inv.Routes) > 0 {
 		p("## Infrastructure\n\n")
-		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv.Hosts))
-		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv.Hosts))
-		mdList(w, "DHCP servers", annotateIPs(inv.DHCPServers, inv.Hosts))
-		mdList(w, "DHCP domain", inv.Domains)
-		mdList(w, "VLANs", inv.VLANs)
-		mdList(w, "VTP VLANs", inv.VTPVLANs)
+		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv.Hosts, mdText, mdText))
+		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv.Hosts, mdText, mdText))
+		mdList(w, "DHCP servers", annotateIPs(inv.DHCPServers, inv.Hosts, mdText, mdText))
+		mdList(w, "DHCP domain", mdTexts(inv.Domains))
+		mdList(w, "VLANs", mdTexts(inv.VLANs))
+		mdList(w, "VTP VLANs", mdTexts(inv.VTPVLANs))
 		// The VTP domain name comes off the wire: render it as inline code so
 		// no Markdown in it is interpreted.
 		vtpShown, vtpMore := capLines(inv.VTPDomains, vtpMaxDomainLines)
@@ -1056,12 +1153,12 @@ func Markdown(w io.Writer, inv Inventory) error {
 		if vtpMore > 0 {
 			p("- **VTP domain:** … and %d more\n", vtpMore)
 		}
-		mdList(w, "STP root bridge", inv.STPRoots)
+		mdList(w, "STP root bridge", mdTexts(inv.STPRoots))
 		// The device name comes off the wire: render it as inline code.
 		if len(inv.MgmtIPs) > 0 {
 			labels := make([]string, 0, len(inv.MgmtIPs))
 			for _, m := range inv.MgmtIPs {
-				l := m.IP
+				l := mdText(m.IP)
 				if m.Device != "" {
 					l += " (" + mdCode(m.Device) + ")"
 				}
@@ -1069,7 +1166,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 			}
 			mdList(w, "Management IPs (CDP/LLDP)", labels)
 		}
-		mdList(w, "Advertised routes", inv.Routes)
+		mdList(w, "Advertised routes", mdTexts(inv.Routes))
 		p("\n")
 	}
 
@@ -1086,7 +1183,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 			if gws[c.IP] {
 				warn = " **(gateway!)**"
 			}
-			p("- `%s`%s claimed by %s\n", c.IP, warn, strings.Join(conflictMACs(c), ", "))
+			p("- %s%s claimed by %s\n", mdCode(c.IP), warn, strings.Join(conflictMACs(c), ", "))
 		}
 		p("\n")
 	}
@@ -1098,7 +1195,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("Routers whose OSPF/EIGRP/RIP authentication is absent or cleartext\n")
 		p("(`none`/`simple`), so an attacker can inject routes into the segment:\n\n")
 		for _, a := range inv.WeakRoutingAuth {
-			p("- `%s` `%s`\n", a.IP, a.Service)
+			p("- %s %s\n", mdCode(a.IP), mdCode(a.Service))
 		}
 		p("\n")
 	}
@@ -1110,7 +1207,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("Switch ports whose DTP mode is `desirable` or `auto` (a host that answers\n")
 		p("can negotiate a trunk and reach every VLAN), or already trunking on this link:\n\n")
 		for _, d := range inv.DTPNegotiable {
-			p("- `%s` `%s`\n", dtpWho(d), d.Service)
+			p("- %s %s\n", mdCode(dtpWho(d)), mdCode(d.Service))
 		}
 		p("\n")
 	}
@@ -1121,9 +1218,9 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("a querier is known, it is a concrete Responder / spoofing target:\n\n")
 		for _, u := range inv.QueriedUnseen {
 			if len(u.Queriers) > 0 {
-				p("- `%s`%s — asked by %s\n", u.Name, highValueNote(u.Name), strings.Join(u.Queriers, ", "))
+				p("- %s%s — asked by %s\n", mdCode(u.Name), highValueNote(u.Name), mdJoin(u.Queriers))
 			} else {
-				p("- `%s`%s\n", u.Name, highValueNote(u.Name))
+				p("- %s%s\n", mdCode(u.Name), highValueNote(u.Name))
 			}
 		}
 		p("\n")
@@ -1134,32 +1231,32 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("IPs the segment keeps trying to reach that never announced — silent or\n")
 		p("down hosts, found without transmitting:\n\n")
 		for _, ip := range inv.SilentHosts {
-			p("- `%s`\n", ip)
+			p("- %s\n", mdCode(ip))
 		}
 		p("\n")
 	}
 	return nil
 }
 
-// cell renders a table cell: a dash for empties, pipes escaped so they do not
-// break the Markdown table.
+// cell renders an untrusted value as a table cell: a dash for empties,
+// escaped with mdText so it cannot break the Markdown table or add markup.
 func cell(s string) string {
-	if s == "" {
-		return "—"
-	}
-	return strings.ReplaceAll(s, "|", "\\|")
+	return dashIfEmpty(mdText(s))
 }
 
+// osCell renders the OS column for the Markdown table. The OS and its
+// signals come from the wire, so each is escaped with mdText while the
+// confidence and the brackets around the signals stay literal Markdown.
 func osCell(h model.Host) string {
 	if h.OS == "" {
 		return ""
 	}
-	s := h.OS
+	s := mdText(h.OS)
 	if h.OSConfidence > 0 {
 		s += fmt.Sprintf(" (%.0f%%)", h.OSConfidence*100)
 	}
 	if len(h.OSSignals) > 1 {
-		s += " [" + strings.Join(h.OSSignals, "+") + "]"
+		s += " [" + mdText(strings.Join(h.OSSignals, "+")) + "]"
 	}
 	return s
 }
@@ -1177,9 +1274,47 @@ func roleCell(h model.Host) string {
 }
 
 // mdCode renders an untrusted string as a Markdown inline code span, turning
-// any backtick into a quote so the value cannot close the span early.
+// any backtick into a quote so the value cannot close the span early, and any
+// line break into a space so it cannot start a new block (a heading, a list
+// item) — block structure is parsed before code spans.
 func mdCode(s string) string {
-	return "`" + strings.ReplaceAll(s, "`", "'") + "`"
+	return "`" + mdCodeReplacer.Replace(s) + "`"
+}
+
+var mdCodeReplacer = strings.NewReplacer("`", "'", "\r\n", " ", "\r", " ", "\n", " ")
+
+// mdTextReplacer escapes, in a single pass, the backslash and every character
+// that could start Markdown/HTML markup or split a table row, and turns line
+// breaks into spaces. Being one pass, a backslash already in the value is
+// escaped itself, so "a\|b" becomes "a\\\|b" and still cannot split a cell.
+var mdTextReplacer = strings.NewReplacer(
+	`\`, `\\`, "|", `\|`, "`", "\\`", "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`,
+	"<", `\<`, ">", `\>`, "*", `\*`, "_", `\_`, "#", `\#`, "!", `\!`, "~", `\~`,
+	// An entity creates no markup but is decoded on display, so "&#x202E;"
+	// would bring back the bidi override cleanText removed.
+	"&", `\&`,
+	"\r\n", " ", "\r", " ", "\n", " ",
+)
+
+// mdText renders an untrusted value (hostname, OS, vendor, domain, service,
+// …) as inline Markdown text or a table cell: escaped so it shows literally,
+// never as a link, image, HTML, emphasis, code or an extra table column.
+func mdText(s string) string {
+	return mdTextReplacer.Replace(s)
+}
+
+// mdTexts applies mdText to each value.
+func mdTexts(vals []string) []string {
+	out := make([]string, len(vals))
+	for i, v := range vals {
+		out[i] = mdText(v)
+	}
+	return out
+}
+
+// mdJoin escapes each value with mdText and joins them with ", ".
+func mdJoin(vals []string) string {
+	return strings.Join(mdTexts(vals), ", ")
 }
 
 func mdList(w io.Writer, label string, vals []string) {

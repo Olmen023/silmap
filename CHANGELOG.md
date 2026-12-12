@@ -127,6 +127,22 @@ not yet versioned, so changes are grouped under *Unreleased*.
   the facts), so an engagement DB from an older version only recognises
   failovers in traffic captured after the upgrade.
 
+- **Hostile names can no longer forge Markdown, annotations or findings.**
+  The Markdown report escapes every wire-controlled value (hostnames, OS,
+  model, vendor, domain, services, DHCP domain, STP root, VLANs, routes) —
+  backslash first, then `` |`[]()<>*_#!~& `` — so `a\|b` no longer splits the
+  host table and `[x](https://…)` or `<img …>` no longer renders as a link or
+  HTML; code spans (queried names, routing/DTP services, IPs) turn a backtick
+  into a quote and line breaks into spaces. The text report quotes a hostname
+  that contains whitespace, brackets, parentheses, `=`, `@`, a comma, a quote
+  or a backslash, so `pc  [role=dc@CORP]` cannot pass for annotations;
+  ordinary names print as before. A generic mDNS service type (the label
+  before `._tcp`/`._udp`) is kept only if it is a plausible service name —
+  `[a-z0-9_-]`, never a `/` — and weak-routing-auth and DTP findings come only
+  from labels in the exact form the OSPF/EIGRP/RIP/DTP parsers build, so
+  `_ospf-x/auth-none._tcp.local` or `_dtp-desirable/x._tcp` no longer fakes a
+  finding or a priority target.
+
 - **Application-layer announcements no longer credit the sender with another
   host's identity.** An mDNS response whose A/AAAA records name only other
   addresses (a Bonjour Sleep Proxy, an mDNS reflector) gives no hostname,

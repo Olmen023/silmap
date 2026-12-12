@@ -218,14 +218,55 @@ func serviceLabel(name string) string {
 	case strings.Contains(s, "_http"):
 		return "http"
 	}
-	// Generic: return the leading "_service" token without the underscore.
+	// Generic: return the "_service" label right before "._tcp"/"._udp" (the
+	// instance name before it may itself contain "_"), without the underscore,
+	// but only when it is a plausible DNS-SD service name. The token comes from the
+	// sender, and a free-form one such as "ospf-x/auth-none" would otherwise
+	// pass for a label another parser builds. A valid name cannot contain "/",
+	// so it can never take the "<proto>-…/auth-…" or "dtp-<mode>/<oper>" shape
+	// of the OSPF/EIGRP/RIP/DTP labels the report turns into findings; a name
+	// such as "ospf-x" or "dtp-y" is therefore kept as an ordinary service.
+	for _, proto := range []string{"._tcp", "._udp"} {
+		if k := strings.Index(s, proto); k > 0 {
+			head := s[:k]
+			if d := strings.LastIndexByte(head, '.'); d >= 0 {
+				head = head[d+1:]
+			}
+			if strings.HasPrefix(head, "_") && validServiceName(head[1:]) {
+				return head[1:]
+			}
+			return ""
+		}
+	}
 	if i := strings.Index(s, "_"); i >= 0 {
 		rest := s[i+1:]
-		if j := strings.IndexByte(rest, '.'); j > 0 {
+		if j := strings.IndexByte(rest, '.'); j > 0 && validServiceName(rest[:j]) {
 			return rest[:j]
 		}
 	}
 	return ""
+}
+
+// validServiceName reports whether s is a plausible DNS-SD service name: 1–63
+// characters from [a-z0-9_-] (s is already lower-cased), with at least one
+// letter. Looser than RFC 6335 (real services such as "androidtvremote2" or
+// "nvstream_dbd" break its 15-character, no-underscore rule), but never a "/",
+// so it cannot take the shape of a routing or DTP label.
+func validServiceName(s string) bool {
+	if len(s) == 0 || len(s) > 63 {
+		return false
+	}
+	letter := false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= 'a' && c <= 'z':
+			letter = true
+		case c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return letter
 }
 
 // firstHostname prefers an A/AAAA record name (the host itself), then any

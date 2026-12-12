@@ -1081,3 +1081,185 @@ func TestMgmtIPInGraph(t *testing.T) {
 		t.Errorf("mgmt ip node=%v host infra=%v, want both; nodes %+v", sawIP, sawHost, g.Nodes)
 	}
 }
+
+// unescapedPipes counts the "|" in s not escaped by an odd run of backslashes:
+// the pipes a GFM table splits a row on.
+func unescapedPipes(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] != '|' {
+			continue
+		}
+		bs := 0
+		for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+			bs++
+		}
+		if bs%2 == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// mdLine returns the first line of md that starts with prefix, or "".
+func mdLine(md, prefix string) string {
+	for _, l := range strings.Split(md, "\n") {
+		if strings.HasPrefix(l, prefix) {
+			return l
+		}
+	}
+	return ""
+}
+
+func TestMDText(t *testing.T) {
+	for in, want := range map[string]string{
+		"nas.local":               "nas.local",
+		`a\|b`:                    `a\\\|b`,
+		"[Reset](https://evil)":   `\[Reset\]\(https://evil\)`,
+		"<img src=//evil/x>":      `\<img src=//evil/x\>`,
+		"a`b*c_d#e!f~g":           "a\\`b\\*c\\_d\\#e\\!f\\~g",
+		"line1\nline2\r\nline3\r": "line1 line2 line3 ",
+	} {
+		if got := mdText(in); got != want {
+			t.Errorf("mdText(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got, want := mdCode("a`b\nc"), "`a'b c`"; got != want {
+		t.Errorf("mdCode = %q, want %q", got, want)
+	}
+}
+
+// TestMarkdownHostileValues renders wire-controlled values that carry Markdown
+// and HTML: none may split the host table, become a link or HTML, or close a
+// code span.
+func TestMarkdownHostileValues(t *testing.T) {
+	hosts := []model.Host{{
+		IP: "10.0.0.9", MAC: "aa:bb:cc:00:00:09",
+		Hostnames: []string{"[Reset](https://evil)", `a\|b`},
+		OS:        "Linux](x) <img src=//evil/x>", OSConfidence: 0.5,
+		Device: "dev|ice", Vendor: "*Vend*", Role: "dc", Domain: "C_O_R_P",
+		Services: []string{"svc`x", "<b>"},
+	}}
+	facts := []store.NetFact{
+		{Kind: "gateway", Value: "10.0.0.9"},
+		{Kind: "domain", Value: "[x](//evil)"},
+		{Kind: "stp-root", Value: "<b>root</b>"},
+	}
+	queriers := map[string][]string{"q`name": {"10.0.0.70"}}
+	var b bytes.Buffer
+	if err := Markdown(&b, BuildInventory(hosts, queriers, nil, facts, nil)); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+
+	row := mdLine(out, "| 10.0.0.9 |")
+	if row == "" {
+		t.Fatalf("host row missing in:\n%s", out)
+	}
+	if n := unescapedPipes(row); n != 9 {
+		t.Errorf("host row splits on %d pipes, want 9 (8 columns): %s", n, row)
+	}
+	for _, bad := range []string{"[Reset](", " <img", "<b>", "*Vend*", "](x)", "](//evil)"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("markdown carries raw %q in:\n%s", bad, out)
+		}
+	}
+	for _, want := range []string{
+		`\[Reset\]\(https://evil\), a\\\|b`,
+		`Linux\]\(x\) \<img src=//evil/x\> (50%)`,
+		`dev\|ice`, `\*Vend\*`, `dc@C\_O\_R\_P`, "svc\\`x, \\<b\\>",
+		// Priority targets and infrastructure annotate the IP with the escaped
+		// hostname and OS.
+		"- 10.0.0.9 (\\[Reset\\]\\(https://evil\\), Linux\\]\\(x\\) \\<img src=//evil/x\\>) — domain controller, gateway",
+		"- **Gateways:** 10.0.0.9 (\\[Reset\\]",
+		`- **DHCP domain:** \[x\]\(//evil\)`,
+		`- **STP root bridge:** \<b\>root\</b\>`,
+		// A backtick in a queried name cannot close its code span.
+		"- `q'name` — asked by 10.0.0.70",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("markdown missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+// TestForgedRoutingAndDTPServices checks that only the exact labels the
+// OSPF/EIGRP/RIP/DTP parsers build become findings: a look-alike service
+// (an mDNS "_ospf-x/auth-none._tcp" type, an NBT-NS "<20>" label, …) does not.
+func TestForgedRoutingAndDTPServices(t *testing.T) {
+	forged := []string{
+		"ospf-x/auth-none", "ospf-area-0.0.0.0x/auth-none", "ospf-area-::ffff:1.2.3.4/auth-none",
+		"ospf-area-1.2.3.4/auth-none<20>", "ospf-area-1.2.3/auth-simple",
+		"eigrp-as-070/auth-none", "eigrp-as-65536/auth-none", "eigrp-as-+1/auth-none",
+		"rip-v256/auth-none", "rip-v2/auth-none/x", "rip-x/auth-none",
+		"dtp-desirable/x", "dtp-auto/trunkx", "dtp-x/trunk", "dtp-auto/access/trunk",
+	}
+	for _, svc := range forged {
+		if weakRoutingService(svc) {
+			t.Errorf("weakRoutingService(%q) = true, want false", svc)
+		}
+	}
+	inv := BuildInventory([]model.Host{{IP: "10.0.0.66", MAC: "aa:bb:cc:00:00:66", Services: forged}}, nil, nil, nil, nil)
+	if len(inv.WeakRoutingAuth) != 0 || len(inv.DTPNegotiable) != 0 {
+		t.Errorf("forged services became findings: weak=%+v dtp=%+v", inv.WeakRoutingAuth, inv.DTPNegotiable)
+	}
+	if pt := priorityTargets(inv); len(pt) != 0 {
+		t.Errorf("forged services made a priority target: %v", pt)
+	}
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(md.String(), "## Weak routing") || strings.Contains(md.String(), "## DTP") {
+		t.Errorf("forged services produced a finding section in:\n%s", md.String())
+	}
+
+	// The genuine labels still parse.
+	for svc, proto := range map[string]string{
+		"ospf-area-10.0.0.1/auth-simple": "ospf", "eigrp-as-65535/auth-none": "eigrp", "rip-v1/auth-none": "rip",
+	} {
+		if !weakRoutingService(svc) || weakRoutingProto(svc) != proto {
+			t.Errorf("%q: weak=%v proto=%q, want weak %s", svc, weakRoutingService(svc), weakRoutingProto(svc), proto)
+		}
+	}
+	if mode, oper, ok := dtpService("dtp-nonegotiate/trunk"); !ok || mode != "nonegotiate" || oper != "trunk" {
+		t.Errorf("dtpService(dtp-nonegotiate/trunk) = %q, %q, %v", mode, oper, ok)
+	}
+}
+
+// TestTextQuotesHostileHostname checks that a hostname able to imitate the
+// "[…]" annotations, a parenthesised vendor or a second name is quoted in the
+// text report, while ordinary names are printed as before.
+func TestTextQuotesHostileHostname(t *testing.T) {
+	hosts := []model.Host{
+		{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05", Hostnames: []string{"pc  [role=dc@CORP]"}},
+		{IP: "10.0.0.6", MAC: "aa:bb:cc:00:00:06", Hostnames: []string{"laptop01", "a,b"}, Role: "server", Vendor: "Dell"},
+		{IP: "10.0.0.7", MAC: "aa:bb:cc:00:00:07", Hostnames: []string{"x (Dell), 10.0.0.9 dc01"}, Role: "server"},
+	}
+	var b bytes.Buffer
+	Text(&b, hosts)
+	Summary(&b, BuildInventory(hosts, nil, nil, nil, nil))
+	out := b.String()
+	for _, want := range []string{
+		`aa:bb:cc:00:00:05 "pc  [role=dc@CORP]"` + "\n", // quoted, and no annotation of its own
+		`aa:bb:cc:00:00:06 laptop01,"a,b"  [vendor=Dell role=server]`,
+		`Servers: 10.0.0.6 laptop01 (Dell), 10.0.0.7 "x (Dell), 10.0.0.9 dc01"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("text missing %q in:\n%s", want, out)
+		}
+	}
+	for _, name := range []string{"nas.local", "FILESRV01", "core-sw", "DESKTOP07", "host_1"} {
+		if got := hostLabel(name); got != name {
+			t.Errorf("hostLabel(%q) = %q, want it unchanged", name, got)
+		}
+	}
+}
+
+// TestMDTextEntity: "&" is escaped, so an entity such as "&#x202E;" cannot
+// bring back on display the bidi override cleanText removed.
+func TestMDTextEntity(t *testing.T) {
+	if got := mdText("a&#x202E;fdp.exe"); got != `a\&\#x202E;fdp.exe` {
+		t.Errorf("mdText = %q", got)
+	}
+}
