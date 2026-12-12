@@ -5,7 +5,7 @@ BIN := silmap
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: build test vet fmt fmtcheck cover fuzz lint live demo readme-example check clean
+.PHONY: build test vet fmt fmtcheck cover fuzz bench lint live demo readme-example check clean
 
 # Run the pure-Go verification gates locally (the project has no CI): gofmt
 # cleanliness, go vet, the full test suite and a build. The race detector is
@@ -59,6 +59,13 @@ fuzz:
 		echo "=== Fuzz$$t ($(FUZZTIME)) ==="; \
 		go test ./internal/sensor/protocols/ -run '^$$' -fuzz "^Fuzz$$t$$" -fuzztime $(FUZZTIME) || exit 1; \
 	done
+
+# Benchmarks: per-parser cost (BenchmarkParse) and the offline pipeline on a
+# 20,000-frame synthetic capture generated at run time (BenchmarkPipeline,
+# Memory and SQLite stores; seconds per iteration, skipped with -short). No
+# test runs (-run '^$'); pass e.g. -benchtime=1x by hand for a quicker pass.
+bench:
+	go test -run '^$$' -bench . -benchmem ./internal/sensor/protocols/ ./internal/e2e/
 
 # Live-capture build. Linux only: requires libpcap and a cgo toolchain. On
 # Linux with CGO enabled the live_linux.go backend is compiled in.
