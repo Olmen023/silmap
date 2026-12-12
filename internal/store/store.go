@@ -120,11 +120,22 @@ CREATE TABLE IF NOT EXISTS vrrp_vips (
     ip TEXT NOT NULL, mac TEXT NOT NULL,
     UNIQUE(ip, mac)
 );
+-- Store.Truncated: the new elements each cap dropped, kept across runs so a
+-- reused database still reports a cap an earlier capture filled. IF NOT EXISTS
+-- adds it to a database written before it existed.
+CREATE TABLE IF NOT EXISTS truncated (
+    key TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0
+);
 -- UpsertHost looks a host up by mac, or by ip when the MAC is unknown;
 -- AddWantedName checks whether a name is already known.
 CREATE INDEX IF NOT EXISTS hosts_mac ON hosts(mac);
 CREATE INDEX IF NOT EXISTS hosts_ip ON hosts(ip);
 CREATE INDEX IF NOT EXISTS wanted_names_name ON wanted_names(name);
+-- Conflicts groups the observations by src_ip, counts distinct src_mac, then
+-- reads (src_ip, src_mac, ts) of the IPs with several MACs: this index covers
+-- both without touching the table.
+CREATE INDEX IF NOT EXISTS observations_ip_mac ON observations(src_ip, src_mac, ts)
+  WHERE src_ip != '' AND src_mac != '';
 `
 
 // Store persists raw observations and the derived host graph.
@@ -166,13 +177,14 @@ type Store interface {
 	// already reached (first come, first kept): "facts:<kind>", "host-names",
 	// "host-services", "os-families", "os-signals", "wanted-names",
 	// "wanted-queriers", "wanted-ips" and "vrrp-pairs". A duplicate of a stored
-	// element is not a drop. nil when nothing was dropped. Both backends count
-	// in process memory, so the count covers this run only (see SQLite).
+	// element is not a drop. nil when nothing was dropped. The in-memory store
+	// counts this run; SQLite keeps the counts in the database, so a reused
+	// database also reports the drops of earlier runs (see SQLite.Truncated).
 	Truncated() map[string]int
 	// ReadErr returns the first error a read (Hosts, NetFacts, Wanted*,
-	// Conflicts) hit, or nil: those methods return what they could read, so a
-	// caller must check this before trusting a short or empty result. Always nil
-	// for the in-memory store.
+	// Conflicts, Truncated) hit, or nil: those methods return what they could
+	// read, so a caller must check this before trusting a short or empty
+	// result. Always nil for the in-memory store.
 	ReadErr() error
 	Close() error
 }

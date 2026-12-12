@@ -123,7 +123,7 @@ func run(o options) error {
 	}
 	defer audit.Close()
 
-	st, err := buildStore(o.dbPath)
+	st, err := openStore(o.dbPath)
 	if err != nil {
 		return err
 	}
@@ -304,6 +304,10 @@ func protoBreakdown(m map[model.Protocol]uint64) string {
 	}
 	return strings.Join(parts, " ")
 }
+
+// openStore is the store constructor run uses; tests replace it to inject a
+// store whose reads fail.
+var openStore = buildStore
 
 func buildStore(dbPath string) (store.Store, error) {
 	if dbPath == "" {

@@ -18,25 +18,39 @@ type SQLite struct {
 	db *sql.DB
 
 	mu sync.Mutex
-	// trunc counts the new elements each cap dropped (Store.Truncated). The caps
-	// are enforced inside the INSERT … SELECT … WHERE statements, so a refused
-	// element shows as an INSERT that changed no row and was not already stored
-	// (a duplicate is not a drop; see insertCapped). The counter lives in process
-	// memory, not in the database: it covers this run only, and a reopened
-	// database starts again at zero (its earlier drops are not recorded).
-	trunc map[string]int
 	// readErr is the first error a read hit (Store.ReadErr).
 	readErr error
+	// unsaved counts drops whose UPSERT into the truncated table failed, so
+	// the warning is not lost with it (Truncated adds them).
+	unsaved map[string]int
 }
 
 var _ Store = (*SQLite)(nil)
 
-// Truncated returns how many new elements each cap dropped in this process
-// (nil if none).
+// Truncated returns how many new elements each cap dropped (nil if none). The
+// caps are enforced inside the INSERT … SELECT … WHERE statements, so a refused
+// element shows as an INSERT that changed no row and was not already stored (a
+// duplicate is not a drop; see insertCapped). The counts live in the truncated
+// table, not in process memory: a database reused for several captures still
+// reports a cap that an earlier run filled. A read error leaves the counts it
+// could not read out and is reported by ReadErr.
 func (s *SQLite) Truncated() map[string]int {
+	out := map[string]int{}
+	s.each(`SELECT key, n FROM truncated WHERE n > 0`, func(r *sql.Rows) error {
+		var k string
+		var n int
+		if err := r.Scan(&k, &n); err != nil {
+			return err
+		}
+		out[k] = n
+		return nil
+	})
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return copyCounts(s.trunc)
+	for k, n := range s.unsaved {
+		out[k] += n
+	}
+	s.mu.Unlock()
+	return copyCounts(out)
 }
 
 // ReadErr returns the first error a read (Query, Scan or row iteration) hit.
@@ -46,10 +60,22 @@ func (s *SQLite) ReadErr() error {
 	return s.readErr
 }
 
-func (s *SQLite) drop(key string) {
-	s.mu.Lock()
-	s.trunc[key]++
-	s.mu.Unlock()
+// drop counts one element refused by the cap named key, in the database so
+// a reopened engagement DB still reports it. It never fails the caller (a
+// refused element is not an error, and SaveObservation's error stops the
+// capture): if the UPSERT fails the drop is kept in memory instead.
+func (s *SQLite) drop(key string) error {
+	if _, err := s.db.Exec(
+		`INSERT INTO truncated(key, n) VALUES(?, 1)
+		 ON CONFLICT(key) DO UPDATE SET n = n + 1`, key); err != nil {
+		s.mu.Lock()
+		if s.unsaved == nil {
+			s.unsaved = map[string]int{}
+		}
+		s.unsaved[key]++
+		s.mu.Unlock()
+	}
+	return nil
 }
 
 func (s *SQLite) noteRead(err error) {
@@ -103,7 +129,7 @@ func (s *SQLite) insertCapped(key, insert string, args []any, exists string, exi
 		return err
 	}
 	if !dup {
-		s.drop(key)
+		return s.drop(key)
 	}
 	return nil
 }
@@ -149,7 +175,7 @@ func OpenSQLite(path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
-	return &SQLite{db: db, trunc: map[string]int{}}, nil
+	return &SQLite{db: db}, nil
 }
 
 // schemaRequirement is a table shape the current Schema guarantees but that an
@@ -423,11 +449,9 @@ func (s *SQLite) AddOSGuess(hostID int64, family string, confidence float64, sig
 		return err
 	}
 	if famKnown {
-		s.drop(truncOSSignals)
-	} else {
-		s.drop(truncOSFamilies)
+		return s.drop(truncOSSignals)
 	}
-	return nil
+	return s.drop(truncOSFamilies)
 }
 
 // AddDomainRel records the host's domain and/or role, first non-empty of each
@@ -513,12 +537,12 @@ func (s *SQLite) AddWantedName(querier, name string) error {
 	}
 	switch {
 	case rowKnown:
+		return nil
 	case !nameKnown:
-		s.drop(truncWantedNames)
+		return s.drop(truncWantedNames)
 	default:
-		s.drop(truncWantedQueriers)
+		return s.drop(truncWantedQueriers)
 	}
-	return nil
 }
 
 // AddWantedIP records an ARP-requested IP; a NEW one is dropped once
