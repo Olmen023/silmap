@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -12,12 +13,68 @@ import (
 	"silmap/internal/model"
 )
 
-// SQLite is a file-backed Store, one database per engagement. It uses the
-// pure-Go modernc.org/sqlite driver so it builds and runs without cgo.
-type SQLite struct {
-	db *sql.DB
+// Write batching. In autocommit every statement is its own transaction and its
+// own commit to the WAL, which made the SQLite store some thirty times slower
+// than the in-memory one. The writes are therefore grouped in one open
+// transaction (the batch), committed:
+//   - after batchMaxWrites store writes (calls to a write method), or by the
+//     first write made once the batch is batchMaxAge old (there is no timer: an
+//     idle store keeps its batch open until the next write, read or Close);
+//   - always before any read (Hosts, Conflicts, NetFacts, WantedNames,
+//     WantedQueriers, WantedIPs, Truncated), so a read sees every write made
+//     before it, exactly as in autocommit and as in the in-memory store;
+//   - in Close, before the WAL checkpoint.
+//
+// Durability: a crash loses the open batch, up to batchMaxWrites writes (a few
+// hundred events). There is no time bound: on a quiet live segment an idle
+// batch stays open until the next write, read or Close, however long that
+// takes. A power cut can also lose the last committed transactions not yet
+// synced from the WAL (synchronous=NORMAL), as before. The file is never
+// corrupted, and a clean exit commits everything.
+//
+// Errors: a statement that fails is returned by its write method, as before,
+// and ends the batch at once (committed), because SQLite rolls the whole
+// transaction back on some errors (I/O, disk full, out of memory) while it
+// keeps it on others (a constraint or a missing table only undoes the
+// statement). A failed commit means writes were lost: it is sticky, returned
+// by the write that triggered it and by every later write (SaveObservation's
+// error stops the capture; the other writes are often ignored by the caller),
+// recorded for ReadErr (the inventory read afterwards is incomplete) and
+// returned by Close.
+const (
+	batchMaxWrites = 1000
+	batchMaxAge    = time.Second
+)
 
-	mu sync.Mutex
+// SQLite is a file-backed Store, one database per engagement. It uses the
+// pure-Go modernc.org/sqlite driver so it builds and runs without cgo. Its
+// writes are batched in transactions (see batchMaxWrites). It is safe for
+// concurrent use: wmu serializes every store operation.
+type SQLite struct {
+	db *sqlDB
+
+	// wmu serializes the store operations and guards the write batch. With one
+	// open connection every statement must go through the batch's transaction
+	// while it is open (a statement on the bare *sql.DB would wait for the
+	// connection forever), and a multi-statement write (UpsertHost's SELECT then
+	// UPDATE) must not see the batch committed under it.
+	wmu sync.Mutex
+	// tx is the open batch (nil when none); pending counts its writes and
+	// started is when it began.
+	tx      *sql.Tx
+	pending int
+	started time.Time
+	// maxWrites and maxAge bound a batch (batchMaxWrites, batchMaxAge; tests
+	// change them).
+	maxWrites int
+	maxAge    time.Duration
+	// werr is the first failed batch commit; sticky (see batchMaxWrites).
+	werr error
+	// stmtFailed is set (under wmu) when a statement whose error is swallowed
+	// (drop's UPSERT) failed, so the batch is ended like on a returned error.
+	stmtFailed bool
+
+	mu sync.Mutex // guards readErr and unsaved; taken after wmu, never before
 	// readErr is the first error a read hit (Store.ReadErr).
 	readErr error
 	// unsaved counts drops whose UPSERT into the truncated table failed, so
@@ -26,6 +83,97 @@ type SQLite struct {
 }
 
 var _ Store = (*SQLite)(nil)
+
+// execer is what a statement runs on: the open batch (*sql.Tx) for writes, the
+// *sql.DB for reads (made with no batch open).
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// sqlDB is the store's *sql.DB. The store itself uses the embedded DB (or the
+// batch); the Exec, Query and QueryRow methods here are for direct statements
+// from outside the store's methods (tests inspecting or altering the file):
+// they first commit the open batch, which would otherwise hold the only
+// connection and make them wait forever, and which they must see.
+type sqlDB struct {
+	*sql.DB
+	flush func()
+}
+
+func (d *sqlDB) Exec(q string, args ...any) (sql.Result, error) {
+	d.flush()
+	return d.DB.Exec(q, args...)
+}
+
+func (d *sqlDB) Query(q string, args ...any) (*sql.Rows, error) {
+	d.flush()
+	return d.DB.Query(q, args...)
+}
+
+func (d *sqlDB) QueryRow(q string, args ...any) *sql.Row {
+	d.flush()
+	return d.DB.QueryRow(q, args...)
+}
+
+// write runs one store write f inside the batch, opening it if needed, and
+// commits the batch when it is full or old, or when f failed (see
+// batchMaxWrites). A failed earlier commit is returned without writing.
+func (s *SQLite) write(f func(q execer) error) error {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if s.werr != nil {
+		return s.werr
+	}
+	if s.tx == nil {
+		tx, err := s.db.DB.Begin()
+		if err != nil {
+			return err
+		}
+		s.tx, s.pending, s.started = tx, 0, time.Now()
+	}
+	err := f(s.tx)
+	s.pending++
+	if err != nil || s.stmtFailed || s.pending >= s.maxWrites || time.Since(s.started) >= s.maxAge {
+		s.stmtFailed = false
+		if cerr := s.commitLocked(); cerr != nil {
+			return errors.Join(err, cerr)
+		}
+	}
+	return err
+}
+
+// commitLocked commits the open batch, if any (wmu held). A failure is kept in
+// werr, recorded for ReadErr and returned; later calls return it too.
+func (s *SQLite) commitLocked() error {
+	if s.tx == nil {
+		return s.werr
+	}
+	n := s.pending
+	err := s.tx.Commit()
+	s.tx, s.pending = nil, 0
+	if err == nil {
+		return s.werr
+	}
+	// A COMMIT that failed (e.g. SQLITE_BUSY) can leave the transaction open on
+	// the connection database/sql has taken back: roll it back so the
+	// connection is in autocommit again (its "no transaction" error when SQLite
+	// already rolled back is expected and ignored).
+	_, _ = s.db.DB.Exec(`ROLLBACK`)
+	if s.werr == nil {
+		s.werr = fmt.Errorf("sqlite: committing a batch of %d write(s) failed, they may be lost: %w", n, err)
+	}
+	s.noteRead(s.werr)
+	return s.werr
+}
+
+// flush commits the open batch before a direct statement (sqlDB).
+func (s *SQLite) flush() {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	_ = s.commitLocked()
+}
 
 // Truncated returns how many new elements each cap dropped (nil if none). The
 // caps are enforced inside the INSERT … SELECT … WHERE statements, so a refused
@@ -53,7 +201,9 @@ func (s *SQLite) Truncated() map[string]int {
 	return copyCounts(out)
 }
 
-// ReadErr returns the first error a read (Query, Scan or row iteration) hit.
+// ReadErr returns the first error a read (Query, Scan or row iteration) hit,
+// or a failed batch commit (writes lost, so what is read is incomplete), if
+// that came first.
 func (s *SQLite) ReadErr() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -63,11 +213,14 @@ func (s *SQLite) ReadErr() error {
 // drop counts one element refused by the cap named key, in the database so
 // a reopened engagement DB still reports it. It never fails the caller (a
 // refused element is not an error, and SaveObservation's error stops the
-// capture): if the UPSERT fails the drop is kept in memory instead.
-func (s *SQLite) drop(key string) error {
-	if _, err := s.db.Exec(
+// capture): if the UPSERT fails the drop is kept in memory instead, and the
+// batch is ended after the current write (the failure may have rolled it
+// back). q is the batch; drop runs only inside write, with wmu held.
+func (s *SQLite) drop(q execer, key string) error {
+	if _, err := q.Exec(
 		`INSERT INTO truncated(key, n) VALUES(?, 1)
 		 ON CONFLICT(key) DO UPDATE SET n = n + 1`, key); err != nil {
+		s.stmtFailed = true
 		s.mu.Lock()
 		if s.unsaved == nil {
 			s.unsaved = map[string]int{}
@@ -92,9 +245,17 @@ func (s *SQLite) noteRead(err error) {
 // each runs a read query and calls scan on every row. A Query, Scan or
 // iteration error is recorded for ReadErr instead of being lost; a row whose
 // scan fails is skipped. The rows are closed before each returns (one open
-// connection: a nested query would block).
+// connection: a nested query would block). each first commits the open batch,
+// so the read sees every earlier write, and holds wmu until the rows are
+// closed, so no write reopens a batch on the connection meanwhile. scan must
+// not call back into the store.
 func (s *SQLite) each(q string, scan func(*sql.Rows) error, args ...any) {
-	rows, err := s.db.Query(q, args...)
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	// A failed commit is recorded for ReadErr by commitLocked; the read still
+	// returns what the database holds.
+	_ = s.commitLocked()
+	rows, err := s.db.DB.Query(q, args...)
 	if err != nil {
 		s.noteRead(err)
 		return
@@ -116,8 +277,9 @@ func changed(res sql.Result) (bool, error) {
 // element was either already stored (a duplicate, OR IGNORE) or refused by the
 // cap: exists (a SELECT EXISTS(…) query) tells them apart, and only a refusal
 // counts one drop against key. The extra query runs only on a no-op insert.
-func (s *SQLite) insertCapped(key, insert string, args []any, exists string, existsArgs ...any) error {
-	res, err := s.db.Exec(insert, args...)
+// q is the batch (insertCapped runs inside write).
+func (s *SQLite) insertCapped(q execer, key, insert string, args []any, exists string, existsArgs ...any) error {
+	res, err := q.Exec(insert, args...)
 	if err != nil {
 		return err
 	}
@@ -125,11 +287,11 @@ func (s *SQLite) insertCapped(key, insert string, args []any, exists string, exi
 		return err
 	}
 	var dup bool
-	if err := s.db.QueryRow(exists, existsArgs...).Scan(&dup); err != nil {
+	if err := q.QueryRow(exists, existsArgs...).Scan(&dup); err != nil {
 		return err
 	}
 	if !dup {
-		return s.drop(key)
+		return s.drop(q, key)
 	}
 	return nil
 }
@@ -175,7 +337,10 @@ func OpenSQLite(path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
-	return &SQLite{db: db}, nil
+	// The checks and the schema above run in autocommit, before any batch.
+	s := &SQLite{maxWrites: batchMaxWrites, maxAge: batchMaxAge}
+	s.db = &sqlDB{DB: db, flush: s.flush}
+	return s, nil
 }
 
 // schemaRequirement is a table shape the current Schema guarantees but that an
@@ -295,42 +460,54 @@ func queryStrings(db *sql.DB, q string, args ...any) ([]string, error) {
 	return out, rows.Err()
 }
 
-// Close closes the database.
-// Close checkpoints the write-ahead log into the database and leaves it in
-// rollback-journal mode, so the closed file is self-contained: a copy of the
-// .db alone (as evidence) holds everything, and it opens on read-only media.
-// Both steps are best effort; the close error is what is returned.
+// Close commits the open write batch, then checkpoints the write-ahead log
+// into the database and leaves it in rollback-journal mode, so the closed file
+// is self-contained: a copy of the .db alone (as evidence) holds everything,
+// and it opens on read-only media. The checkpoint and the mode switch are best
+// effort; Close returns a failed batch commit (this one or an earlier one) and
+// the close error.
 func (s *SQLite) Close() error {
-	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	_, _ = s.db.Exec(`PRAGMA journal_mode=DELETE`)
-	return s.db.Close()
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	cerr := s.commitLocked()
+	_, _ = s.db.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	_, _ = s.db.DB.Exec(`PRAGMA journal_mode=DELETE`)
+	return errors.Join(cerr, s.db.DB.Close())
 }
 
 func ts(t time.Time) string { return t.Format(time.RFC3339Nano) }
 
 // SaveObservation appends an event to the append-only observations table.
 func (s *SQLite) SaveObservation(e model.Event) error {
-	_, err := s.db.Exec(
-		`INSERT INTO observations(ts,protocol,iface,src_ip,src_mac,hostname,service,domain,role,os_hint,summary)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		ts(e.Timestamp), string(e.Protocol), e.Iface, e.SrcIP, e.SrcMAC,
-		e.Hostname, e.Service, e.Domain, e.Role, e.OSHint, e.Summary)
-	if err != nil {
-		return err
-	}
-	// The VIPs of a VRRP advertisement are not in the observations row, so the
-	// (VIP, sender MAC) pairs Conflicts needs are kept apart, bounded in total
-	// at MaxFactsPerKind like the in-memory store.
-	for _, p := range vrrpPairs(e) {
-		if err := s.insertCapped(truncVRRPPairs,
-			`INSERT OR IGNORE INTO vrrp_vips(ip,mac)
-			 SELECT ?,? WHERE (SELECT COUNT(*) FROM vrrp_vips) < ?`,
-			[]any{p[0], p[1], MaxFactsPerKind},
-			`SELECT EXISTS(SELECT 1 FROM vrrp_vips WHERE ip=? AND mac=?)`, p[0], p[1]); err != nil {
+	return s.write(func(q execer) error {
+		_, err := q.Exec(
+			`INSERT INTO observations(ts,protocol,iface,src_ip,src_mac,hostname,service,domain,role,os_hint,summary)
+			 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			ts(e.Timestamp), string(e.Protocol), e.Iface, e.SrcIP, e.SrcMAC,
+			e.Hostname, e.Service, e.Domain, e.Role, e.OSHint, e.Summary)
+		if err != nil {
 			return err
 		}
-	}
-	return nil
+		// The VIPs of a VRRP advertisement are not in the observations row, so the
+		// (VIP, sender MAC) pairs Conflicts needs are kept apart, bounded in total
+		// at MaxFactsPerKind like the in-memory store.
+		for _, p := range vrrpPairs(e) {
+			if s.stmtFailed {
+				// A failed drop may have rolled the batch back; stop here
+				// rather than autocommit the rest on their own. The commit
+				// that ends this write reports the loss.
+				break
+			}
+			if err := s.insertCapped(q, truncVRRPPairs,
+				`INSERT OR IGNORE INTO vrrp_vips(ip,mac)
+				 SELECT ?,? WHERE (SELECT COUNT(*) FROM vrrp_vips) < ?`,
+				[]any{p[0], p[1], MaxFactsPerKind},
+				`SELECT EXISTS(SELECT 1 FROM vrrp_vips WHERE ip=? AND mac=?)`, p[0], p[1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // UpsertHost creates or refreshes a host keyed by (IP, MAC). As in the
@@ -346,35 +523,40 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 		q, arg = `SELECT id,ip,first_seen,last_seen FROM hosts WHERE mac=?`, mac
 	}
 	var id int64
-	var curIP string
-	var curFirst, curLast sql.NullString
-	err := s.db.QueryRow(q, arg).Scan(&id, &curIP, &curFirst, &curLast)
-	switch err {
-	case nil:
-		newIP := curIP
-		if curIP == "" && ip != "" {
-			newIP = ip
+	err := s.write(func(x execer) error {
+		var curIP string
+		var curFirst, curLast sql.NullString
+		err := x.QueryRow(q, arg).Scan(&id, &curIP, &curFirst, &curLast)
+		switch err {
+		case nil:
+			newIP := curIP
+			if curIP == "" && ip != "" {
+				newIP = ip
+			}
+			first, last := ts(t), ts(t)
+			if ft, perr := time.Parse(time.RFC3339Nano, curFirst.String); perr == nil && !t.Before(ft) {
+				first = curFirst.String
+			}
+			if lt, perr := time.Parse(time.RFC3339Nano, curLast.String); perr == nil && !t.After(lt) {
+				last = curLast.String
+			}
+			_, err = x.Exec(`UPDATE hosts SET ip=?, first_seen=?, last_seen=? WHERE id=?`, newIP, first, last, id)
+			return err
+		case sql.ErrNoRows:
+			res, err := x.Exec(
+				`INSERT INTO hosts(ip,mac,iface,first_seen,last_seen) VALUES(?,?,?,?,?)`,
+				ip, mac, iface, ts(t), ts(t))
+			if err != nil {
+				return err
+			}
+			id, err = res.LastInsertId()
+			return err
+		default:
+			id = 0
+			return err
 		}
-		first, last := ts(t), ts(t)
-		if ft, perr := time.Parse(time.RFC3339Nano, curFirst.String); perr == nil && !t.Before(ft) {
-			first = curFirst.String
-		}
-		if lt, perr := time.Parse(time.RFC3339Nano, curLast.String); perr == nil && !t.After(lt) {
-			last = curLast.String
-		}
-		_, err = s.db.Exec(`UPDATE hosts SET ip=?, first_seen=?, last_seen=? WHERE id=?`, newIP, first, last, id)
-		return id, err
-	case sql.ErrNoRows:
-		res, err := s.db.Exec(
-			`INSERT INTO hosts(ip,mac,iface,first_seen,last_seen) VALUES(?,?,?,?,?)`,
-			ip, mac, iface, ts(t), ts(t))
-		if err != nil {
-			return 0, err
-		}
-		return res.LastInsertId()
-	default:
-		return 0, err
-	}
+	})
+	return id, err
 }
 
 // AddHostname attaches a hostname to a host if not already present.
@@ -386,11 +568,13 @@ func (s *SQLite) AddHostname(hostID int64, name string) error {
 	// input (many distinct hostnames announced for one host) cannot grow the
 	// on-disk DB without bound. UNIQUE(host_id,name) makes OR IGNORE dedupe; the
 	// count guard bounds the distinct total at maxPerHost.
-	return s.insertCapped(truncHostNames,
-		`INSERT OR IGNORE INTO hostnames(host_id,name)
-		 SELECT ?,? WHERE (SELECT COUNT(*) FROM hostnames WHERE host_id=?) < ?`,
-		[]any{hostID, name, hostID, maxPerHost},
-		`SELECT EXISTS(SELECT 1 FROM hostnames WHERE host_id=? AND name=?)`, hostID, name)
+	return s.write(func(q execer) error {
+		return s.insertCapped(q, truncHostNames,
+			`INSERT OR IGNORE INTO hostnames(host_id,name)
+			 SELECT ?,? WHERE (SELECT COUNT(*) FROM hostnames WHERE host_id=?) < ?`,
+			[]any{hostID, name, hostID, maxPerHost},
+			`SELECT EXISTS(SELECT 1 FROM hostnames WHERE host_id=? AND name=?)`, hostID, name)
+	})
 }
 
 // AddService records a service a host offers.
@@ -403,12 +587,14 @@ func (s *SQLite) AddService(hostID int64, proto model.Protocol, name string) err
 	// The duplicate check ignores the protocol: Hosts merges services by name
 	// (as the in-memory store keeps them), so a name already held under another
 	// protocol is not lost from the report and is not counted as a drop.
-	return s.insertCapped(truncHostServices,
-		`INSERT OR IGNORE INTO services(host_id,protocol,name)
-		 SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM services WHERE host_id=? AND name=?)
-		    OR (SELECT COUNT(DISTINCT name) FROM services WHERE host_id=?) < ?`,
-		[]any{hostID, string(proto), name, hostID, name, hostID, maxPerHost},
-		`SELECT EXISTS(SELECT 1 FROM services WHERE host_id=? AND name=?)`, hostID, name)
+	return s.write(func(q execer) error {
+		return s.insertCapped(q, truncHostServices,
+			`INSERT OR IGNORE INTO services(host_id,protocol,name)
+			 SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM services WHERE host_id=? AND name=?)
+			    OR (SELECT COUNT(DISTINCT name) FROM services WHERE host_id=?) < ?`,
+			[]any{hostID, string(proto), name, hostID, name, hostID, maxPerHost},
+			`SELECT EXISTS(SELECT 1 FROM services WHERE host_id=? AND name=?)`, hostID, name)
+	})
 }
 
 // AddOSGuess records an OS family inference with its confidence. A repeated
@@ -421,37 +607,39 @@ func (s *SQLite) AddOSGuess(hostID int64, family string, confidence float64, sig
 	if family == "" {
 		return nil
 	}
-	res, err := s.db.Exec(
-		`INSERT INTO os_guesses(host_id,family,confidence,signal)
-		 SELECT ?,?,?,? WHERE
-		   (EXISTS(SELECT 1 FROM os_guesses WHERE host_id=? AND family=?)
-		    OR (SELECT COUNT(DISTINCT family) FROM os_guesses WHERE host_id=?) < ?)
-		   AND (EXISTS(SELECT 1 FROM os_guesses WHERE host_id=? AND family=? AND signal=?)
-		    OR (SELECT COUNT(*) FROM os_guesses WHERE host_id=? AND family=?) < ?)
-		 ON CONFLICT(host_id,family,signal) DO UPDATE SET confidence = MAX(confidence, excluded.confidence)`,
-		hostID, family, confidence, signal,
-		hostID, family,
-		hostID, maxOSFamilies,
-		hostID, family, signal,
-		hostID, family, maxOSSignals)
-	if err != nil {
-		return err
-	}
-	// A known (family, signal) always passes the guard and the upsert changes
-	// its row, so no changed row means a cap refused it: the signal cap when
-	// the family is already held, else the family cap.
-	if ok, err := changed(res); ok || err != nil {
-		return err
-	}
-	var famKnown bool
-	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM os_guesses WHERE host_id=? AND family=?)`,
-		hostID, family).Scan(&famKnown); err != nil {
-		return err
-	}
-	if famKnown {
-		return s.drop(truncOSSignals)
-	}
-	return s.drop(truncOSFamilies)
+	return s.write(func(q execer) error {
+		res, err := q.Exec(
+			`INSERT INTO os_guesses(host_id,family,confidence,signal)
+			 SELECT ?,?,?,? WHERE
+			   (EXISTS(SELECT 1 FROM os_guesses WHERE host_id=? AND family=?)
+			    OR (SELECT COUNT(DISTINCT family) FROM os_guesses WHERE host_id=?) < ?)
+			   AND (EXISTS(SELECT 1 FROM os_guesses WHERE host_id=? AND family=? AND signal=?)
+			    OR (SELECT COUNT(*) FROM os_guesses WHERE host_id=? AND family=?) < ?)
+			 ON CONFLICT(host_id,family,signal) DO UPDATE SET confidence = MAX(confidence, excluded.confidence)`,
+			hostID, family, confidence, signal,
+			hostID, family,
+			hostID, maxOSFamilies,
+			hostID, family, signal,
+			hostID, family, maxOSSignals)
+		if err != nil {
+			return err
+		}
+		// A known (family, signal) always passes the guard and the upsert changes
+		// its row, so no changed row means a cap refused it: the signal cap when
+		// the family is already held, else the family cap.
+		if ok, err := changed(res); ok || err != nil {
+			return err
+		}
+		var famKnown bool
+		if err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM os_guesses WHERE host_id=? AND family=?)`,
+			hostID, family).Scan(&famKnown); err != nil {
+			return err
+		}
+		if famKnown {
+			return s.drop(q, truncOSSignals)
+		}
+		return s.drop(q, truncOSFamilies)
+	})
 }
 
 // AddDomainRel records the host's domain and/or role, first non-empty of each
@@ -462,7 +650,7 @@ func (s *SQLite) AddDomainRel(hostID int64, domain, role string) error {
 	if domain == "" && role == "" {
 		return nil
 	}
-	_, err := s.db.Exec(
+	return s.exec(
 		`INSERT OR IGNORE INTO domain_rels(host_id,domain,role)
 		 SELECT ?, d, r FROM (SELECT
 		   CASE WHEN ? != '' AND NOT EXISTS(SELECT 1 FROM domain_rels WHERE host_id=? AND domain != '')
@@ -473,7 +661,14 @@ func (s *SQLite) AddDomainRel(hostID int64, domain, role string) error {
 		hostID,
 		domain, hostID, domain,
 		role, hostID, role)
-	return err
+}
+
+// exec runs a single-statement write in the batch.
+func (s *SQLite) exec(query string, args ...any) error {
+	return s.write(func(q execer) error {
+		_, err := q.Exec(query, args...)
+		return err
+	})
 }
 
 // SetVendor records the NIC vendor for a host if not already set.
@@ -481,8 +676,7 @@ func (s *SQLite) SetVendor(hostID int64, vendor string) error {
 	if vendor == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`UPDATE hosts SET vendor=? WHERE id=? AND (vendor IS NULL OR vendor='')`, vendor, hostID)
-	return err
+	return s.exec(`UPDATE hosts SET vendor=? WHERE id=? AND (vendor IS NULL OR vendor='')`, vendor, hostID)
 }
 
 // SetDevice records the hardware model for a host if not already set.
@@ -490,8 +684,7 @@ func (s *SQLite) SetDevice(hostID int64, device string) error {
 	if device == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`UPDATE hosts SET device=? WHERE id=? AND (device IS NULL OR device='')`, device, hostID)
-	return err
+	return s.exec(`UPDATE hosts SET device=? WHERE id=? AND (device IS NULL OR device='')`, device, hostID)
 }
 
 // AddSource records a protocol that observed the host.
@@ -499,8 +692,7 @@ func (s *SQLite) AddSource(hostID int64, proto string) error {
 	if proto == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO host_sources(host_id,protocol) VALUES(?,?)`, hostID, proto)
-	return err
+	return s.exec(`INSERT OR IGNORE INTO host_sources(host_id,protocol) VALUES(?,?)`, hostID, proto)
 }
 
 // AddWantedName records that querier asked for name. Bounded like the
@@ -511,38 +703,40 @@ func (s *SQLite) AddWantedName(querier, name string) error {
 	if name == "" {
 		return nil
 	}
-	res, err := s.db.Exec(
-		`INSERT OR IGNORE INTO wanted_names(querier,name)
-		 SELECT ?,? WHERE
-		   (EXISTS(SELECT 1 FROM wanted_names WHERE name=?)
-		    OR (SELECT COUNT(DISTINCT name) FROM wanted_names) < ?)
-		   AND (? = '' OR (SELECT COUNT(*) FROM wanted_names WHERE name=? AND querier != '') < ?)`,
-		querier, name,
-		name, MaxWantedNames,
-		querier, name, querierCap)
-	if err != nil {
-		return err
-	}
-	if ok, err := changed(res); ok || err != nil {
-		return err
-	}
-	// No row changed: a duplicate (querier, name), a new name refused by the
-	// name cap, or a new querier of a known name refused by the querier cap.
-	var nameKnown, rowKnown bool
-	if err := s.db.QueryRow(
-		`SELECT EXISTS(SELECT 1 FROM wanted_names WHERE name=?),
-		        EXISTS(SELECT 1 FROM wanted_names WHERE querier=? AND name=?)`,
-		name, querier, name).Scan(&nameKnown, &rowKnown); err != nil {
-		return err
-	}
-	switch {
-	case rowKnown:
-		return nil
-	case !nameKnown:
-		return s.drop(truncWantedNames)
-	default:
-		return s.drop(truncWantedQueriers)
-	}
+	return s.write(func(q execer) error {
+		res, err := q.Exec(
+			`INSERT OR IGNORE INTO wanted_names(querier,name)
+			 SELECT ?,? WHERE
+			   (EXISTS(SELECT 1 FROM wanted_names WHERE name=?)
+			    OR (SELECT COUNT(DISTINCT name) FROM wanted_names) < ?)
+			   AND (? = '' OR (SELECT COUNT(*) FROM wanted_names WHERE name=? AND querier != '') < ?)`,
+			querier, name,
+			name, MaxWantedNames,
+			querier, name, querierCap)
+		if err != nil {
+			return err
+		}
+		if ok, err := changed(res); ok || err != nil {
+			return err
+		}
+		// No row changed: a duplicate (querier, name), a new name refused by the
+		// name cap, or a new querier of a known name refused by the querier cap.
+		var nameKnown, rowKnown bool
+		if err := q.QueryRow(
+			`SELECT EXISTS(SELECT 1 FROM wanted_names WHERE name=?),
+			        EXISTS(SELECT 1 FROM wanted_names WHERE querier=? AND name=?)`,
+			name, querier, name).Scan(&nameKnown, &rowKnown); err != nil {
+			return err
+		}
+		switch {
+		case rowKnown:
+			return nil
+		case !nameKnown:
+			return s.drop(q, truncWantedNames)
+		default:
+			return s.drop(q, truncWantedQueriers)
+		}
+	})
 }
 
 // AddWantedIP records an ARP-requested IP; a NEW one is dropped once
@@ -551,11 +745,13 @@ func (s *SQLite) AddWantedIP(ip string) error {
 	if ip == "" {
 		return nil
 	}
-	return s.insertCapped(truncWantedIPs,
-		`INSERT OR IGNORE INTO wanted_ips(ip)
-		 SELECT ? WHERE (SELECT COUNT(*) FROM wanted_ips) < ?`,
-		[]any{ip, wantedIPCap},
-		`SELECT EXISTS(SELECT 1 FROM wanted_ips WHERE ip=?)`, ip)
+	return s.write(func(q execer) error {
+		return s.insertCapped(q, truncWantedIPs,
+			`INSERT OR IGNORE INTO wanted_ips(ip)
+			 SELECT ? WHERE (SELECT COUNT(*) FROM wanted_ips) < ?`,
+			[]any{ip, wantedIPCap},
+			`SELECT EXISTS(SELECT 1 FROM wanted_ips WHERE ip=?)`, ip)
+	})
 }
 
 // WantedIPs returns the ARP-requested IPs, sorted.
@@ -581,11 +777,13 @@ func (s *SQLite) AddNetFact(kind, value string) error {
 	if kind == "" || value == "" {
 		return nil
 	}
-	return s.insertCapped(truncFactKey(kind),
-		`INSERT OR IGNORE INTO net_facts(kind,value)
-		 SELECT ?,? WHERE (SELECT COUNT(*) FROM net_facts WHERE kind=?) < ?`,
-		[]any{kind, value, kind, MaxFactsPerKind},
-		`SELECT EXISTS(SELECT 1 FROM net_facts WHERE kind=? AND value=?)`, kind, value)
+	return s.write(func(q execer) error {
+		return s.insertCapped(q, truncFactKey(kind),
+			`INSERT OR IGNORE INTO net_facts(kind,value)
+			 SELECT ?,? WHERE (SELECT COUNT(*) FROM net_facts WHERE kind=?) < ?`,
+			[]any{kind, value, kind, MaxFactsPerKind},
+			`SELECT EXISTS(SELECT 1 FROM net_facts WHERE kind=? AND value=?)`, kind, value)
+	})
 }
 
 // NetFacts returns the infrastructure facts, sorted by kind then value.

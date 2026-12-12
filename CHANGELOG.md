@@ -109,6 +109,23 @@ not yet versioned, so changes are grouped under *Unreleased*.
   off the wire are XML-escaped and stripped of XML-1.0-invalid characters, so a
   crafted hostname cannot corrupt the export.
 
+### Changed
+
+- **The SQLite store batches its writes in transactions.** Every statement used
+  to be its own transaction and its own WAL commit, which made `-db` runs
+  roughly thirty times slower than the in-memory store. Writes now go into one
+  open transaction, committed every 1,000 store writes, by the first write once
+  the batch is a second old, before every read and on close, so reads and the
+  report still see everything written. Durability trade-off: a crash or power
+  cut now loses the open batch (up to 1,000 writes, a few hundred events, with
+  no time bound: an idle batch on a quiet segment stays open until the next
+  write or the report) instead of only the last few statements; a power cut can
+  also lose the last commits not yet synced from the WAL, as before. The file
+  is never corrupted and a clean exit, including Ctrl-C, commits everything. A
+  failed commit is reported by the next writes, which stops the capture, and by
+  the run's read-error check. The ROE audit log is a separate file and
+  is unaffected.
+
 ### Fixed
 
 - **Hostile pcap files can no longer force huge allocations or be misread.**
