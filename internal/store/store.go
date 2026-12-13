@@ -822,10 +822,14 @@ func sortHosts(hs []model.Host) {
 // Close is a no-op for the in-memory store.
 func (m *Memory) Close() error { return nil }
 
-// maxPerHost bounds a per-host string list (hostnames, services), so a host
-// flooding distinct names cannot bloat memory or the report. Well above what a
-// real host announces.
-const maxPerHost = 64
+// maxPerHost bounds a per-host string list (hostnames, services, IPs), so a
+// host flooding distinct names cannot bloat memory or the report. Well above
+// what a real host announces.
+const maxPerHost = MaxPerHost
+
+// MaxPerHost is maxPerHost, exported for the report filter: a host whose IP
+// list is full may have dropped further addresses unseen.
+const MaxPerHost = 64
 
 // MaxFactsPerKind bounds the distinct values stored per infrastructure-fact
 // kind (gateway, dns, route, …), so a crafted DHCP/RIP flood cannot grow memory

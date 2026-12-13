@@ -73,8 +73,15 @@ the crashing inputs it has found kept as regression seeds.
   (`source`) or management IP, addresses taken out of facts (`gateway`,
   `route`, …) and the `[out of scope]` labels the scrub put in texts
   (`hostname`, `summary`, …: labels, not distinct addresses). Numbers only:
-  the removed addresses are kept nowhere, and the counts cover the run, not
-  a reused database.
+  the removed addresses are kept nowhere. With a reused `-db` database, the
+  report is filtered again by the current ROE (its CIDRs and interfaces), and
+  what that removes is counted under the same keys plus `host` (a host seen at
+  an out-of-scope IP, on an unauthorised interface, or with a full IP list is
+  dropped whole), `host-ip`, `querier`, `conflict`, `role`, `os`,
+  `os-signal`, `host-source`, `stp-root` and `fact`. Limits: the database
+  keeps no sender or interface for a fact, a wanted name or IP or a conflict,
+  so those are judged by their content only, and a host's interface is the
+  first one its MAC was seen on.
 - Layer-2 and routing findings: routers whose OSPF/EIGRP/RIP authentication is
   `none` or cleartext (route injection) and switch ports whose DTP mode is
   `desirable` or `auto` (a host that answers gets a trunk to every VLAN), or
@@ -232,7 +239,8 @@ vendor from the MAC OUI
 locally-administered / randomized MAC — the U/L bit set, no real OUI — so a
 privacy-randomizing client or a forged/spoofed address stands out) into the host
 graph. Persistence is available via a pure-Go SQLite backend (`-db`); without
-it the store is in-memory. Next:
+it the store is in-memory. A reused database is read through the current ROE:
+the report never shows what lies outside it, and the file is left untouched. Next:
 
 1. Windows live capture (Npcap SDK + cgo).
 2. Initial-TTL hop correction for routed segments (today's mapping assumes the
@@ -429,7 +437,7 @@ The race detector (`go test -race ./...`) needs cgo and a C toolchain, so it is
 | `-pcap` | | Analyze a capture file offline |
 | `-live` | | Capture live on an interface (linux + cgo build) |
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
-| `-db` | | SQLite file to persist the inventory (default: in-memory) |
+| `-db` | | SQLite file to persist the inventory (default: in-memory); a reused file is never modified, and the report is re-filtered by the current ROE (CIDRs and interfaces) |
 | `-out` | `.` | Directory for the SQLite store and the audit log |
 | `-format` | `text` | Output format: `text`, `json`, `md`, `csv`, `graph` or `graphml` |
 | `-json` | `false` | Shortcut for `-format json` |

@@ -6,6 +6,24 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ## [Unreleased]
 
+### Security
+
+- **A reused `-db` database no longer leaks outside the ROE.** The report was
+  built from the whole store, so a database filled under a wider ROE showed
+  its addresses, names and prefixes under a narrower one. The report now
+  passes everything it reads from the store through the current ROE again,
+  with the sensor's own rules and text scrub (CIDRs and interfaces): hosts
+  seen at an out-of-scope IP, on an unauthorised interface, or with a full IP
+  list are dropped whole; gateways, DNS and DHCP servers, routes, management IPs, wanted IPs
+  and names (and their queriers), conflicts and every text are filtered. The
+  database is never modified, and the removals are counted in
+  `out_of_scope_removed` (new keys `host`, `host-ip`, `querier`, `conflict`,
+  `role`, `os`, `os-signal`, `host-source`, `stp-root`, `fact`). Limits: the
+  store keeps no sender or interface for a fact, a wanted name or IP or a
+  conflict, so those are judged by their content only (a gateway announced by
+  an out-of-scope DHCP server stays), and a host's interface is the first one
+  its MAC was seen on; closing it needs a sender and interface per sighting.
+
 ### Added
 
 - **The ROE filter's removals are counted.** The sensor counts, per field,
@@ -13,7 +31,8 @@ not yet versioned, so changes are grouped under *Unreleased*.
   sender or management IP, addresses taken out of facts and redactions in
   names and summaries — and the report shows them in the summary, the
   Markdown report and the JSON (`out_of_scope_removed`). Numbers only: no
-  removed address is stored; the counts cover the run, not a reused database.
+  removed address is stored; the report filter of a reused database adds its
+  own counts (see Security).
   A text counts the labels its scrub inserted, so a label sent on the wire
   counts nothing. The OSPF area ID ("area 0.0.0.0") is no longer redacted
   from the OSPF summary, as it already was not from its service label.

@@ -253,15 +253,11 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 		name string
 		v    *string
 	}{{"hostname", &ev.Hostname}, {"query", &ev.Query}, {"domain", &ev.Domain}, {"net-domain", &ev.NetDomain}} {
-		whole := atonWhole(model.CleanText(*f.v))
-		s.tally = 0
-		*f.v = s.scrubName(*f.v)
-		if ip := atonAddr(whole); ip != nil && !s.roe.InScope(ip) {
-			*f.v = ""
-			named = append(named, whole)
-			s.tally = max(s.tally, 1)
+		out, nm := s.scrubNameField(f.name, *f.v)
+		*f.v = out
+		if nm != "" {
+			named = append(named, nm)
 		}
-		s.countRemoved(f.name, s.tally)
 	}
 	// An NBT-NS release or a non-owner response fills no Hostname or Domain,
 	// yet its Summary repeats the NetBIOS name ("nbt-ns release
@@ -275,7 +271,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 		var b strings.Builder
 		last := 0
 		for _, m := range nbtLabel.FindAllStringSubmatchIndex(text, -1) {
-			if ip := atonAddr(atonWhole(text[m[2]:m[3]])); ip != nil && !s.roe.InScope(ip) {
+			if s.outAtonName(text[m[2]:m[3]]) {
 				b.WriteString(text[last:m[2]])
 				b.WriteString(outOfScope)
 				last = m[3]
@@ -314,6 +310,30 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	}
 }
 
+// scrubNameField scrubs a name the way scopeFacts scrubs a hostname, query or
+// domain: scrubName, plus the inet_aton rule that a whole value which is an
+// out-of-scope address in any spelling is dropped. It counts under field and
+// returns the value (possibly "") and, for a name dropped by the inet_aton
+// rule, that name, for scrubNamed to remove from the texts that repeat it.
+func (s *Sensor) scrubNameField(field, v string) (out, named string) {
+	whole := atonWhole(model.CleanText(v))
+	s.tally = 0
+	out = s.scrubName(v)
+	if ip := atonAddr(whole); ip != nil && !s.roe.InScope(ip) {
+		out, named = "", whole
+		s.tally = max(s.tally, 1)
+	}
+	s.countRemoved(field, s.tally)
+	return out, named
+}
+
+// outAtonName reports whether n is, whole, an out-of-scope address written
+// the inet_aton way ("3232235777", "0xC0A80101"): the name of an NBT-NS label.
+func (s *Sensor) outAtonName(n string) bool {
+	ip := atonAddr(atonWhole(n))
+	return ip != nil && !s.roe.InScope(ip)
+}
+
 // countRemoved adds n removals to the counter of field.
 func (s *Sensor) countRemoved(field string, n int) {
 	if n <= 0 {
@@ -328,7 +348,14 @@ func (s *Sensor) countRemoved(field string, n int) {
 // ospfArea finds the area ID in an OSPF summary, and ospfAreaMark holds its
 // place while the summary is scrubbed (letters the scrub never reads as an
 // address).
-var ospfArea = regexp.MustCompile(`, area ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}),`)
+var ospfArea = regexp.MustCompile(`, area (` + dottedQuad + `),`)
+
+// dottedQuad is the shape of an OSPF area ID, which is not an address.
+const dottedQuad = `[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}`
+
+// ospfService is the Service label the OSPF parser writes
+// ("ospf-area-0.0.0.0/auth-none"); see FilterReport.
+var ospfService = regexp.MustCompile(`^ospf-area-` + dottedQuad + `/auth-[0-9A-Za-z-]+$`)
 
 const ospfAreaMark = "OSPFAREA"
 

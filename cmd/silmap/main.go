@@ -205,7 +205,16 @@ func run(o options) error {
 	}
 
 	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC()}
-	if err := emit(o, meta, st.Hosts(), st.WantedQueriers(), st.WantedIPs(), st.NetFacts(), st.Conflicts(), st.Truncated(), st2.OutOfScope); err != nil {
+	// The store may hold more than this run's ROE allows (-db reuses a
+	// database filled under a wider one): nothing outside the ROE reaches
+	// the report, so what it reads passes through the ROE filter again. Only
+	// the output is filtered; the database is left as it is.
+	data, filtered := sensor.FilterReport(r, sensor.ReportData{
+		Hosts: st.Hosts(), Queriers: st.WantedQueriers(), WantedIPs: st.WantedIPs(),
+		Facts: st.NetFacts(), Conflicts: st.Conflicts(),
+	})
+	removed := mergeRemoved(st2.OutOfScope, filtered)
+	if err := emit(o, meta, data.Hosts, data.Queriers, data.WantedIPs, data.Facts, data.Conflicts, st.Truncated(), removed); err != nil {
 		return err
 	}
 	// The store reads return what they could read: a database read error
@@ -216,6 +225,21 @@ func run(o options) error {
 		return fmt.Errorf("reading the inventory store failed, the report may be incomplete: %w", rerr)
 	}
 	return nil
+}
+
+// mergeRemoved adds the removal counts of the report-time filter to those of
+// the capture, into a new map (neither input is modified).
+func mergeRemoved(a, b map[string]uint64) map[string]uint64 {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make(map[string]uint64, len(a)+len(b))
+	for _, m := range []map[string]uint64{a, b} {
+		for k, n := range m {
+			out[k] += n
+		}
+	}
+	return out
 }
 
 // buildSource selects the capture backend: live (linux+cgo), an offline pcap
@@ -414,7 +438,8 @@ func (e *errWriter) Write(p []byte) (int, error) {
 func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict, truncated map[string]int, removed map[string]uint64) error {
 	inv := report.BuildInventory(hosts, queriers, wantedIPs, facts, conflicts, truncated)
 	inv.Meta = &meta
-	// The ROE filter's removal counts of this run: numbers only.
+	// The ROE filter's removal counts (this run's capture plus the report
+	// filter over the store): numbers only.
 	for k, n := range removed {
 		if n == 0 {
 			continue

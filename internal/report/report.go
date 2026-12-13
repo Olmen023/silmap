@@ -1113,9 +1113,10 @@ type Inventory struct {
 	// OutOfScope counts, per field ("source", "gateway", "hostname",
 	// "summary", …), the removals the sensor's ROE filter made during this
 	// run (sensor.Stats.OutOfScope): numbers only, the removed addresses are
-	// kept nowhere. An address repeated in two fields counts in each. Unlike
-	// the inventory, which a reused database carries over, it covers this
-	// run alone. Absent when nothing was removed.
+	// kept nowhere. An address repeated in two fields counts in each. With a
+	// reused database it also counts what the report filter removed from it
+	// again, so the same stored data counts on every run. Absent when nothing
+	// was removed.
 	OutOfScope map[string]int `json:"out_of_scope_removed,omitempty"`
 }
 
