@@ -110,8 +110,10 @@ func TestVTPSummary(t *testing.T) {
 	if want := "vtp v2 summary, domain LAB, revision 42, updater 10.0.0.3"; ev.Summary != want {
 		t.Errorf("Summary = %q, want %q", ev.Summary, want)
 	}
-	if want := "LAB (revision 42, updater 10.0.0.3)"; ev.VTPDomain != want {
-		t.Errorf("VTPDomain = %q, want %q", ev.VTPDomain, want)
+	// The updater travels apart so the sensor can scope it; the correlator
+	// joins it back into the "LAB (revision 42, updater 10.0.0.3)" fact.
+	if ev.VTPDomain != "LAB (revision 42)" || ev.VTPUpdater != "10.0.0.3" {
+		t.Errorf("VTPDomain, VTPUpdater = %q, %q; want %q, %q", ev.VTPDomain, ev.VTPUpdater, "LAB (revision 42)", "10.0.0.3")
 	}
 	if s := fmt.Sprintf("%+v", ev); strings.Contains(s, "s3cr3t") {
 		t.Errorf("event leaks the MD5 digest: %s", s)
@@ -126,13 +128,13 @@ func TestVTPSummaryNoUpdater(t *testing.T) {
 	if want := "vtp v1 summary, domain LAB, revision 7"; ev.Summary != want {
 		t.Errorf("Summary = %q, want %q", ev.Summary, want)
 	}
-	if want := "LAB (revision 7)"; ev.VTPDomain != want {
-		t.Errorf("VTPDomain = %q, want %q", ev.VTPDomain, want)
+	if ev.VTPDomain != "LAB (revision 7)" || ev.VTPUpdater != "" {
+		t.Errorf("VTPDomain, VTPUpdater = %q, %q; want %q, none", ev.VTPDomain, ev.VTPUpdater, "LAB (revision 7)")
 	}
 	// A Summary without a domain name carries no domain line.
 	ev = parseVTP(t, vtpFrame(t, vtpSummaryBody(2, "", 5, net.IP{10, 0, 0, 3}, "", "")))
-	if ev.VTPDomain != "" {
-		t.Errorf("VTPDomain = %q, want empty without a domain", ev.VTPDomain)
+	if ev.VTPDomain != "" || ev.VTPUpdater != "" {
+		t.Errorf("VTPDomain, VTPUpdater = %q, %q; want both empty without a domain", ev.VTPDomain, ev.VTPUpdater)
 	}
 }
 

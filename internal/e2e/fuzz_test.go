@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,8 +74,9 @@ func decodeFrames(data []byte) []sensor.Frame {
 // FuzzCaptureToReport runs arbitrary frame sequences, seeded with the demo
 // capture, through the whole offline pipeline: the ROE guard and all 19
 // parsers, the correlator, the in-memory store, and every report format. No
-// stage may error or panic; every host IP in the inventory must be inside the
-// ROE scope; and the structured formats must parse (JSON, graph JSON,
+// stage may error or panic; every address in the inventory (hosts, ARP
+// who-has targets, queriers, conflicts and the address facts) must be inside
+// the ROE scope; and the structured formats must parse (JSON, graph JSON,
 // GraphML, and a CSV with one row per host and a fixed number of columns).
 func FuzzCaptureToReport(f *testing.F) {
 	f.Add(encodeFrames(demo.Frames()))
@@ -119,14 +121,43 @@ func FuzzCaptureToReport(f *testing.F) {
 			t.Fatalf("store: %v", err)
 		}
 
+		// No address in the inventory, host or fact, may be outside the ROE.
+		inScope := func(what, addr string) {
+			if ip := net.ParseIP(addr); ip == nil || !r.InScope(ip) {
+				t.Fatalf("%s %q is outside the ROE scope", what, addr)
+			}
+		}
 		hosts := st.Hosts()
 		for _, h := range hosts {
-			if h.IP == "" {
-				continue
+			if h.IP != "" {
+				inScope("host", h.IP)
 			}
-			ip := net.ParseIP(h.IP)
-			if ip == nil || !r.InScope(ip) {
-				t.Fatalf("host %s (%s) is outside the ROE scope", h.IP, h.MAC)
+		}
+		for _, ip := range st.WantedIPs() {
+			inScope("ARP who-has target", ip)
+		}
+		for name, qs := range st.WantedQueriers() {
+			for _, q := range qs {
+				inScope("querier of "+name, q)
+			}
+		}
+		for _, c := range st.Conflicts() {
+			inScope("conflict", c.IP)
+		}
+		for _, fact := range st.NetFacts() {
+			switch v := fact.Value; fact.Kind {
+			case "gateway", "dns", "dhcp-server":
+				inScope(fact.Kind, v)
+			case "mgmt-ip": // "ip (device)"
+				inScope(fact.Kind, strings.SplitN(v, " ", 2)[0])
+			case "vtp-domain": // "domain (revision n[, updater ip])"
+				// The updater is the last item; a domain name may itself
+				// contain ", updater ".
+				if i := strings.LastIndex(v, ", updater "); i >= 0 && strings.HasSuffix(v, ")") {
+					if upd := strings.TrimSuffix(v[i+len(", updater "):], ")"); net.ParseIP(upd) != nil {
+						inScope("vtp updater", upd)
+					}
+				}
 			}
 		}
 

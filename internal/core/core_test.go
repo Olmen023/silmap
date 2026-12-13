@@ -237,7 +237,7 @@ func TestCorrelatorVLANsFact(t *testing.T) {
 	ch <- model.Event{Protocol: model.ProtoVTP, Iface: "eth0", SrcMAC: "00:1b:0d:00:00:03",
 		Role: "network-device", VLANs: []uint16{1, 10, 20, 99}, Timestamp: now}
 	ch <- model.Event{Protocol: model.ProtoVTP, Iface: "eth0", SrcMAC: "00:1b:0d:00:00:03",
-		Role: "network-device", VTPDomain: "LAB\n (revision 42, updater 10.0.0.3)", Timestamp: now}
+		Role: "network-device", VTPDomain: "LAB\n (revision 42)", VTPUpdater: "10.0.0.3", Timestamp: now}
 	close(ch)
 	if err := c.Consume(ch); err != nil {
 		t.Fatal(err)

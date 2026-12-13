@@ -900,7 +900,7 @@ func mgmtAddrs(values []string) []MgmtAddr {
 const vtpMaxDomainLines = 8
 
 // vtpRevisionSep and vtpUpdaterSep frame the revision and updater in a
-// "vtp-domain" fact, written by the VTP parser as
+// "vtp-domain" fact, composed by the correlator (core.vtpFact) as
 // "<domain> (revision <n>[, updater <ip>])".
 const (
 	vtpRevisionSep = " (revision "

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -203,5 +204,57 @@ func TestSensorScopeGuardMgmtIP(t *testing.T) {
 	}
 	if st := s.Stats(); st.Dropped != 2 {
 		t.Errorf("dropped = %d, want 2", st.Dropped)
+	}
+}
+
+// factsParser emits one event whose network facts mix in-scope, out-of-scope
+// and unparsable addresses.
+type factsParser struct{}
+
+func (factsParser) Protocol() model.Protocol { return "test" }
+func (factsParser) Parse(f Frame) (*model.Event, bool) {
+	return &model.Event{Protocol: "test", Iface: f.Iface, SrcIP: "10.0.0.5",
+		WantedIP:   "192.168.1.9",
+		DHCPServer: "<nil>",
+		VTPUpdater: "192.168.1.3",
+		Summary: "vip 192.168.1.1, dr 10.0.0.1, v6 2001:db8::1, mac 00:11:22:33:44:55, " +
+			"mgmt:192.168.1.2, 192.168.1.4:80, 5.0.0.10.in-addr.arpa, 10.0.0.1.in-addr.arpa, " +
+			"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa",
+		Routers:   []string{"192.168.1.1", "10.0.0.1"},
+		Resolvers: []string{"8.8.8.8", "bogus"},
+	}, true
+}
+
+// TestSensorScopesFacts: addresses in an event's network facts that are out
+// of scope or do not parse are removed, keeping the in-scope ones and the
+// event itself (only the sender's own address drops a whole event).
+func TestSensorScopesFacts(t *testing.T) {
+	r := loadTestROE(t)
+	audit, err := NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Close()
+	s := New(r, newFakeSource(Frame{Iface: "eth0"}), audit, factsParser{})
+	go s.Run(context.Background())
+	var got []model.Event
+	for e := range s.Events() {
+		got = append(got, e)
+	}
+	if len(got) != 1 {
+		t.Fatalf("events = %+v, want the one event kept", got)
+	}
+	e := got[0]
+	if e.WantedIP != "" || e.DHCPServer != "" || e.VTPUpdater != "" ||
+		!reflect.DeepEqual(e.Routers, []string{"10.0.0.1"}) || e.Resolvers != nil {
+		t.Errorf("facts = wanted %q, dhcp %q, vtp updater %q, routers %v, resolvers %v; want only router 10.0.0.1 left",
+			e.WantedIP, e.DHCPServer, e.VTPUpdater, e.Routers, e.Resolvers)
+	}
+	if want := "vip [out of scope], dr 10.0.0.1, v6 [out of scope], mac 00:11:22:33:44:55, " +
+		"mgmt:[out of scope], [out of scope]:80, 5.0.0.10.in-addr.arpa, [out of scope], [out of scope]"; e.Summary != want {
+		t.Errorf("Summary = %q, want %q", e.Summary, want)
+	}
+	if st := s.Stats(); st.Dropped != 0 || st.Events != 1 {
+		t.Errorf("stats = %+v, want the event kept and nothing dropped", st)
 	}
 }

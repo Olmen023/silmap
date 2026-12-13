@@ -80,6 +80,7 @@ func (VTP) Parse(f sensor.Frame) (*model.Event, bool) {
 	var (
 		summary    string
 		vtpDomLine string
+		vtpUpdater string
 		vlans      []uint16
 	)
 	switch {
@@ -98,14 +99,14 @@ func (VTP) Parse(f sensor.Frame) (*model.Event, bool) {
 		dom := vtpDomain(p)
 		rev := fmt.Sprintf("revision %d", binary.BigEndian.Uint32(p[36:40]))
 		summary = prefix + " summary" + vtpDomainPart(dom) + ", " + rev
-		details := []string{rev}
 		if len(p) >= 44 {
-			upd := "updater " + net.IP(p[40:44]).String()
-			summary += ", " + upd
-			details = append(details, upd)
+			vtpUpdater = net.IP(p[40:44]).String()
+			summary += ", updater " + vtpUpdater
 		}
 		if dom != "" {
-			vtpDomLine = dom + " (" + strings.Join(details, ", ") + ")"
+			vtpDomLine = dom + " (" + rev + ")"
+		} else {
+			vtpUpdater = "" // only reported as part of a domain line
 		}
 		// p[44:56] is the update timestamp and p[56:72] the MD5 digest; neither
 		// is read (the digest must never be copied out of the frame).
@@ -135,15 +136,16 @@ func (VTP) Parse(f sensor.Frame) (*model.Event, bool) {
 		mac = e.(*layers.Ethernet).SrcMAC.String()
 	}
 	return &model.Event{
-		Timestamp: f.Time,
-		Protocol:  model.ProtoVTP,
-		Iface:     f.Iface,
-		SrcMAC:    mac,
-		Role:      "network-device", // the sender is a switch
-		Service:   fmt.Sprintf("vtp-v%d", ver),
-		VLANs:     vlans,
-		VTPDomain: vtpDomLine,
-		Summary:   summary,
+		Timestamp:  f.Time,
+		Protocol:   model.ProtoVTP,
+		Iface:      f.Iface,
+		SrcMAC:     mac,
+		Role:       "network-device", // the sender is a switch
+		Service:    fmt.Sprintf("vtp-v%d", ver),
+		VLANs:      vlans,
+		VTPDomain:  vtpDomLine,
+		VTPUpdater: vtpUpdater,
+		Summary:    summary,
 	}, true
 }
 

@@ -11,6 +11,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"regexp"
+	"strings"
 	"time"
 
 	"silmap/internal/model"
@@ -155,6 +157,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 						continue
 					}
 				}
+				s.scopeFacts(ev)
 				events++
 				byProto[ev.Protocol]++
 				select {
@@ -166,4 +169,123 @@ func (s *Sensor) Run(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// scopeFacts removes from an event's network facts every address outside the
+// ROE scope, or that does not parse (fail closed): the ARP who-has target, the
+// DHCP server, the gateways, the DNS resolvers and the VTP updater. Unlike
+// SrcIP and MgmtIP, which describe the sender and drop the whole event, these
+// name other machines, so only the offending address goes and the rest of the
+// event (and the in-scope addresses of a list) is kept. The free-text Summary,
+// which a parser may build from any of them (an HSRP VIP, an OSPF DR, a VTP
+// updater) and which the SQLite store keeps, has each out-of-scope IP literal
+// replaced with "[out of scope]".
+//
+// It runs here, in the sensor, because this is the one place holding the ROE:
+// nothing out of scope then reaches the correlator, the store (an engagement
+// database is itself an output file) or any report format.
+func (s *Sensor) scopeFacts(ev *model.Event) {
+	ev.WantedIP = s.scoped(ev.WantedIP)
+	ev.DHCPServer = s.scoped(ev.DHCPServer)
+	ev.VTPUpdater = s.scoped(ev.VTPUpdater)
+	ev.Routers = s.scopedList(ev.Routers)
+	ev.Resolvers = s.scopedList(ev.Resolvers)
+	ev.Summary = s.scrubText(ev.Summary)
+}
+
+// ipLiteral matches candidate addresses in free text, leftmost alternative
+// first: a reverse-lookup name (in-addr.arpa / ip6.arpa), a dotted quad, or an
+// IPv6-looking run of hex digits, dots and colons.
+var ipLiteral = regexp.MustCompile(`(?i:[0-9a-z.]+\.(?:in-addr|ip6)\.arpa)|(?:\d{1,3}\.){3}\d{1,3}|[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*[0-9A-Fa-f]`)
+
+// ipv4Literal finds dotted quads inside a candidate that is not an address as
+// a whole ("mgmt:1.2.3.4", "1.2.3.4:80").
+var ipv4Literal = regexp.MustCompile(`(?:\d{1,3}\.){3}\d{1,3}`)
+
+// scrubText replaces every address in txt that is outside the ROE scope with
+// "[out of scope]". A reverse-lookup name is checked as the address it names,
+// and replaced when it does not decode to one (fail closed). A candidate that
+// does not parse as an IP (a MAC, a time) is kept, minus any out-of-scope
+// dotted quad inside it.
+func (s *Sensor) scrubText(txt string) string {
+	const redacted = "[out of scope]"
+	out := func(ip net.IP) bool { return ip == nil || !s.roe.InScope(ip) }
+	return ipLiteral.ReplaceAllStringFunc(txt, func(m string) string {
+		if strings.HasSuffix(strings.ToLower(m), ".arpa") {
+			if out(arpaAddr(m)) {
+				return redacted
+			}
+			return m
+		}
+		if ip := net.ParseIP(m); ip != nil {
+			if out(ip) {
+				return redacted
+			}
+			return m
+		}
+		return ipv4Literal.ReplaceAllStringFunc(m, func(q string) string {
+			if ip := net.ParseIP(q); ip != nil && out(ip) {
+				return redacted
+			}
+			return q
+		})
+	})
+}
+
+// arpaAddr decodes a full reverse-lookup name ("4.3.2.1.in-addr.arpa", or the
+// 32 nibbles of an ip6.arpa name) into the address it names, or nil.
+func arpaAddr(name string) net.IP {
+	name = strings.ToLower(name)
+	var labels []string
+	switch {
+	case strings.HasSuffix(name, ".in-addr.arpa"):
+		labels = strings.Split(strings.TrimSuffix(name, ".in-addr.arpa"), ".")
+		if len(labels) != 4 {
+			return nil
+		}
+		for i, j := 0, 3; i < j; i, j = i+1, j-1 {
+			labels[i], labels[j] = labels[j], labels[i]
+		}
+		return net.ParseIP(strings.Join(labels, ".")).To4()
+	case strings.HasSuffix(name, ".ip6.arpa"):
+		labels = strings.Split(strings.TrimSuffix(name, ".ip6.arpa"), ".")
+		if len(labels) != 32 {
+			return nil
+		}
+		var b strings.Builder
+		for i := 31; i >= 0; i-- {
+			if len(labels[i]) != 1 {
+				return nil
+			}
+			b.WriteString(labels[i])
+			if i%4 == 0 && i > 0 {
+				b.WriteByte(':')
+			}
+		}
+		return net.ParseIP(b.String())
+	}
+	return nil
+}
+
+// scoped returns addr when it parses and is in scope, else "".
+func (s *Sensor) scoped(addr string) string {
+	if addr == "" {
+		return ""
+	}
+	if ip := net.ParseIP(addr); ip != nil && s.roe.InScope(ip) {
+		return addr
+	}
+	return ""
+}
+
+// scopedList keeps the addresses of list that scoped keeps, in order; nil when
+// none remain.
+func (s *Sensor) scopedList(list []string) []string {
+	var out []string
+	for _, a := range list {
+		if a = s.scoped(a); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
 }

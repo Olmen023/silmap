@@ -111,6 +111,18 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Changed
 
+- **Addresses outside the ROE no longer reach the report as facts.** The
+  sensor already dropped events whose source or management address was out of
+  scope; it now also strips out-of-scope (or unparsable) addresses from the
+  facts an event carries — ARP who-has targets (silent hosts), DHCP gateways
+  and DNS servers, the DHCP server, HSRP/VRRP virtual IPs and the VTP updater —
+  keeping the event and any in-scope addresses; out-of-scope IP literals and
+  reverse-lookup names in an event's free-text summary (kept by the SQLite
+  store) become `[out of scope]`. The filter sits in the sensor,
+  the one place holding the ROE, so nothing out of scope reaches the store
+  (an engagement database is an output too) or any report. Advertised RIP
+  routes are prefixes, not addresses, and are still reported as before.
+  `FuzzCaptureToReport` checks every address in the inventory is in scope.
 - **The SQLite store batches its writes in transactions.** Every statement used
   to be its own transaction and its own WAL commit, which made `-db` runs
   roughly thirty times slower than the in-memory store. Writes now go into one

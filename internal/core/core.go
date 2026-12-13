@@ -64,6 +64,18 @@ func cleanText(s string) string {
 	return s
 }
 
+// vtpFact renders a "vtp-domain" fact value: the domain line, with the
+// updater IP joined in before its closing parenthesis when known ("LAB
+// (revision 42, updater 10.0.0.3)", the shape the report parses). The updater
+// arrives apart so the sensor can drop it when it is outside the ROE.
+func vtpFact(line, updater string) string {
+	line, updater = cleanText(line), cleanText(updater)
+	if line == "" || updater == "" || !strings.HasSuffix(line, ")") {
+		return line
+	}
+	return strings.TrimSuffix(line, ")") + ", updater " + updater + ")"
+}
+
 // mgmtFact renders a "mgmt-ip" fact value: the management IP, followed by the
 // advertising device's name in parentheses when known ("10.0.0.3 (core-sw)").
 // It returns "" when there is no IP. The report splits it back at the first
@@ -126,7 +138,7 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 			}
 			_ = c.store.AddNetFact("vtp-vlan", strconv.Itoa(int(v)))
 		}
-		if d := cleanText(e.VTPDomain); d != "" {
+		if d := vtpFact(e.VTPDomain, e.VTPUpdater); d != "" {
 			_ = c.store.AddNetFact("vtp-domain", d)
 		}
 		if e.STPRoot != "" {

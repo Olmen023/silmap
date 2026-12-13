@@ -59,8 +59,9 @@ the crashing inputs it has found kept as regression seeds.
   `.local` hosts over mDNS) that never announce, each annotated with the hosts
   that asked — concrete Responder / spoofing targets, not just a list of
   missing names.
-- Silent hosts: IPs the segment ARP-requests (who-has) that never announce
-  themselves — silent or down hosts, and candidate targets, found passively.
+- Silent hosts: in-scope IPs the segment ARP-requests (who-has) that never
+  announce themselves — silent or down hosts, and candidate targets, found
+  passively.
 - Advertised routes: RIP responses reveal the prefixes a router advertises — the
   subnets reachable beyond this segment — useful context for planning; a
   prefix outside the ROE's in-scope CIDRs stays out of scope.
@@ -112,7 +113,11 @@ sensor (capture + scope guard, passive-only)  ──events──▶  core (corre
 - `internal/roe`    — loads and enforces the Rules of Engagement (authorized
   interfaces, in-scope CIDRs, capture time-box, expiry). Fails closed.
 - `internal/sensor` — the only network-facing layer. The `PacketSource` seam
-  is receive-only by construction: there is no transmit path anywhere.
+  is receive-only by construction: there is no transmit path anywhere. Its
+  scope guard drops an event whose source or management address is outside
+  the ROE (or does not parse), and strips out-of-scope addresses from the rest
+  — ARP who-has targets, gateways, DNS servers, the DHCP server and the VTP
+  updater — so nothing outside the ROE reaches the store or any report.
 - `internal/store`  — persistence; SQLite schema is pinned, in-memory impl
   runs today.
 - `internal/core`   — correlates events into the host graph.
