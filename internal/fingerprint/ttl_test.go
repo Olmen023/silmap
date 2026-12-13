@@ -2,29 +2,26 @@ package fingerprint
 
 import "testing"
 
+// TestOSFromTTL checks all 256 TTLs against the bands ttl.go implements: an
+// initial TTL of 64, 128 or 255 counted down by any number of hops, and
+// nothing for 0 or for 129..224, which sit below no plausible initial TTL.
 func TestOSFromTTL(t *testing.T) {
-	cases := []struct {
-		ttl    uint8
-		family string
-		conf   float64
-	}{
-		{0, "", 0}, // not an IP packet
-		{64, "Unix-like", 0.4},
-		{128, "Windows", 0.5},
-		{255, "network-device", 0.3},
-		{60, "Unix-like", 0.4}, // a few hops below 64
-		{120, "Windows", 0.5},  // a few hops below 128
-		{250, "network-device", 0.3},
-		{65, "Windows", 0.5}, // boundary: just above the 64 bucket
-		{200, "", 0},         // 129..224: no plausible initial TTL
-	}
-	for _, c := range cases {
-		fam, conf := OSFromTTL(c.ttl)
-		if fam != c.family {
-			t.Errorf("OSFromTTL(%d) family = %q, want %q", c.ttl, fam, c.family)
+	for v := 0; v <= 255; v++ {
+		var want string
+		var wantConf float64
+		switch {
+		case v == 0: // not an IP packet
+		case v <= 64:
+			want, wantConf = "Unix-like", 0.4
+		case v <= 128:
+			want, wantConf = "Windows", 0.5
+		case v <= 224:
+		default:
+			want, wantConf = "network-device", 0.3
 		}
-		if conf != c.conf {
-			t.Errorf("OSFromTTL(%d) confidence = %v, want %v", c.ttl, conf, c.conf)
+		fam, conf := OSFromTTL(uint8(v))
+		if fam != want || conf != wantConf {
+			t.Errorf("OSFromTTL(%d) = (%q, %v), want (%q, %v)", v, fam, conf, want, wantConf)
 		}
 	}
 }

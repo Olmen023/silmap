@@ -15,8 +15,10 @@ package fingerprint
 //
 // The signal is suggestive, not proof: an initial TTL of 64 cannot tell Linux
 // from macOS from an embedded box, so the family stays deliberately coarse
-// ("Unix-like") and the confidence stays below a DHCP vendor class. A value
-// that does not land on a known initial TTL yields ("", 0).
+// ("Unix-like") and the confidence stays below a DHCP vendor class. A value is
+// read as the nearest initial TTL at or above it (1..64, 65..128, 225..255),
+// so a TTL that did lose a few hops still matches; 0 and 129..224, below no
+// plausible initial TTL, yield ("", 0).
 func OSFromTTL(ttl uint8) (family string, confidence float64) {
 	switch {
 	case ttl == 0:
