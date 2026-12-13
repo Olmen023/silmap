@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -195,7 +196,7 @@ func run(o options) error {
 	}
 
 	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC()}
-	if err := emit(o, meta, st.Hosts(), st.WantedQueriers(), st.WantedIPs(), st.NetFacts(), st.Conflicts(), st.Truncated()); err != nil {
+	if err := emit(o, meta, st.Hosts(), st.WantedQueriers(), st.WantedIPs(), st.NetFacts(), st.Conflicts(), st.Truncated(), st2.OutOfScope); err != nil {
 		return err
 	}
 	// The store reads return what they could read: a database read error
@@ -399,9 +400,19 @@ func (e *errWriter) Write(p []byte) (int, error) {
 // in the same directory and renamed into place only once complete, so a failed
 // run never leaves a truncated report, and an existing symlink at the path is
 // replaced rather than followed.
-func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict, truncated map[string]int) error {
+func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict, truncated map[string]int, removed map[string]uint64) error {
 	inv := report.BuildInventory(hosts, queriers, wantedIPs, facts, conflicts, truncated)
 	inv.Meta = &meta
+	// The ROE filter's removal counts of this run: numbers only.
+	for k, n := range removed {
+		if n == 0 {
+			continue
+		}
+		if inv.OutOfScope == nil {
+			inv.OutOfScope = map[string]int{}
+		}
+		inv.OutOfScope[k] = int(min(n, math.MaxInt32))
+	}
 	if o.outFile == "" {
 		ew := &errWriter{w: os.Stdout}
 		if err := report.Render(ew, o.format, inv, hosts, o.summary); err != nil {

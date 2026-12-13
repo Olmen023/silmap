@@ -1561,3 +1561,35 @@ func TestHostWithSeveralIPs(t *testing.T) {
 		}
 	}
 }
+
+// TestOutOfScopeCounts: the ROE filter's removal counts show in the summary,
+// the Markdown report and the JSON, as numbers only, and nowhere when none.
+func TestOutOfScopeCounts(t *testing.T) {
+	inv := BuildInventory(nil, nil, nil, nil, nil, nil)
+	inv.OutOfScope = map[string]int{"summary": 3, "gateway": 1, "dns": 0}
+	var s, m, j bytes.Buffer
+	Summary(&s, inv)
+	if err := Markdown(&m, inv); err != nil {
+		t.Fatal(err)
+	}
+	if err := JSON(&j, inv); err != nil {
+		t.Fatal(err)
+	}
+	want := outOfScopeLabel + "gateway=1, summary=3"
+	if !strings.Contains(s.String(), want) || !strings.Contains(m.String(), want) {
+		t.Errorf("summary or Markdown lacks %q:\n%s\n%s", want, s.String(), m.String())
+	}
+	if !strings.Contains(j.String(), `"out_of_scope_removed"`) || !strings.Contains(j.String(), `"gateway": 1`) {
+		t.Errorf("JSON lacks the counts:\n%s", j.String())
+	}
+	inv.OutOfScope = nil
+	s.Reset()
+	j.Reset()
+	Summary(&s, inv)
+	if err := JSON(&j, inv); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(s.String(), outOfScopeLabel) || strings.Contains(j.String(), "out_of_scope_removed") {
+		t.Errorf("counts shown with none removed:\n%s\n%s", s.String(), j.String())
+	}
+}

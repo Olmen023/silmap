@@ -203,8 +203,8 @@ func TestSensorScopeGuardMgmtIP(t *testing.T) {
 	if len(got) != 1 || got[0].MgmtIP != "10.0.0.5" {
 		t.Fatalf("events = %+v, want only the in-scope management IP", got)
 	}
-	if st := s.Stats(); st.Dropped != 2 {
-		t.Errorf("dropped = %d, want 2", st.Dropped)
+	if st := s.Stats(); st.Dropped != 2 || st.OutOfScope["mgmt-ip"] != 2 {
+		t.Errorf("dropped = %d, out of scope %v; want 2 management IPs", st.Dropped, st.OutOfScope)
 	}
 }
 
@@ -216,7 +216,8 @@ func (factsParser) Protocol() model.Protocol { return "test" }
 func (factsParser) Parse(f Frame) (*model.Event, bool) {
 	if len(f.Data) > 0 { // an OSPF hello: its area ID is not an address
 		return &model.Event{Protocol: model.ProtoOSPF, Iface: f.Iface, SrcIP: "10.0.0.5",
-			Service: "ospf-area-0.0.0.0/auth-none"}, true
+			Service: "ospf-area-0.0.0.0/auth-none",
+			Summary: "ospf hello, router-id 10.0.0.5, area 0.0.0.1, auth none, dr 192.168.3.3"}, true
 	}
 	return &model.Event{Protocol: "test", Iface: f.Iface, SrcIP: "10.0.0.5",
 		WantedIP:   "192.168.1.9",
@@ -249,7 +250,7 @@ func TestSensorScopesFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer audit.Close()
-	s := New(r, newFakeSource(Frame{Iface: "eth0"}, Frame{Iface: "eth0", Data: []byte{1}}), audit, factsParser{})
+	s := New(r, newFakeSource(Frame{Iface: "eth0"}, Frame{Iface: "eth0", Data: []byte{1}}), audit, factsParser{}, outsiderParser{})
 	go s.Run(context.Background())
 	var got []model.Event
 	for e := range s.Events() {
@@ -279,8 +280,26 @@ func TestSensorScopesFacts(t *testing.T) {
 		"mgmt:[out of scope], [out of scope]:80, 5.0.0.10.in-addr.arpa, [out of scope], [out of scope]"; e.Summary != want {
 		t.Errorf("Summary = %q, want %q", e.Summary, want)
 	}
-	if st := s.Stats(); st.Dropped != 0 || st.Events != 2 {
-		t.Errorf("stats = %+v, want the event kept and nothing dropped", st)
+	if st := s.Stats(); st.Dropped != 2 || st.Events != 2 {
+		t.Errorf("stats = %+v, want both facts events kept and the two outsider events dropped", st)
+	}
+	// The OSPF area is an ID, not an address: kept in the summary as in
+	// Service; the out-of-scope DR still goes.
+	if o := got[1]; o.Summary != "ospf hello, router-id 10.0.0.5, area 0.0.0.1, auth none, dr [out of scope]" {
+		t.Errorf("OSPF summary = %q", o.Summary)
+	}
+	// Every removal is counted per field, numbers only: the sender dropped,
+	// each fact address, each label a text gained.
+	st := s.Stats().OutOfScope
+	for field, want := range map[string]uint64{
+		"source": 2, "wanted-ip": 1, "dhcp-server": 1, "vtp-updater": 1,
+		"gateway": 1, "dns": 2, "route": 3, "query": 1, "domain": 1, "hostname": 0,
+		"service": 1, "device": 1, "os-hint": 1, "net-domain": 1, "vtp-domain": 1,
+		"summary": 7, // six in the first summary, the OSPF DR in the second
+	} {
+		if st[field] != want {
+			t.Errorf("OutOfScope[%q] = %d, want %d (all: %v)", field, st[field], want, st)
+		}
 	}
 }
 
@@ -309,4 +328,12 @@ func TestRIPSummaryCountsKeptRoutes(t *testing.T) {
 	if ev.Summary != "rip v2 response, auth none, 1 routes, default route" || len(ev.Routes) != 1 {
 		t.Errorf("summary %q, routes %v; want 1 route counted and kept", ev.Summary, ev.Routes)
 	}
+}
+
+// outsiderParser emits an event from an out-of-scope sender.
+type outsiderParser struct{}
+
+func (outsiderParser) Protocol() model.Protocol { return "test" }
+func (outsiderParser) Parse(f Frame) (*model.Event, bool) {
+	return &model.Event{Protocol: "test", Iface: f.Iface, SrcIP: "192.168.7.7"}, true
 }

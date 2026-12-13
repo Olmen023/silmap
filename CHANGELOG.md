@@ -8,6 +8,15 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Added
 
+- **The ROE filter's removals are counted.** The sensor counts, per field,
+  every removal its ROE filter makes — events dropped for an out-of-scope
+  sender or management IP, addresses taken out of facts and redactions in
+  names and summaries — and the report shows them in the summary, the
+  Markdown report and the JSON (`out_of_scope_removed`). Numbers only: no
+  removed address is stored; the counts cover the run, not a reused database.
+  A text counts the labels its scrub inserted, so a label sent on the wire
+  counts nothing. The OSPF area ID ("area 0.0.0.0") is no longer redacted
+  from the OSPF summary, as it already was not from its service label.
 - **ARP spoofing with several IPs.** A MAC that claims a known gateway IP plus
   at least one other address is reported as a suspected impersonation (warning
   in the text and Markdown reports, `suspected_arp_spoofing` in the JSON, a

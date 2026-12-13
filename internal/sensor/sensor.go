@@ -54,6 +54,11 @@ type Sensor struct {
 	audit   *AuditLog
 	out     chan model.Event
 	stats   Stats
+	// removed counts the ROE filter's removals per field (see
+	// Stats.OutOfScope); it is only touched by Run's goroutine. tally counts
+	// the "[out of scope]" labels the scrub of the current text inserts.
+	removed map[string]uint64
+	tally   int
 }
 
 // Stats are the capture counters a run produced, available after Run returns.
@@ -64,6 +69,16 @@ type Stats struct {
 	// ByProtocol counts the emitted events per protocol — a view of what is
 	// chatty on the segment (e.g. many ARP, some mDNS, a little DHCP).
 	ByProtocol map[model.Protocol]uint64
+	// OutOfScope counts, per field, the removals the ROE filter made: an
+	// event dropped for its out-of-scope sender ("source") or management IP
+	// ("mgmt-ip"), an address taken out of a fact ("gateway", "dns",
+	// "route", …) or redacted or dropped from a text ("hostname",
+	// "summary", …). A text counts the "[out of scope]" labels the scrub
+	// inserted, not distinct addresses: an address written twice counts
+	// twice, overlapping ones redacted together once, and one repeated in two
+	// fields counts in each. Numbers only: no removed address is kept
+	// anywhere. nil when none.
+	OutOfScope map[string]uint64
 }
 
 // New builds a sensor. Parsers are registered here as they are implemented.
@@ -120,7 +135,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 	reason := "source_exhausted"
 	s.audit.SessionStart(s.roe)
 	defer func() {
-		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events, ByProtocol: byProto}
+		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events, ByProtocol: byProto, OutOfScope: s.removed}
 		s.audit.SessionStop(frames, dropped, events, reason)
 	}()
 
@@ -148,6 +163,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 				if ev.SrcIP != "" {
 					if ip := net.ParseIP(ev.SrcIP); ip == nil || !s.roe.InScope(ip) {
 						dropped++
+						s.countRemoved("source", 1)
 						continue
 					}
 				}
@@ -157,6 +173,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 				if ev.MgmtIP != "" {
 					if ip := net.ParseIP(ev.MgmtIP); ip == nil || !s.roe.InScope(ip) {
 						dropped++
+						s.countRemoved("mgmt-ip", 1)
 						continue
 					}
 				}
@@ -194,6 +211,8 @@ func (s *Sensor) Run(ctx context.Context) error {
 // nothing out of scope then reaches the correlator, the store (an engagement
 // database is itself an output file) or any report format.
 func (s *Sensor) scopeFacts(ev *model.Event) {
+	before := *ev // its slices are replaced below, never written to
+	defer s.countScope(&before, ev)
 	ev.WantedIP = s.scoped(ev.WantedIP)
 	ev.DHCPServer = s.scoped(ev.DHCPServer)
 	ev.VTPUpdater = s.scoped(ev.VTPUpdater)
@@ -201,8 +220,10 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	ev.Resolvers = s.scopedList(ev.Resolvers)
 	if n := len(ev.Routes); n > 0 {
 		ev.Routes = s.scopedRoutes(ev.Routes)
-		// The count of routes, out-of-scope ones included, would tell how
-		// many were filtered: the summary counts the routes kept.
+		// The per-event count of routes, out-of-scope ones included, would
+		// tell how many were filtered from this router: the summary counts
+		// the routes kept (the run's total is reported, as a number only,
+		// in Stats.OutOfScope).
 		if ev.Protocol == model.ProtoRIP {
 			ev.Summary = strings.Replace(ev.Summary, fmt.Sprintf(", %d routes", n),
 				fmt.Sprintf(", %d routes", len(ev.Routes)), 1)
@@ -211,8 +232,13 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	// A name, domain or hint that was nothing but an out-of-scope address is
 	// dropped rather than kept as the "[out of scope]" label, which the
 	// correlator would record as a hostname, a queried name or a domain.
-	for _, f := range []*string{&ev.Device, &ev.OSHint, &ev.NetDomain, &ev.VTPDomain} {
-		*f = s.scrubName(*f)
+	for _, f := range []struct {
+		name string
+		v    *string
+	}{{"device", &ev.Device}, {"os-hint", &ev.OSHint}, {"net-domain", &ev.NetDomain}, {"vtp-domain", &ev.VTPDomain}} {
+		s.tally = 0
+		*f.v = s.scrubName(*f.v)
+		s.countRemoved(f.name, s.tally)
 	}
 	// A host name, query or domain is resolved by the tools that read it, and
 	// the BSD inet_aton they share reads a bare number or an abbreviated or
@@ -222,23 +248,84 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	// The Summary and an NBT-NS Service ("3232235777<20>"), which repeat
 	// them, lose each one dropped this way.
 	var named []string
-	for _, f := range []*string{&ev.Hostname, &ev.Query, &ev.Domain} {
-		whole := atonWhole(model.CleanText(*f))
-		*f = s.scrubName(*f)
+	for _, f := range []struct {
+		name string
+		v    *string
+	}{{"hostname", &ev.Hostname}, {"query", &ev.Query}, {"domain", &ev.Domain}} {
+		whole := atonWhole(model.CleanText(*f.v))
+		s.tally = 0
+		*f.v = s.scrubName(*f.v)
 		if ip := atonAddr(whole); ip != nil && !s.roe.InScope(ip) {
-			*f = ""
+			*f.v = ""
 			named = append(named, whole)
+			s.tally = max(s.tally, 1)
 		}
+		s.countRemoved(f.name, s.tally)
 	}
 	// Free text from the wire can carry an address too: a name query for
 	// "192.168.9.9" or "9.9.168.192.in-addr.arpa", a hostname, a domain.
-	ev.Summary = capText(scrubNamed(s.scrubStable(model.CleanText(ev.Summary)), named))
 	// The OSPF parser writes the area ID, a dotted quad that is not an
-	// address, into Service ("ospf-area-0.0.0.0/auth-none"); every other
+	// address, into its summary ("area 0.0.0.0") and its Service
+	// ("ospf-area-0.0.0.0/auth-none"): both keep it, and every other
 	// parser's Service is scrubbed like the rest.
-	if ev.Protocol != model.ProtoOSPF {
-		ev.Service = scrubNamed(s.scrubName(ev.Service), named)
+	summary, area := model.CleanText(ev.Summary), ""
+	if ev.Protocol == model.ProtoOSPF {
+		if m := ospfArea.FindStringSubmatchIndex(summary); m != nil {
+			area = summary[m[2]:m[3]]
+			summary = summary[:m[2]] + ospfAreaMark + summary[m[3]:]
+		}
 	}
+	s.tally = 0
+	summary = capText(s.scrubNamed(s.scrubStable(summary), named))
+	if area != "" {
+		summary = strings.Replace(summary, ospfAreaMark, area, 1)
+	}
+	ev.Summary = summary
+	s.countRemoved("summary", s.tally)
+	if ev.Protocol != model.ProtoOSPF {
+		s.tally = 0
+		ev.Service = s.scrubNamed(s.scrubName(ev.Service), named)
+		s.countRemoved("service", s.tally)
+	}
+}
+
+// countRemoved adds n removals to the counter of field.
+func (s *Sensor) countRemoved(field string, n int) {
+	if n <= 0 {
+		return
+	}
+	if s.removed == nil {
+		s.removed = map[string]uint64{}
+	}
+	s.removed[field] += uint64(n)
+}
+
+// ospfArea finds the area ID in an OSPF summary, and ospfAreaMark holds its
+// place while the summary is scrubbed (letters the scrub never reads as an
+// address).
+var ospfArea = regexp.MustCompile(`, area ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}),`)
+
+const ospfAreaMark = "OSPFAREA"
+
+// countScope counts what scopeFacts removed from an event's facts, comparing
+// it before and after: each address taken out of a fact. Texts are counted
+// as they are scrubbed (Sensor.tally).
+func (s *Sensor) countScope(before, after *model.Event) {
+	for _, f := range []struct {
+		name    string
+		in, out string
+	}{
+		{"wanted-ip", before.WantedIP, after.WantedIP},
+		{"dhcp-server", before.DHCPServer, after.DHCPServer},
+		{"vtp-updater", before.VTPUpdater, after.VTPUpdater},
+	} {
+		if f.in != "" && f.out == "" {
+			s.countRemoved(f.name, 1)
+		}
+	}
+	s.countRemoved("gateway", len(before.Routers)-len(after.Routers))
+	s.countRemoved("dns", len(before.Resolvers)-len(after.Resolvers))
+	s.countRemoved("route", len(before.Routes)-len(after.Routes))
 }
 
 // scrubName cleans an untrusted name the way the correlator will
@@ -262,8 +349,13 @@ func (s *Sensor) scrubStable(v string) string {
 		if next == v {
 			return v
 		}
+		// The scrub only adds labels (one never reads as an address), so the
+		// difference is what this round redacted; a label already in the
+		// text off the wire is not counted.
+		s.tally += strings.Count(next, outOfScope) - strings.Count(v, outOfScope)
 		v = next
 	}
+	s.tally++
 	return outOfScope
 }
 
@@ -513,6 +605,13 @@ func scrubHexDotted(m string, out func(net.IP) bool) string {
 		}
 	}
 	return redactSpans(m, bad, good)
+}
+
+// scrubNamed is the package scrubNamed, counting its replacements.
+func (s *Sensor) scrubNamed(txt string, named []string) string {
+	out := scrubNamed(txt, named)
+	s.tally += strings.Count(out, outOfScope) - strings.Count(txt, outOfScope)
+	return out
 }
 
 // scrubNamed replaces, in a scrubbed text, each run that repeats one of the

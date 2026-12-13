@@ -67,6 +67,14 @@ the crashing inputs it has found kept as regression seeds.
   prefix that is not wholly inside one of the ROE's in-scope CIDRs (a
   foreign prefix, or a supernet such as 10.0.0.0/8) is removed by the sensor
   and never reported.
+- Out-of-scope removals, counted: the summary, the Markdown report and the
+  JSON (`out_of_scope_removed`) give, per field, how many removals the ROE
+  filter made during the run — events dropped for an out-of-scope sender
+  (`source`) or management IP, addresses taken out of facts (`gateway`,
+  `route`, …) and the `[out of scope]` labels the scrub put in texts
+  (`hostname`, `summary`, …: labels, not distinct addresses). Numbers only:
+  the removed addresses are kept nowhere, and the counts cover the run, not
+  a reused database.
 - Layer-2 and routing findings: routers whose OSPF/EIGRP/RIP authentication is
   `none` or cleartext (route injection) and switch ports whose DTP mode is
   `desirable` or `auto` (a host that answers gets a trunk to every VLAN), or
@@ -312,6 +320,7 @@ Passive inventory — 13 host(s)
 
 Summary — 13 host(s)
   Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host, 3 routers with weak routing auth, 1 DTP port open to trunking
+  Removed as out of scope (this run, per field): route=2
   OS: Apple=1 Linux=1 Windows=3 network-device=1 unknown=7
   Domain controllers: (none)
   Servers: 10.0.0.60 FILESRV01 (Dell)

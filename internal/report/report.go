@@ -204,6 +204,9 @@ func Summary(w io.Writer, inv Inventory) {
 	if t := truncatedCounts(inv.Truncated); t != "" {
 		fmt.Fprintf(w, "  %s%s\n", truncatedLabel, t)
 	}
+	if o := removedCounts(inv.OutOfScope); o != "" {
+		fmt.Fprintf(w, "  %s%s\n", outOfScopeLabel, o)
+	}
 	fmt.Fprintf(w, "  OS: %s\n", joinCounts(osCount))
 	group(w, "Domain controllers", dcs)
 	group(w, "Servers", servers)
@@ -1107,6 +1110,13 @@ type Inventory struct {
 	// flood of forged gateways can hide the real one). Absent when nothing was
 	// dropped.
 	Truncated map[string]int `json:"truncated,omitempty"`
+	// OutOfScope counts, per field ("source", "gateway", "hostname",
+	// "summary", …), the removals the sensor's ROE filter made during this
+	// run (sensor.Stats.OutOfScope): numbers only, the removed addresses are
+	// kept nowhere. An address repeated in two fields counts in each. Unlike
+	// the inventory, which a reused database carries over, it covers this
+	// run alone. Absent when nothing was removed.
+	OutOfScope map[string]int `json:"out_of_scope_removed,omitempty"`
 }
 
 // Meta records which engagement produced a report and when, so the exported
@@ -1194,6 +1204,26 @@ func truncatedCounts(m map[string]int) string {
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = fmt.Sprintf("%s=+%d", k, m[k])
+	}
+	return strings.Join(parts, ", ")
+}
+
+// outOfScopeLabel leads the line that counts the ROE filter's removals.
+const outOfScopeLabel = "Removed as out of scope (this run, per field): "
+
+// removedCounts renders the ROE filter's removal counts sorted by field,
+// e.g. "gateway=1, summary=3"; "" when there are none.
+func removedCounts(m map[string]int) string {
+	keys := make([]string, 0, len(m))
+	for k, n := range m {
+		if n > 0 {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s=%d", k, m[k])
 	}
 	return strings.Join(parts, ", ")
 }
@@ -1312,6 +1342,9 @@ func Markdown(w io.Writer, inv Inventory) error {
 	}
 	if t := truncatedCounts(inv.Truncated); t != "" {
 		p("%s%s.\n", truncatedLabel, mdText(t))
+	}
+	if o := removedCounts(inv.OutOfScope); o != "" {
+		p("%s%s.\n", outOfScopeLabel, mdText(o))
 	}
 	p("\n")
 
