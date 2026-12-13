@@ -186,6 +186,12 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **The SQLite store counts every dropped VRRP pair.** When recording a drop
+  failed, the SQLite store stopped counting the rest of that advertisement's
+  new VRRP pairs at the cap, so it reported fewer dropped pairs than the
+  in-memory store. It still writes nothing more after the failure, but now
+  counts each of them.
+
 - **The audit log keeps the end of an active sweep.** `-active-arp` ran the
   sweep in a goroutine nobody waited for, so the run could close the audit
   log before the sweep wrote its `active_sweep_stop`, leaving the trail with

@@ -491,18 +491,30 @@ func (s *SQLite) SaveObservation(e model.Event) error {
 		// The VIPs of a VRRP advertisement are not in the observations row, so the
 		// (VIP, sender MAC) pairs Conflicts needs are kept apart, bounded in total
 		// at MaxFactsPerKind like the in-memory store.
+		const pairExists = `SELECT EXISTS(SELECT 1 FROM vrrp_vips WHERE ip=? AND mac=?)`
 		for _, p := range vrrpPairs(e) {
 			if s.stmtFailed {
-				// A failed drop may have rolled the batch back; stop here
-				// rather than autocommit the rest on their own. The commit
-				// that ends this write reports the loss.
-				break
+				// A failed drop may have rolled the batch back: write no
+				// more, so nothing is autocommitted on its own, but still
+				// count each new pair as dropped (only reading), so the
+				// count matches the in-memory store's. (If the failure rolled
+				// the batch back, a pair written earlier in it reads as new
+				// and is counted too: that loss is reported by the commit.)
+				var dup bool
+				err := q.QueryRow(pairExists, p[0], p[1]).Scan(&dup)
+				s.noteRead(err)
+				if err != nil || !dup {
+					s.mu.Lock()
+					s.unsaved[truncVRRPPairs]++
+					s.mu.Unlock()
+				}
+				continue
 			}
 			if err := s.insertCapped(q, truncVRRPPairs,
 				`INSERT OR IGNORE INTO vrrp_vips(ip,mac)
 				 SELECT ?,? WHERE (SELECT COUNT(*) FROM vrrp_vips) < ?`,
 				[]any{p[0], p[1], MaxFactsPerKind},
-				`SELECT EXISTS(SELECT 1 FROM vrrp_vips WHERE ip=? AND mac=?)`, p[0], p[1]); err != nil {
+				pairExists, p[0], p[1]); err != nil {
 				return err
 			}
 		}
