@@ -128,6 +128,16 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **A malformed ARP frame can no longer add an unscoped host.** An ARP
+  header with a protocol size other than 4 decoded the sender address into
+  `<nil>` or `?…`, which `net.ParseIP` rejects, and the sensor only dropped
+  addresses it could parse and found out of scope — so the frame bypassed the
+  ROE check and became a host. The ARP parser now accepts only IPv4 ARP with
+  6-byte MACs, and the sensor drops any event whose source or management
+  address does not parse (fail closed). Found by the new `FuzzCaptureToReport`,
+  which runs frame sequences through the whole pipeline into every report
+  format (part of `make fuzz`); every per-parser fuzzer now also checks that
+  address fields are empty or a real IP.
 - **An oversized `max_capture_minutes` is refused instead of wrapping.**
   Values above 153,722,867 minutes (about 292 years) overflowed the time-box
   to a negative or arbitrary duration; the ROE is now rejected with the

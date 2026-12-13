@@ -138,8 +138,10 @@ func (s *Sensor) Run(ctx context.Context) error {
 				if !matched || ev == nil {
 					continue
 				}
+				// An address that does not parse cannot be checked against the
+				// scope, so it is dropped too: fail closed.
 				if ev.SrcIP != "" {
-					if ip := net.ParseIP(ev.SrcIP); ip != nil && !s.roe.InScope(ip) {
+					if ip := net.ParseIP(ev.SrcIP); ip == nil || !s.roe.InScope(ip) {
 						dropped++
 						continue
 					}
@@ -148,7 +150,7 @@ func (s *Sensor) Run(ctx context.Context) error {
 				// source IP would: an out-of-scope one drops the event, exactly
 				// as it did when it was carried as SrcIP.
 				if ev.MgmtIP != "" {
-					if ip := net.ParseIP(ev.MgmtIP); ip != nil && !s.roe.InScope(ip) {
+					if ip := net.ParseIP(ev.MgmtIP); ip == nil || !s.roe.InScope(ip) {
 						dropped++
 						continue
 					}

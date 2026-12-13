@@ -52,6 +52,38 @@ func TestARPParse(t *testing.T) {
 	}
 }
 
+// TestARPRejectsNonEthernetIPv4 checks an ARP frame whose header does not
+// describe IPv4 over 6-byte MACs is ignored, while IEEE 802 hardware type
+// ARP (accepted by Linux on Ethernet) still parses. With a protocol size other than 4 the
+// sender "IP" decodes to a slice that is not an address ("<nil>" when empty),
+// which must not become a host.
+func TestARPRejectsNonEthernetIPv4(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("aa:bb:cc:dd:ee:ff")
+	good := serialize(t,
+		&layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeARP},
+		&layers.ARP{AddrType: layers.LinkTypeEthernet, Protocol: layers.EthernetTypeIPv4, HwAddressSize: 6, ProtAddressSize: 4,
+			Operation: layers.ARPReply, SourceHwAddress: []byte(srcMAC), SourceProtAddress: net.IP{10, 0, 0, 20}.To4(),
+			DstHwAddress: []byte{0, 0, 0, 0, 0, 0}, DstProtAddress: net.IP{10, 0, 0, 1}.To4()})
+	// The ARP header follows the 14-byte Ethernet header: hardware type (2),
+	// protocol type (2), hardware size (1), protocol size (1).
+	for name, edit := range map[string]func(b []byte){
+		"protocol size 0": func(b []byte) { b[19] = 0 },
+		"protocol not IP": func(b []byte) { b[16], b[17] = 0x30, 0x30 },
+		"hardware size 8": func(b []byte) { b[18] = 8 },
+	} {
+		b := append([]byte(nil), good...)
+		edit(b)
+		if ev, ok := (ARP{}).Parse(sensor.Frame{Iface: "eth0", Data: b}); ok {
+			t.Errorf("%s: parsed as %+v, want ignored", name, ev)
+		}
+	}
+	ieee := append([]byte(nil), good...)
+	ieee[14], ieee[15] = 0, 6
+	if ev, ok := (ARP{}).Parse(sensor.Frame{Iface: "eth0", Data: ieee}); !ok || ev.SrcIP != "10.0.0.20" {
+		t.Errorf("IEEE 802 hardware type: got %+v, %v; want parsed with SrcIP 10.0.0.20", ev, ok)
+	}
+}
+
 // TestARPRequestTarget checks that an ARP request records the who-has target
 // as a wanted IP (a candidate silent host), while a reply does not.
 func TestARPRequestTarget(t *testing.T) {

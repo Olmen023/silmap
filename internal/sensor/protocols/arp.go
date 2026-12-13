@@ -27,6 +27,14 @@ func (ARP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 	a := l.(*layers.ARP)
+	// Only ARP for IPv4 with 6-byte MACs names a host. Other address sizes
+	// decode into slices that are not addresses ("<nil>" for an empty one),
+	// which would reach the inventory as a host "IP" the ROE scope check
+	// cannot parse. The hardware type is not checked: Linux also accepts
+	// IEEE 802 (6) ARP on Ethernet, and the sizes already pin the format.
+	if a.HwAddressSize != 6 || a.Protocol != layers.EthernetTypeIPv4 || a.ProtAddressSize != 4 {
+		return nil, false
+	}
 
 	ip := net.IP(a.SourceProtAddress)
 	if ip.IsUnspecified() {

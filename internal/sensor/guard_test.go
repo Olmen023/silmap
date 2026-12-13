@@ -114,6 +114,7 @@ func TestSensorScopeGuard(t *testing.T) {
 		Frame{Iface: "eth0", Data: []byte("10.0.0.5")},    // in scope, allowed iface -> kept
 		Frame{Iface: "eth0", Data: []byte("192.168.1.9")}, // out of scope -> dropped
 		Frame{Iface: "wlan0", Data: []byte("10.0.0.6")},   // unauthorized iface -> dropped
+		Frame{Iface: "eth0", Data: []byte("<nil>")},       // unparsable, cannot be scoped -> dropped
 	)
 	s := New(r, src, audit, ipParser{})
 	go s.Run(context.Background())
@@ -131,8 +132,8 @@ func TestSensorScopeGuard(t *testing.T) {
 	}
 	// Stats are final once the event channel has closed.
 	st := s.Stats()
-	if st.Frames != 3 || st.Dropped != 2 || st.Events != 1 {
-		t.Errorf("stats = %+v, want frames=3 dropped=2 events=1", st)
+	if st.Frames != 4 || st.Dropped != 3 || st.Events != 1 {
+		t.Errorf("stats = %+v, want frames=4 dropped=3 events=1", st)
 	}
 	// The one kept event was the "test" protocol; the per-protocol breakdown
 	// counts it and nothing else.
@@ -189,6 +190,7 @@ func TestSensorScopeGuardMgmtIP(t *testing.T) {
 	src := newFakeSource(
 		Frame{Iface: "eth0", Data: []byte("10.0.0.5")},    // in scope -> kept
 		Frame{Iface: "eth0", Data: []byte("192.168.1.9")}, // out of scope -> dropped
+		Frame{Iface: "eth0", Data: []byte("?0a0b0c")},     // unparsable, cannot be scoped -> dropped
 	)
 	s := New(r, src, audit, mgmtParser{})
 	go s.Run(context.Background())
@@ -199,7 +201,7 @@ func TestSensorScopeGuardMgmtIP(t *testing.T) {
 	if len(got) != 1 || got[0].MgmtIP != "10.0.0.5" {
 		t.Fatalf("events = %+v, want only the in-scope management IP", got)
 	}
-	if st := s.Stats(); st.Dropped != 1 {
-		t.Errorf("dropped = %d, want 1", st.Dropped)
+	if st := s.Stats(); st.Dropped != 2 {
+		t.Errorf("dropped = %d, want 2", st.Dropped)
 	}
 }

@@ -50,8 +50,8 @@ lint:
 	staticcheck ./...
 
 # Fuzz the parsers (they process untrusted network data) for panics. Each
-# per-protocol Fuzz* target runs in turn, seeded with valid frames; raise
-# FUZZTIME to search harder.
+# per-protocol Fuzz* target runs in turn, seeded with valid frames, then the
+# whole frames-to-report pipeline; raise FUZZTIME to search harder.
 FUZZTIME ?= 10s
 
 fuzz:
@@ -59,6 +59,8 @@ fuzz:
 		echo "=== Fuzz$$t ($(FUZZTIME)) ==="; \
 		go test ./internal/sensor/protocols/ -run '^$$' -fuzz "^Fuzz$$t$$" -fuzztime $(FUZZTIME) || exit 1; \
 	done
+	@echo "=== FuzzCaptureToReport ($(FUZZTIME)) ==="
+	go test ./internal/e2e/ -run '^$$' -fuzz '^FuzzCaptureToReport$$' -fuzztime $(FUZZTIME)
 
 # Benchmarks: per-parser cost (BenchmarkParse) and the offline pipeline on a
 # 20,000-frame synthetic capture generated at run time (BenchmarkPipeline,

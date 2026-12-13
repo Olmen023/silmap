@@ -375,15 +375,16 @@ print(sorted({u for w in wpad for u, _, d in G.in_edges(w, data=True) if d.get("
 ```sh
 make check   # gofmt, go vet, the full test suite and a build
 make lint    # staticcheck (install it first, see below)
-make fuzz    # one fuzz target per parser; FUZZTIME raises the search budget
+make fuzz    # one fuzz target per parser, then frames-to-report; FUZZTIME raises the budget
 ```
 
 `make check` runs locally with no network-installed tools. `make lint` needs
 `staticcheck` on `PATH` — install it with
 `go install honnef.co/go/tools/cmd/staticcheck@latest`. `make fuzz` runs each
-per-parser fuzz target for `FUZZTIME` (default `10s`); any crashing input it
-finds is kept as a regression seed under
-`internal/sensor/protocols/testdata/fuzz/`.
+per-parser fuzz target for `FUZZTIME` (default `10s`), then
+`FuzzCaptureToReport`, which runs frame sequences through the ROE guard, every
+parser, the correlator and every report format; any failing input is kept as
+a regression seed under `testdata/fuzz/` in the package that found it.
 
 The race detector (`go test -race ./...`) needs cgo and a C toolchain, so it is
 **not** part of `make check`; run it on a cgo-capable machine.

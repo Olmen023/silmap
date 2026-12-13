@@ -1,0 +1,164 @@
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/csv"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"silmap/internal/core"
+	"silmap/internal/demo"
+	"silmap/internal/report"
+	"silmap/internal/roe"
+	"silmap/internal/sensor"
+	"silmap/internal/sensor/protocols"
+	"silmap/internal/store"
+)
+
+// sliceSource is an in-memory PacketSource that yields a fixed list of frames.
+type sliceSource struct{ ch chan sensor.Frame }
+
+func newSliceSource(frames []sensor.Frame) *sliceSource {
+	ch := make(chan sensor.Frame, len(frames))
+	for _, f := range frames {
+		ch <- f
+	}
+	close(ch)
+	return &sliceSource{ch: ch}
+}
+
+func (s *sliceSource) Frames() <-chan sensor.Frame { return s.ch }
+func (s *sliceSource) Close() error                { return nil }
+
+// fuzzMaxFrames bounds one input, keeping each run fast.
+const fuzzMaxFrames = 64
+
+// encodeFrames packs frames as a 2-byte big-endian length followed by the
+// bytes, the layout decodeFrames reads back.
+func encodeFrames(frames [][]byte) []byte {
+	var out []byte
+	for _, f := range frames {
+		out = binary.BigEndian.AppendUint16(out, uint16(len(f)))
+		out = append(out, f...)
+	}
+	return out
+}
+
+// decodeFrames splits fuzz input into frames, one second apart. A short
+// trailing length or body is taken as it is: the frame is what is left.
+func decodeFrames(data []byte) []sensor.Frame {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var out []sensor.Frame
+	for len(data) >= 2 && len(out) < fuzzMaxFrames {
+		n := int(binary.BigEndian.Uint16(data))
+		data = data[2:]
+		if n > len(data) {
+			n = len(data)
+		}
+		out = append(out, sensor.Frame{Iface: "eth0", Data: data[:n], Time: base.Add(time.Duration(len(out)) * time.Second)})
+		data = data[n:]
+	}
+	return out
+}
+
+// FuzzCaptureToReport runs arbitrary frame sequences, seeded with the demo
+// capture, through the whole offline pipeline: the ROE guard and all 19
+// parsers, the correlator, the in-memory store, and every report format. No
+// stage may error or panic; every host IP in the inventory must be inside the
+// ROE scope; and the structured formats must parse (JSON, graph JSON,
+// GraphML, and a CSV with one row per host and a fixed number of columns).
+func FuzzCaptureToReport(f *testing.F) {
+	f.Add(encodeFrames(demo.Frames()))
+	f.Add([]byte{})
+
+	dir := f.TempDir()
+	p := filepath.Join(dir, "roe.json")
+	const roeJSON = `{"engagement":"FUZZ","operator":"t","interfaces":["eth0"],` +
+		`"in_scope_cidrs":["10.0.0.0/23"],"max_capture_minutes":30,` +
+		`"expires_at":"2099-12-31T23:59:59Z"}`
+	if err := os.WriteFile(p, []byte(roeJSON), 0o600); err != nil {
+		f.Fatal(err)
+	}
+	r, err := roe.Load(p)
+	if err != nil {
+		f.Fatal(err)
+	}
+	audit, err := sensor.NewAuditLog(filepath.Join(dir, "audit.jsonl"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(func() { audit.Close() })
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		st := store.NewMemory()
+		s := sensor.New(r, newSliceSource(decodeFrames(data)), audit,
+			protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
+			protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
+			protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.VRRP{},
+			protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{}, protocols.RIP{},
+			protocols.DTP{}, protocols.VTP{},
+		)
+		runErr := make(chan error, 1)
+		go func() { runErr <- s.Run(context.Background()) }()
+		if err := core.New(st).Consume(s.Events()); err != nil {
+			t.Fatalf("consume: %v", err)
+		}
+		if err := <-runErr; err != nil {
+			t.Fatalf("sensor: %v", err)
+		}
+		if err := st.ReadErr(); err != nil {
+			t.Fatalf("store: %v", err)
+		}
+
+		hosts := st.Hosts()
+		for _, h := range hosts {
+			if h.IP == "" {
+				continue
+			}
+			ip := net.ParseIP(h.IP)
+			if ip == nil || !r.InScope(ip) {
+				t.Fatalf("host %s (%s) is outside the ROE scope", h.IP, h.MAC)
+			}
+		}
+
+		inv := report.BuildInventory(hosts, st.WantedQueriers(), st.WantedIPs(), st.NetFacts(), st.Conflicts(), st.Truncated())
+		out := map[string][]byte{}
+		for _, format := range []string{"text", "json", "md", "csv", "graph", "graphml"} {
+			var b bytes.Buffer
+			if err := report.Render(&b, format, inv, hosts, true); err != nil {
+				t.Fatalf("render %s: %v", format, err)
+			}
+			out[format] = b.Bytes()
+		}
+		for _, format := range []string{"json", "graph"} {
+			if !json.Valid(out[format]) {
+				t.Fatalf("%s output is not valid JSON:\n%s", format, out[format])
+			}
+		}
+		dec := xml.NewDecoder(bytes.NewReader(out["graphml"]))
+		for {
+			if _, err := dec.Token(); err != nil {
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				t.Fatalf("graphml is not well-formed: %v\n%s", err, out["graphml"])
+			}
+		}
+		rows, err := csv.NewReader(bytes.NewReader(out["csv"])).ReadAll()
+		if err != nil {
+			t.Fatalf("csv does not parse: %v\n%s", err, out["csv"])
+		}
+		if len(rows) != len(hosts)+1 {
+			t.Fatalf("csv has %d rows, want a header and %d hosts", len(rows), len(hosts))
+		}
+	})
+}

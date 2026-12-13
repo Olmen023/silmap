@@ -348,6 +348,14 @@ func checkEvent(t *testing.T, p sensor.Parser, ev *model.Event, ok bool) {
 	if ev.Protocol != p.Protocol() {
 		t.Errorf("%T: event Protocol = %q, want %q", p, ev.Protocol, p.Protocol())
 	}
+	// Address fields are empty or a real IP. The sensor checks SrcIP and
+	// MgmtIP against the ROE scope (an unparsable one is dropped); the others
+	// end up in the report as network facts.
+	for name, v := range map[string]string{"SrcIP": ev.SrcIP, "MgmtIP": ev.MgmtIP, "WantedIP": ev.WantedIP, "DHCPServer": ev.DHCPServer} {
+		if v != "" && net.ParseIP(v) == nil {
+			t.Errorf("%T: %s = %q is not an IP address", p, name, v)
+		}
+	}
 }
 
 // fuzzOne is the shared body behind every per-parser FuzzX target: it seeds the
