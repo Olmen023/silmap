@@ -286,3 +286,65 @@ func TestSQLiteCloseLeavesSelfContainedDB(t *testing.T) {
 		t.Errorf("journal_mode after Close = %q (%v), want delete", mode, err)
 	}
 }
+
+// TestHostIPsParity: a MAC seen with several addresses keeps every one, in
+// arrival order and without duplicates, on both backends; IP stays the first;
+// a MAC-only sighting adds none; and the list is capped like the others.
+func TestHostIPsParity(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, s Store) {
+		const mac = "aa:bb:cc:00:00:05"
+		now := time.Now()
+		for _, ip := range []string{"", "10.0.0.7", "10.0.0.5", "10.0.0.7", "", "10.0.0.6"} {
+			_, err := s.UpsertHost(ip, mac, "eth0", now)
+			noErr(t, err)
+		}
+		h := s.Hosts()[0]
+		if h.IP != "10.0.0.7" || !reflect.DeepEqual(h.IPs, []string{"10.0.0.7", "10.0.0.5", "10.0.0.6"}) {
+			t.Errorf("IP, IPs = %q, %v; want 10.0.0.7, [10.0.0.7 10.0.0.5 10.0.0.6]", h.IP, h.IPs)
+		}
+		for i := 0; i < maxPerHost+2; i++ {
+			_, err := s.UpsertHost(fmt.Sprintf("10.0.1.%d", i), mac, "eth0", now)
+			noErr(t, err)
+		}
+		if h := s.Hosts()[0]; len(h.IPs) != maxPerHost || h.IP != "10.0.0.7" {
+			t.Errorf("IPs after a flood = %d (IP %q), want the cap %d", len(h.IPs), h.IP, maxPerHost)
+		}
+		if got := s.Truncated()[truncHostIPs]; got != 3+2 {
+			t.Errorf("Truncated[%s] = %d, want %d", truncHostIPs, got, 3+2)
+		}
+	})
+}
+
+// TestSQLiteHostIPsLegacy: a database written before host_ips existed has
+// no rows there; the host's own address still comes back as its only IP.
+func TestSQLiteHostIPsLegacy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	s, err := OpenSQLite(path)
+	noErr(t, err)
+	_, err = s.UpsertHost("10.0.0.5", "aa:bb:cc:00:00:05", "eth0", time.Now())
+	noErr(t, err)
+	noErr(t, s.Close())
+	db, err := sql.Open("sqlite", path)
+	noErr(t, err)
+	_, err = db.Exec(`DELETE FROM host_ips`)
+	noErr(t, err)
+	noErr(t, db.Close())
+	s, err = OpenSQLite(path)
+	noErr(t, err)
+	defer s.Close()
+	if h := s.Hosts()[0]; !reflect.DeepEqual(h.IPs, []string{"10.0.0.5"}) {
+		t.Errorf("IPs = %v, want [10.0.0.5]", h.IPs)
+	}
+	// A new address keeps the old one first.
+	_, err = s.UpsertHost("10.0.0.9", "aa:bb:cc:00:00:05", "eth0", time.Now())
+	noErr(t, err)
+	if h := s.Hosts()[0]; !reflect.DeepEqual(h.IPs, []string{"10.0.0.5", "10.0.0.9"}) {
+		t.Errorf("IPs after a new address = %v, want [10.0.0.5 10.0.0.9]", h.IPs)
+	}
+	// The old address is written back too, so it counts against the cap.
+	rows, err := queryStrings(s.db.DB, `SELECT ip FROM host_ips ORDER BY rowid`)
+	noErr(t, err)
+	if !reflect.DeepEqual(rows, []string{"10.0.0.5", "10.0.0.9"}) {
+		t.Errorf("host_ips rows = %v, want [10.0.0.5 10.0.0.9]", rows)
+	}
+}

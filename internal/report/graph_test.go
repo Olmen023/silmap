@@ -158,7 +158,7 @@ func TestGraphMLParses(t *testing.T) {
 		}
 		byFor[k.ID] = true
 	}
-	for _, want := range []string{"type", "ip", "mac", "hostnames", "os", "os_confidence", "vendor", "device", "role", "domain", "services", "sources", "infra", "name", "high_value", "kind", "gateway", "expected", "engagement", "operator", "generated_at"} {
+	for _, want := range []string{"type", "ip", "ips", "mac", "hostnames", "os", "os_confidence", "vendor", "device", "role", "domain", "services", "sources", "infra", "name", "high_value", "kind", "gateway", "expected", "engagement", "operator", "generated_at"} {
 		if _, ok := keys[want]; !ok {
 			t.Errorf("missing key %q in:\n%s", want, out)
 		}

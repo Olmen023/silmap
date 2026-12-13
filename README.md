@@ -340,7 +340,7 @@ omitted when empty.
 
 | Type | id pattern | Attributes |
 |------|-----------|------------|
-| `host` | `host:<ip>\|<mac>` | `ip`, `mac`, `hostnames`, `os`, `os_confidence`, `vendor`, `device`, `role`, `domain`, `services`, `sources`, `infra` |
+| `host` | `host:<ip>\|<mac>` | `ip`, `ips` (every address, when more than one), `mac`, `hostnames`, `os`, `os_confidence`, `vendor`, `device`, `role`, `domain`, `services`, `sources`, `infra` |
 | `name` | `name:<lowercased name>` | `name`, `high_value` |
 | `ip` | `ip:<ip>` | `ip`, `kind` |
 | `mac` | `mac:<mac>` | _(none)_ |

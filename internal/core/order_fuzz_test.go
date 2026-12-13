@@ -74,7 +74,7 @@ func orderSnapshot(t *testing.T, events []model.Event) (string, bool) {
 	hosts, _ := snap["Hosts"].([]any)
 	for _, h := range hosts {
 		m := h.(map[string]any)
-		for _, k := range []string{"hostnames", "services", "sources"} {
+		for _, k := range []string{"ips", "hostnames", "services", "sources"} {
 			sortStrings(m[k])
 		}
 		for _, k := range []string{"domain", "role", "device"} {

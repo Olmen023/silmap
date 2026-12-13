@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"silmap/internal/model"
 )
 
 // Graph is the host graph as a node-link structure: hosts, queried-but-unseen
@@ -92,6 +94,26 @@ func BuildGraph(inv Inventory) Graph {
 	hostByIP := map[string][]string{}
 	hostByIPMAC := map[string]bool{}
 	hostByMAC := map[string]string{} // MAC → lowest host id carrying it
+	// owned lists the addresses a host owns: its primary IP, plus each other
+	// address it answered for that is no host's primary (a primary wins).
+	primary := map[string]bool{}
+	for _, h := range inv.Hosts {
+		if h.IP != "" {
+			primary[h.IP] = true
+		}
+	}
+	owned := func(h model.Host) []string {
+		var out []string
+		if h.IP != "" {
+			out = append(out, h.IP)
+		}
+		for _, ip := range otherIPs(h) {
+			if !primary[ip] {
+				out = append(out, ip)
+			}
+		}
+		return out
+	}
 	for _, h := range inv.Hosts {
 		id := "host:" + h.IP + "|" + h.MAC
 		node := Node{ID: id, Type: "host", Attr: map[string]string{}}
@@ -101,6 +123,9 @@ func BuildGraph(inv Inventory) Graph {
 			}
 		}
 		set("ip", h.IP)
+		if len(h.IPs) > 1 {
+			set("ips", strings.Join(h.IPs, ","))
+		}
 		set("mac", h.MAC)
 		set("hostnames", strings.Join(h.Hostnames, ","))
 		set("os", h.OS)
@@ -113,25 +138,29 @@ func BuildGraph(inv Inventory) Graph {
 		set("domain", h.Domain)
 		set("services", strings.Join(h.Services, ","))
 		set("sources", strings.Join(h.Sources, ","))
+		ips := owned(h)
 		var infra []string
-		if containsString(inv.Gateways, h.IP) {
+		if anyIn(inv.Gateways, ips) {
 			infra = append(infra, "gateway")
 		}
-		if containsString(inv.DNSServers, h.IP) {
+		if anyIn(inv.DNSServers, ips) {
 			infra = append(infra, "dns")
 		}
-		if containsString(inv.DHCPServers, h.IP) {
+		if anyIn(inv.DHCPServers, ips) {
 			infra = append(infra, "dhcp-server")
 		}
-		if h.IP != "" && mgmtIPs[h.IP] {
-			infra = append(infra, "mgmt")
+		for _, ip := range ips {
+			if mgmtIPs[ip] {
+				infra = append(infra, "mgmt")
+				break
+			}
 		}
 		set("infra", strings.Join(infra, ","))
 
 		g.Nodes = append(g.Nodes, node)
-		if h.IP != "" {
-			hostIPs[h.IP] = true
-			hostByIP[h.IP] = append(hostByIP[h.IP], id)
+		for _, ip := range ips {
+			hostIPs[ip] = true
+			hostByIP[ip] = append(hostByIP[ip], id)
 		}
 		hostByIPMAC[keyOf(h.IP, h.MAC)] = true
 		if h.MAC != "" {
@@ -207,13 +236,17 @@ func BuildGraph(inv Inventory) Graph {
 	// host owns the querier IP, the querier's own "ip:" node links instead.
 	for _, u := range inv.QueriedUnseen {
 		target := "name:" + strings.ToLower(u.Name)
+		linked := map[string]bool{} // a host asking from two of its IPs links once
 		for _, q := range u.Queriers {
 			if q == "" {
 				continue
 			}
 			if ids := hostByIP[q]; len(ids) > 0 {
 				for _, src := range ids {
-					edges = append(edges, Edge{Source: src, Target: target, Type: "queried"})
+					if !linked[src] {
+						linked[src] = true
+						edges = append(edges, Edge{Source: src, Target: target, Type: "queried"})
+					}
 				}
 			} else {
 				edges = append(edges, Edge{Source: "ip:" + q, Target: target, Type: "queried"})
@@ -303,7 +336,7 @@ func joinKinds(kinds map[string]bool) string {
 // while attr.name keeps the plain attribute name. Values that end up empty are omitted as <data>,
 // but the keys stay so a consumer can rely on a fixed schema.
 var nodeAttrKeys = []string{
-	"device", "domain", "high_value", "hostnames", "infra", "ip", "kind",
+	"device", "domain", "high_value", "hostnames", "infra", "ip", "ips", "kind",
 	"mac", "name", "os", "os_confidence", "role", "services", "sources",
 	"type", "vendor",
 }
@@ -513,4 +546,14 @@ func sanitizeXML(s string) string {
 		}
 		return -1
 	}, s)
+}
+
+// anyIn reports whether any of ips is in list.
+func anyIn(list, ips []string) bool {
+	for _, ip := range ips {
+		if containsString(list, ip) {
+			return true
+		}
+	}
+	return false
 }

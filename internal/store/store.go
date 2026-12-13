@@ -85,6 +85,10 @@ CREATE TABLE IF NOT EXISTS hosts (
     id INTEGER PRIMARY KEY,
     ip TEXT, mac TEXT, iface TEXT, vendor TEXT, device TEXT, first_seen TEXT, last_seen TEXT
 );
+CREATE TABLE IF NOT EXISTS host_ips (
+    host_id INTEGER NOT NULL, ip TEXT NOT NULL,
+    UNIQUE(host_id, ip)
+);
 CREATE TABLE IF NOT EXISTS hostnames (
     host_id INTEGER NOT NULL, name TEXT NOT NULL,
     UNIQUE(host_id, name)
@@ -174,7 +178,7 @@ type Store interface {
 	Conflicts() []IPConflict
 	Hosts() []model.Host
 	// Truncated counts, per cap, the NEW elements dropped because the cap was
-	// already reached (first come, first kept): "facts:<kind>", "host-names",
+	// already reached (first come, first kept): "facts:<kind>", "host-ips", "host-names",
 	// "host-services", "os-families", "os-signals", "wanted-names",
 	// "wanted-queriers", "wanted-ips" and "vrrp-pairs". A duplicate of a stored
 	// element is not a drop. nil when nothing was dropped. The in-memory store
@@ -192,6 +196,7 @@ type Store interface {
 // Keys of Store.Truncated, one per cap; a fact kind's cap is truncFactKey(kind).
 const (
 	truncHostNames      = "host-names"
+	truncHostIPs        = "host-ips"
 	truncHostServices   = "host-services"
 	truncOSFamilies     = "os-families"
 	truncOSSignals      = "os-signals"
@@ -650,6 +655,10 @@ func (m *Memory) UpsertHost(ip, mac, iface string, ts time.Time) (int64, error) 
 		if h.IP == "" && ip != "" {
 			h.IP = ip
 		}
+		var dropped bool
+		if h.IPs, dropped = addCapped(h.IPs, ip); dropped {
+			m.trunc[truncHostIPs]++
+		}
 		if h.MAC == "" && mac != "" {
 			h.MAC = mac
 		}
@@ -657,6 +666,7 @@ func (m *Memory) UpsertHost(ip, mac, iface string, ts time.Time) (int64, error) 
 	}
 	m.nextID++
 	h := &model.Host{ID: m.nextID, IP: ip, MAC: mac, Iface: iface, FirstSeen: ts, LastSeen: ts}
+	h.IPs, _ = addCapped(nil, ip)
 	m.byKey[k] = h
 	m.byID[h.ID] = h
 	return h.ID, nil
@@ -858,6 +868,15 @@ var (
 	querierCap    = maxQueriersPerName
 	wantedIPCap   = MaxWantedIPs
 )
+
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
 
 func addUnique(s []string, v string) []string {
 	s, _ = addCapped(s, v)

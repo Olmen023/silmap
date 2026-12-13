@@ -111,6 +111,16 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Changed
 
+- **A host that answers for several IPs shows them all.** Hosts are keyed by
+  MAC, and until now only the first address seen was kept. Every in-scope
+  address is now recorded, in order of arrival and without duplicates (capped
+  per host like the other lists, counted as `host-ips` when it overflows). The
+  JSON keeps `ip` (the first) and adds `ips`; CSV gains a trailing `ips`
+  column; Markdown lists them in the IP column, the text report as `also=`,
+  and the graph as an `ips` attribute (a graph host now owns those addresses:
+  no separate `ip:` node). An ARP-requested address that one of
+  these hosts owns is no longer reported as a silent host. SQLite databases
+  from earlier versions keep working: a host's stored address stays first.
 - **CSV export also neutralizes full-width formula triggers.** A cell starting
   with `＝ ＋ － ＠` (U+FF1D, U+FF0B, U+FF0D, U+FF20) now gets the same leading
   apostrophe as one starting with `= + - @`, a tab or a CR, as extra defence

@@ -540,8 +540,19 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 			if lt, perr := time.Parse(time.RFC3339Nano, curLast.String); perr == nil && !t.After(lt) {
 				last = curLast.String
 			}
-			_, err = x.Exec(`UPDATE hosts SET ip=?, first_seen=?, last_seen=? WHERE id=?`, newIP, first, last, id)
-			return err
+			if _, err = x.Exec(`UPDATE hosts SET ip=?, first_seen=?, last_seen=? WHERE id=?`, newIP, first, last, id); err != nil {
+				return err
+			}
+			if ip == "" || ip == curIP {
+				return nil // already recorded (or a MAC-only sighting)
+			}
+			// A host from a database older than host_ips gets its first
+			// address recorded before any new one, so it keeps its place and
+			// counts against the cap.
+			if err := s.addHostIP(x, id, newIP); err != nil {
+				return err
+			}
+			return s.addHostIP(x, id, ip)
 		case sql.ErrNoRows:
 			res, err := x.Exec(
 				`INSERT INTO hosts(ip,mac,iface,first_seen,last_seen) VALUES(?,?,?,?,?)`,
@@ -549,14 +560,29 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 			if err != nil {
 				return err
 			}
-			id, err = res.LastInsertId()
-			return err
+			if id, err = res.LastInsertId(); err != nil {
+				return err
+			}
+			return s.addHostIP(x, id, ip)
 		default:
 			id = 0
 			return err
 		}
 	})
 	return id, err
+}
+
+// addHostIP records one more address for a host, capped per host like the
+// hostnames; rowid keeps the arrival order.
+func (s *SQLite) addHostIP(q execer, hostID int64, ip string) error {
+	if ip == "" {
+		return nil
+	}
+	return s.insertCapped(q, truncHostIPs,
+		`INSERT OR IGNORE INTO host_ips(host_id,ip)
+		 SELECT ?,? WHERE (SELECT COUNT(*) FROM host_ips WHERE host_id=?) < ?`,
+		[]any{hostID, ip, hostID, maxPerHost},
+		`SELECT EXISTS(SELECT 1 FROM host_ips WHERE host_id=? AND ip=?)`, hostID, ip)
 }
 
 // AddHostname attaches a hostname to a host if not already present.
@@ -911,6 +937,18 @@ func (s *SQLite) Hosts() []model.Host {
 	// ORDER BY rowid (rows are never deleted, so it is arrival order) keeps each
 	// list in the order the values were first recorded, like the in-memory
 	// store: Hostnames[0] is the first name announced, not the first by index.
+	s.attach(`SELECT host_id,ip FROM host_ips ORDER BY rowid`, func(id int64, v string) {
+		if h := hosts[id]; h != nil {
+			h.IPs = addUnique(h.IPs, v)
+		}
+	})
+	// A database written before host_ips existed lacks the host's own address
+	// there (UpsertHost adds it back on the next sighting): it is still first.
+	for _, h := range hosts {
+		if h.IP != "" && !containsString(h.IPs, h.IP) {
+			h.IPs = append([]string{h.IP}, h.IPs...)
+		}
+	}
 	s.attach(`SELECT host_id,name FROM hostnames ORDER BY rowid`, func(id int64, v string) {
 		if h := hosts[id]; h != nil {
 			h.Hostnames = addUnique(h.Hostnames, v)

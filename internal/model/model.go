@@ -94,8 +94,13 @@ type Event struct {
 // (Hostnames, Services, OS, Domain, Role) are assembled from the observation
 // stream by the correlator.
 type Host struct {
-	ID           int64    `json:"-"` // internal store id, not part of the report
-	IP           string   `json:"ip"`
+	ID int64  `json:"-"` // internal store id, not part of the report
+	IP string `json:"ip"`
+	// IPs is every address seen for the host, in order of arrival and without
+	// duplicates (bounded like the other per-host lists): a MAC that answers
+	// for several addresses keeps them all. IPs[0] is IP, kept on its own for
+	// compatibility.
+	IPs          []string `json:"ips,omitempty"`
 	MAC          string   `json:"mac"`
 	Hostnames    []string `json:"hostnames,omitempty"`
 	Services     []string `json:"services,omitempty"`

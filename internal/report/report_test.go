@@ -1509,3 +1509,52 @@ func TestSequentialNotDowngradedWhenInfraTruncated(t *testing.T) {
 		}
 	}
 }
+
+// TestHostWithSeveralIPs: a MAC that answered for several addresses shows them
+// all in every format, the primary first; JSON keeps "ip" as the first and
+// adds "ips"; and an ARP-requested secondary address is not a silent host.
+func TestHostWithSeveralIPs(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.5", IPs: []string{"10.0.0.5", "10.0.0.9", "10.0.0.7"}, MAC: "aa:bb:cc:00:00:05"}}
+	hosts[0].Hostnames = []string{"router1"}
+	// The host asks for a name from two of its addresses: one queried edge.
+	queriers := map[string][]string{"wpad": {"10.0.0.5", "10.0.0.7"}}
+	facts := []store.NetFact{{Kind: "gateway", Value: "10.0.0.9"}}
+	inv := BuildInventory(hosts, queriers, []string{"10.0.0.9", "10.0.0.8"}, facts, nil, nil)
+	if !reflect.DeepEqual(inv.SilentHosts, []string{"10.0.0.8"}) {
+		t.Errorf("SilentHosts = %v, want only 10.0.0.8", inv.SilentHosts)
+	}
+	want := map[string]string{
+		"text":    "also=10.0.0.9,10.0.0.7", // and the gateway line names the host:
+		"summary": "Gateways: 10.0.0.9 (router1)",
+		"md":      "| 10.0.0.5, 10.0.0.9, 10.0.0.7 |",
+		"csv":     ",10.0.0.5|10.0.0.9|10.0.0.7\n",
+		"json":    `"ips":["10.0.0.5","10.0.0.9","10.0.0.7"]`,
+		// The host owns its gateway address: no separate ip: node.
+		"graph":   `"infra":"gateway","ip":"10.0.0.5","ips":"10.0.0.5,10.0.0.9,10.0.0.7"`,
+		"graphml": `<key id="n_ips" for="node" attr.name="ips"`,
+	}
+	for format, sub := range want {
+		var b bytes.Buffer
+		summary := format == "summary"
+		if summary {
+			format = "text"
+		}
+		if err := Render(&b, format, inv, hosts, summary); err != nil {
+			t.Fatalf("%s: %v", format, err)
+		}
+		out := b.String()
+		if format == "json" || format == "graph" {
+			var c bytes.Buffer
+			if err := json.Compact(&c, b.Bytes()); err != nil {
+				t.Fatalf("%s: %v", format, err)
+			}
+			out = c.String()
+		}
+		if !strings.Contains(out, sub) {
+			t.Errorf("%s output lacks %q:\n%s", format, sub, b.String())
+		}
+		if format == "graph" && (strings.Contains(out, `"ip:10.0.0.9"`) || strings.Count(out, `"type":"queried"`) != 1) {
+			t.Errorf("graph has an ip: node for an address the host owns, or not one queried edge:\n%s", out)
+		}
+	}
+}

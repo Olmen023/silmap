@@ -122,6 +122,9 @@ func listValues(vals []string) []string {
 
 func annotations(h model.Host) []string {
 	var tags []string
+	if extra := otherIPs(h); len(extra) > 0 {
+		tags = append(tags, "also="+strings.Join(listValues(extra), ","))
+	}
 	if h.OS != "" {
 		tag := "os=" + tagValue(h.OS)
 		if h.OSConfidence > 0 {
@@ -396,6 +399,17 @@ func normalizeName(n string) string {
 	return strings.ToLower(strings.TrimSuffix(n, ".local"))
 }
 
+// otherIPs returns a host's addresses besides its primary IP, in arrival order.
+func otherIPs(h model.Host) []string {
+	var out []string
+	for _, ip := range h.IPs {
+		if ip != h.IP {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
 // silentHosts returns the ARP-requested IPs that no discovered host announced:
 // addresses the segment keeps trying to reach but that never reveal themselves
 // — silent or down hosts, and candidate targets, found without transmitting.
@@ -404,6 +418,9 @@ func silentHosts(hosts []model.Host, wantedIPs []string) []string {
 	for _, h := range hosts {
 		if h.IP != "" {
 			seen[h.IP] = true
+		}
+		for _, ip := range h.IPs {
+			seen[ip] = true
 		}
 	}
 	var out []string
@@ -683,6 +700,14 @@ func annotateIPs(ips []string, hosts []model.Host, name, osFmt func(string) stri
 	byIP := make(map[string]model.Host, len(hosts))
 	for _, h := range hosts {
 		byIP[h.IP] = h
+	}
+	// A host's other addresses name it too, unless another host owns one.
+	for _, h := range hosts {
+		for _, ip := range otherIPs(h) {
+			if _, ok := byIP[ip]; !ok {
+				byIP[ip] = h
+			}
+		}
 	}
 	out := make([]string, len(ips))
 	for i, ip := range ips {
@@ -1269,7 +1294,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 		// Every value is escaped with mdText (by cell, or part by part in
 		// osCell), so a hostname cannot split the row or render as a link/HTML.
 		p("| %s | %s | %s | %s | %s | %s | %s | %s |\n",
-			cell(h.IP), cell(h.MAC), dashIfEmpty(mdJoin(h.Hostnames)),
+			ipCell(h), cell(h.MAC), dashIfEmpty(mdJoin(h.Hostnames)),
 			dashIfEmpty(osCell(h)), cell(h.Device), cell(h.Vendor),
 			cell(roleCell(h)), dashIfEmpty(mdJoin(h.Services)))
 	}
@@ -1384,6 +1409,15 @@ func cell(s string) string {
 	return dashIfEmpty(mdText(s))
 }
 
+// ipCell renders the IP column: the primary address, then any others the
+// host answered for, in arrival order.
+func ipCell(h model.Host) string {
+	if extra := otherIPs(h); len(extra) > 0 {
+		return mdJoin(append([]string{h.IP}, extra...))
+	}
+	return cell(h.IP)
+}
+
 // osCell renders the OS column for the Markdown table. The OS and its
 // signals come from the wire, so each is escaped with mdText while the
 // confidence and the brackets around the signals stay literal Markdown.
@@ -1495,6 +1529,7 @@ func CSV(w io.Writer, hosts []model.Host) error {
 	if err := cw.Write([]string{
 		"ip", "mac", "hostnames", "os", "os_confidence", "os_signals", "device",
 		"vendor", "domain", "role", "services", "sources", "first_seen", "last_seen",
+		"ips",
 	}); err != nil {
 		return err
 	}
@@ -1505,6 +1540,7 @@ func CSV(w io.Writer, hosts []model.Host) error {
 			h.Device, h.Vendor, h.Domain, h.Role,
 			strings.Join(h.Services, "|"), strings.Join(h.Sources, "|"),
 			h.FirstSeen.Format(time.RFC3339), h.LastSeen.Format(time.RFC3339),
+			strings.Join(h.IPs, "|"),
 		}
 		for i, f := range row {
 			row[i] = csvSafe(f)
