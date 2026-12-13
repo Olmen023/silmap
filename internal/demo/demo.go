@@ -564,8 +564,10 @@ func ripv2(src net.HardwareAddr, ip net.IP) []byte {
 	_ = udp.SetNetworkLayerForChecksum(l3)
 	p := []byte{2, 2, 0, 0} // command response, version 2, reserved zero
 	for _, e := range [][]byte{
-		ripEntry(net.IP{10, 20, 0, 0}, net.IP{255, 255, 0, 0}, 2),
-		ripEntry(net.IP{10, 30, 5, 0}, net.IP{255, 255, 255, 0}, 3),
+		ripEntry(net.IP{10, 0, 0, 0}, net.IP{255, 255, 255, 0}, 2),
+		// Out of the example ROE, a supernet of it and a foreign prefix:
+		// the sensor removes both before any output.
+		ripEntry(net.IP{10, 0, 0, 0}, net.IP{255, 0, 0, 0}, 3),
 		ripEntry(net.IP{172, 16, 0, 0}, net.IP{255, 240, 0, 0}, 4),
 		ripEntry(net.IP{0, 0, 0, 0}, net.IP{0, 0, 0, 0}, 1), // default route
 	} {

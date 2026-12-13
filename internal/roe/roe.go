@@ -132,6 +132,23 @@ func (r *ROE) InScope(ip net.IP) bool {
 	return false
 }
 
+// PrefixInScope reports whether the whole of prefix lies inside one
+// authorized network: "10.0.0.128/25" under 10.0.0.0/24 does, the supernet
+// "10.0.0.0/8" does not, although its address is in scope. A prefix that
+// spans two adjacent authorized networks is not inside either one and is
+// refused (fail closed), as is an IPv4 prefix under an IPv4-mapped IPv6 ROE
+// entry ("::ffff:10.0.0.0/120"), whose mask is 128 bits long.
+func (r *ROE) PrefixInScope(prefix *net.IPNet) bool {
+	pOnes, pBits := prefix.Mask.Size()
+	for _, n := range r.nets {
+		nOnes, nBits := n.Mask.Size()
+		if nBits == pBits && nOnes <= pOnes && n.Contains(prefix.IP) {
+			return true
+		}
+	}
+	return false
+}
+
 // MaxCaptureDuration is the hard time-box for a capture session.
 func (r *ROE) MaxCaptureDuration() time.Duration {
 	return time.Duration(r.MaxCaptureMinutes) * time.Minute

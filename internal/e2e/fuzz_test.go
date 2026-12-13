@@ -164,6 +164,10 @@ func FuzzCaptureToReport(f *testing.F) {
 			switch v := fact.Value; fact.Kind {
 			case "gateway", "dns", "dhcp-server":
 				inScope(fact.Kind, v)
+			case "route": // "a.b.c.d/len", wholly inside one in-scope network
+				if _, n, err := net.ParseCIDR(v); err != nil || !r.PrefixInScope(n) {
+					t.Fatalf("route %q is not wholly in scope", v)
+				}
 			case "mgmt-ip": // "ip (device)"
 				inScope(fact.Kind, strings.SplitN(v, " ", 2)[0])
 			case "vtp-domain": // "domain (revision n[, updater ip])"

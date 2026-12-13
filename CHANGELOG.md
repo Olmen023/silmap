@@ -149,7 +149,7 @@ not yet versioned, so changes are grouped under *Unreleased*.
   store) become `[out of scope]`. The filter sits in the sensor,
   the one place holding the ROE, so nothing out of scope reaches the store
   (an engagement database is an output too) or any report. Advertised RIP
-  routes are prefixes, not addresses, and are still reported as before.
+  routes are filtered too (see "RIP routes outside the ROE are filtered").
   `FuzzCaptureToReport` checks every address in the inventory is in scope.
 - **The SQLite store batches its writes in transactions.** Every statement used
   to be its own transaction and its own WAL commit, which made `-db` runs
@@ -168,6 +168,15 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **RIP routes outside the ROE are filtered.** An advertised prefix is kept
+  only when it lies wholly inside one in-scope CIDR: a foreign prefix
+  ("172.16.0.0/12" under a 10.0.0.0/24 ROE), a supernet of the scope
+  ("10.0.0.0/8", whose address alone is in scope) and one that does not
+  parse are removed by the sensor, and the RIP summary's route count counts
+  only the routes kept. A prefix spanning two adjacent in-scope CIDRs is
+  refused too (fail closed). The RIP parser reads no next hop, so none can
+  leak. The demo capture's router now advertises one in-scope prefix and the
+  two kinds that are removed.
 - **The ROE scrub reads the inet_aton forms of an address.** The BSD and
   glibc resolvers read `0xC0.0xA8.1.1`, `192.168.257`, `0300.0250.0001.0001`
   and `3232235777` as 192.168.1.1. Two to four dotted parts with a

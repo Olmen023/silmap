@@ -235,6 +235,7 @@ func (factsParser) Parse(f Frame) (*model.Event, bool) {
 			"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa",
 		Routers:   []string{"192.168.1.1", "10.0.0.1"},
 		Resolvers: []string{"8.8.8.8", "bogus"},
+		Routes:    []string{"10.0.0.0/25", "192.168.0.0/16", "10.0.0.128", "10.0.0.0/8", "10.0.0.5/32"},
 	}, true
 }
 
@@ -259,9 +260,10 @@ func TestSensorScopesFacts(t *testing.T) {
 	}
 	e := got[0]
 	if e.WantedIP != "" || e.DHCPServer != "" || e.VTPUpdater != "" ||
-		!reflect.DeepEqual(e.Routers, []string{"10.0.0.1"}) || e.Resolvers != nil {
-		t.Errorf("facts = wanted %q, dhcp %q, vtp updater %q, routers %v, resolvers %v; want only router 10.0.0.1 left",
-			e.WantedIP, e.DHCPServer, e.VTPUpdater, e.Routers, e.Resolvers)
+		!reflect.DeepEqual(e.Routers, []string{"10.0.0.1"}) || e.Resolvers != nil ||
+		!reflect.DeepEqual(e.Routes, []string{"10.0.0.0/25", "10.0.0.5/32"}) {
+		t.Errorf("facts = wanted %q, dhcp %q, vtp updater %q, routers %v, resolvers %v, routes %v; want only router 10.0.0.1 and the in-scope routes left",
+			e.WantedIP, e.DHCPServer, e.VTPUpdater, e.Routers, e.Resolvers, e.Routes)
 	}
 	// A name that was only an out-of-scope address is dropped; one that
 	// contains one keeps the rest.
@@ -294,5 +296,17 @@ func TestCapText(t *testing.T) {
 	}
 	if got := capText("short 10.0.0.1"); got != "short 10.0.0.1" {
 		t.Errorf("capText(short) = %q, want it unchanged", got)
+	}
+}
+
+// TestRIPSummaryCountsKeptRoutes: the RIP summary counts only the routes the
+// ROE kept, so it does not tell how many were filtered.
+func TestRIPSummaryCountsKeptRoutes(t *testing.T) {
+	s := &Sensor{roe: loadTestROE(t)}
+	ev := model.Event{Protocol: model.ProtoRIP, Summary: "rip v2 response, auth none, 3 routes, default route",
+		Routes: []string{"10.0.0.0/24", "10.0.0.0/8", "172.16.0.0/12"}}
+	s.scopeFacts(&ev)
+	if ev.Summary != "rip v2 response, auth none, 1 routes, default route" || len(ev.Routes) != 1 {
+		t.Errorf("summary %q, routes %v; want 1 route counted and kept", ev.Summary, ev.Routes)
 	}
 }

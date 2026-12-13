@@ -64,7 +64,9 @@ the crashing inputs it has found kept as regression seeds.
   passively.
 - Advertised routes: RIP responses reveal the prefixes a router advertises — the
   subnets reachable beyond this segment — useful context for planning; a
-  prefix outside the ROE's in-scope CIDRs stays out of scope.
+  prefix that is not wholly inside one of the ROE's in-scope CIDRs (a
+  foreign prefix, or a supernet such as 10.0.0.0/8) is removed by the sensor
+  and never reported.
 - Layer-2 and routing findings: routers whose OSPF/EIGRP/RIP authentication is
   `none` or cleartext (route injection) and switch ports whose DTP mode is
   `desirable` or `auto` (a host that answers gets a trunk to every VLAN), or
@@ -309,7 +311,7 @@ Summary — 13 host(s)
   VTP domain: LAB (revision 42, updater 10.0.0.3)
   STP root bridge: 00:1b:0d:00:00:03 (priority 32768)
   Management IPs (CDP/LLDP): 10.0.0.3 (core-sw)
-  Advertised routes (RIP): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12
+  Advertised routes (RIP): 10.0.0.0/24
   Weak routing auth (route injection risk): 10.0.0.2 ospf-area-0.0.0.0/auth-none
   Weak routing auth (route injection risk): 10.0.0.3 eigrp-as-100/auth-none
   Weak routing auth (route injection risk): 10.0.1.2 rip-v2/auth-none

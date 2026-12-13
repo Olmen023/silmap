@@ -213,3 +213,26 @@ func TestExpired(t *testing.T) {
 		t.Error("a future expiry should report Expired() == false")
 	}
 }
+
+// TestPrefixInScope: a route prefix is in scope only when it lies wholly
+// inside one authorized network.
+func TestPrefixInScope(t *testing.T) {
+	r := &ROE{}
+	for _, c := range []string{"10.0.0.0/24", "10.0.1.0/24", "2001:db8::/32"} {
+		_, n, _ := net.ParseCIDR(c)
+		r.nets = append(r.nets, n)
+	}
+	for prefix, want := range map[string]bool{
+		"10.0.0.0/24": true, "10.0.0.128/25": true, "10.0.1.7/32": true,
+		"10.0.0.0/8": false, "10.0.0.0/23": false, "172.16.0.0/12": false,
+		"2001:db8:1::/48": true, "2001::/16": false, "::ffff:10.0.0.0/120": false,
+	} {
+		_, n, err := net.ParseCIDR(prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.PrefixInScope(n); got != want {
+			t.Errorf("PrefixInScope(%s) = %v, want %v", prefix, got, want)
+		}
+	}
+}

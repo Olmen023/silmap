@@ -10,6 +10,7 @@ package sensor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"regexp"
@@ -175,7 +176,10 @@ func (s *Sensor) Run(ctx context.Context) error {
 
 // scopeFacts removes from an event's network facts every address outside the
 // ROE scope, or that does not parse (fail closed): the ARP who-has target, the
-// DHCP server, the gateways, the DNS resolvers and the VTP updater. Unlike
+// DHCP server, the gateways, the DNS resolvers, the VTP updater and the RIP
+// routes (a prefix stays only when it lies wholly inside an in-scope network,
+// and the RIP summary's route count is recomputed; the RIP parser does not
+// read next hops, so none can leak). Unlike
 // SrcIP and MgmtIP, which describe the sender and drop the whole event, these
 // name other machines, so only the offending address goes and the rest of the
 // event (and the in-scope addresses of a list) is kept. In the free-text
@@ -195,6 +199,15 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	ev.VTPUpdater = s.scoped(ev.VTPUpdater)
 	ev.Routers = s.scopedList(ev.Routers)
 	ev.Resolvers = s.scopedList(ev.Resolvers)
+	if n := len(ev.Routes); n > 0 {
+		ev.Routes = s.scopedRoutes(ev.Routes)
+		// The count of routes, out-of-scope ones included, would tell how
+		// many were filtered: the summary counts the routes kept.
+		if ev.Protocol == model.ProtoRIP {
+			ev.Summary = strings.Replace(ev.Summary, fmt.Sprintf(", %d routes", n),
+				fmt.Sprintf(", %d routes", len(ev.Routes)), 1)
+		}
+	}
 	// A name, domain or hint that was nothing but an out-of-scope address is
 	// dropped rather than kept as the "[out of scope]" label, which the
 	// correlator would record as a hostname, a queried name or a domain.
@@ -633,6 +646,20 @@ func (s *Sensor) scoped(addr string) string {
 		return addr
 	}
 	return ""
+}
+
+// scopedRoutes keeps the advertised prefixes ("10.0.0.128/25") that lie
+// wholly inside an in-scope network, in order: a supernet of the scope
+// ("10.0.0.0/8") goes, although its address is in scope, and so does one that
+// does not parse (fail closed). nil when none remain.
+func (s *Sensor) scopedRoutes(routes []string) []string {
+	var out []string
+	for _, r := range routes {
+		if _, n, err := net.ParseCIDR(r); err == nil && s.roe.PrefixInScope(n) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // scopedList keeps the addresses of list that scoped keeps, in order; nil when
