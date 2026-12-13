@@ -1251,6 +1251,10 @@ func TestForgedRoutingAndDTPServices(t *testing.T) {
 			t.Errorf("%q: weak=%v proto=%q, want weak %s", svc, weakRoutingService(svc), weakRoutingProto(svc), proto)
 		}
 	}
+	// A label that is not a routing service is returned as is.
+	if got := weakRoutingProto("ssdp"); got != "ssdp" {
+		t.Errorf("weakRoutingProto(ssdp) = %q, want ssdp", got)
+	}
 	if mode, oper, ok := dtpService("dtp-nonegotiate/trunk"); !ok || mode != "nonegotiate" || oper != "trunk" {
 		t.Errorf("dtpService(dtp-nonegotiate/trunk) = %q, %q, %v", mode, oper, ok)
 	}

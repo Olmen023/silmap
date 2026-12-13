@@ -104,6 +104,49 @@ func TestSensorStopsAtExpiry(t *testing.T) {
 	}
 }
 
+// TestSensorStopsOnInterrupt: an operator interrupt (the caller cancels the
+// context) ends the capture and the audit trail says "interrupted", not
+// "deadline", so the record tells a Ctrl-C from the ROE window closing.
+func TestSensorStopsOnInterrupt(t *testing.T) {
+	// A far expiry: a zero ExpiresAt would make the ROE deadline already past.
+	r := &roe.ROE{Engagement: "T", Operator: "t", Interfaces: []string{"eth0"},
+		MaxCaptureMinutes: 30, ExpiresAt: time.Now().Add(time.Hour)}
+	auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	audit, err := NewAuditLog(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := New(r, blockingSource{ch: make(chan Frame)}, audit, ipParser{})
+	done := make(chan struct{})
+	go func() { _ = s.Run(ctx); close(done) }()
+	// Interrupt mid-capture: wait until the session_start record is written
+	// (one write per record), so Run is past its deadline setup.
+	for wait := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if b, _ := os.ReadFile(auditPath); strings.Contains(string(b), `"session_start"`) && strings.HasSuffix(string(b), "\n") {
+			break
+		}
+		if time.Now().After(wait) {
+			t.Fatal("no session_start record: Run did not start")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not stop when its context was cancelled")
+	}
+
+	recs := readAuditLines(t, auditPath)
+	stop := recs[len(recs)-1]
+	if stop["event"] != "session_stop" || stop["reason"] != "interrupted" {
+		t.Errorf("session_stop reason = %v, want interrupted: %+v", stop["reason"], stop)
+	}
+}
+
 func TestSensorScopeGuard(t *testing.T) {
 	r := loadTestROE(t)
 	audit, err := NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))

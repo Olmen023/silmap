@@ -117,18 +117,15 @@ func TestRunOutputDirectoryRefused(t *testing.T) {
 	}
 }
 
-// TestRunOutputDevice: a device such as /dev/null is written to directly,
-// never replaced by a regular file.
+// TestRunOutputDevice: a device (/dev/null, or NUL on Windows) is written to
+// directly, never replaced by a regular file.
 func TestRunOutputDevice(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no /dev/null")
-	}
 	o := options{roePath: writeROE(t), pcapPath: writeDemoPcap(t), iface: "eth0", format: "json",
-		outFile: "/dev/null", outDir: t.TempDir()}
+		outFile: os.DevNull, outDir: t.TempDir()}
 	if err := run(o); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat("/dev/null"); err != nil || fi.Mode().IsRegular() {
-		t.Errorf("/dev/null is now a regular file (%v)", err)
+	if fi, err := os.Stat(os.DevNull); err != nil || fi.Mode().IsRegular() {
+		t.Errorf("%s is now a regular file (%v)", os.DevNull, err)
 	}
 }
