@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -194,21 +195,36 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	ev.VTPUpdater = s.scoped(ev.VTPUpdater)
 	ev.Routers = s.scopedList(ev.Routers)
 	ev.Resolvers = s.scopedList(ev.Resolvers)
-	// Free text from the wire can carry an address too: a name query for
-	// "192.168.9.9" or "9.9.168.192.in-addr.arpa", a hostname, a domain.
-	ev.Summary = capText(s.scrubStable(model.CleanText(ev.Summary)))
 	// A name, domain or hint that was nothing but an out-of-scope address is
 	// dropped rather than kept as the "[out of scope]" label, which the
 	// correlator would record as a hostname, a queried name or a domain.
-	for _, f := range []*string{&ev.Hostname, &ev.Query, &ev.Device, &ev.Domain,
-		&ev.OSHint, &ev.NetDomain, &ev.VTPDomain} {
+	for _, f := range []*string{&ev.Device, &ev.OSHint, &ev.NetDomain, &ev.VTPDomain} {
 		*f = s.scrubName(*f)
 	}
+	// A host name, query or domain is resolved by the tools that read it, and
+	// the BSD inet_aton they share reads a bare number or an abbreviated or
+	// hexadecimal form as an address ("3232235777", "192.168.257" and
+	// "0xC0A80101" are all 192.168.1.1). In these fields alone such a whole
+	// value is an address too: there, a number is not a revision or a port.
+	// The Summary and an NBT-NS Service ("3232235777<20>"), which repeat
+	// them, lose each one dropped this way.
+	var named []string
+	for _, f := range []*string{&ev.Hostname, &ev.Query, &ev.Domain} {
+		whole := atonWhole(model.CleanText(*f))
+		*f = s.scrubName(*f)
+		if ip := atonAddr(whole); ip != nil && !s.roe.InScope(ip) {
+			*f = ""
+			named = append(named, whole)
+		}
+	}
+	// Free text from the wire can carry an address too: a name query for
+	// "192.168.9.9" or "9.9.168.192.in-addr.arpa", a hostname, a domain.
+	ev.Summary = capText(scrubNamed(s.scrubStable(model.CleanText(ev.Summary)), named))
 	// The OSPF parser writes the area ID, a dotted quad that is not an
 	// address, into Service ("ospf-area-0.0.0.0/auth-none"); every other
 	// parser's Service is scrubbed like the rest.
 	if ev.Protocol != model.ProtoOSPF {
-		ev.Service = s.scrubName(ev.Service)
+		ev.Service = scrubNamed(s.scrubName(ev.Service), named)
 	}
 }
 
@@ -288,6 +304,13 @@ func (s *Sensor) scrubText(txt string) string {
 		}
 		return m
 	})
+	// Dotted inet_aton forms with a hexadecimal part ("0xC0.0xA8.1.1") next:
+	// their letters would split the runs below.
+	if strings.Contains(txt, "0x") || strings.Contains(txt, "0X") {
+		txt = atonRun.ReplaceAllStringFunc(txt, func(m string) string {
+			return scrubHexDotted(m, out)
+		})
+	}
 	return ipLiteral.ReplaceAllStringFunc(txt, func(m string) string {
 		if strings.HasSuffix(strings.ToLower(m), ".arpa") {
 			if out(arpaAddr(m)) {
@@ -352,6 +375,172 @@ func scrubInside(m string, out func(net.IP) bool) string {
 			}
 		}
 	}
+	return redactSpans(m, bad, good)
+}
+
+// ipEdges reports whether v could be an IP judging by its ends alone: an IP
+// never starts or ends with a dot, and a colon at either end is half of "::".
+func ipEdges(v string) bool {
+	n := len(v)
+	if v[0] == '.' || v[n-1] == '.' {
+		return false
+	}
+	if v[0] == ':' && v[1] != ':' || v[n-1] == ':' && v[n-2] != ':' {
+		return false
+	}
+	return true
+}
+
+type span struct{ i, j int }
+
+// atonRun matches a run of the characters an inet_aton address is written
+// with: digits, letters (for 0x and hex digits) and dots.
+var atonRun = regexp.MustCompile(`[0-9A-Za-z.]+`)
+
+// atonPart reports whether p is written as one part of an inet_aton address:
+// decimal, octal with a leading zero, or hexadecimal with 0x.
+func atonPart(p string) bool {
+	if atonHex(p) {
+		// glibc wants a digit after 0x: "0x" alone is not a part.
+		return len(p) > 2 && strings.Trim(p[2:], "0123456789abcdefABCDEF") == ""
+	}
+	return p != "" && strings.Trim(p, "0123456789") == ""
+}
+
+func atonHex(p string) bool { return len(p) >= 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X') }
+
+// atonAddr decodes v the way BSD and glibc inet_aton do: one to four dotted
+// parts, each decimal, octal (leading 0) or hexadecimal (0x), the last one
+// filling the bytes left ("192.168.257" is 192.168.1.1, "3232235777" too). It
+// returns nil when v is not written so or a part is too large.
+func atonAddr(v string) net.IP {
+	parts := strings.Split(v, ".")
+	if len(parts) > 4 {
+		return nil
+	}
+	var n uint64
+	for k, p := range parts {
+		if !atonPart(p) {
+			return nil
+		}
+		base, digits := 10, p
+		switch {
+		case atonHex(p):
+			base, digits = 16, p[2:]
+		case len(p) > 1 && p[0] == '0':
+			base, digits = 8, p[1:]
+		}
+		var x uint64
+		if digits != "" { // "0" is octal with no digits left
+			var err error
+			if x, err = strconv.ParseUint(digits, base, 32); err != nil {
+				return nil
+			}
+		}
+		if k < len(parts)-1 {
+			if x > 255 {
+				return nil
+			}
+			n = n<<8 | x
+			continue
+		}
+		bits := 8 * uint(5-len(parts))
+		if bits < 32 && x >= 1<<bits {
+			return nil
+		}
+		n = n<<bits | x
+	}
+	return net.IPv4(byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+}
+
+// atonWhole is a name field as it would be resolved: trimmed, without the
+// root dot of a fully qualified name.
+func atonWhole(v string) string {
+	return strings.TrimSuffix(strings.TrimSpace(v), ".")
+}
+
+// scrubHexDotted redacts, in m (a run of letters, digits and dots), every
+// two to four consecutive dot-separated parts that are written as an
+// inet_aton address with at least one hexadecimal part and decode to an
+// out-of-scope address, or do not decode at all (fail closed); as in
+// scrubInside, one strictly inside an in-scope address is part of it.
+// Plain dotted decimals are left to the IP scan: an abbreviated one
+// ("10.0.19041") is too often a version to read as an address everywhere.
+func scrubHexDotted(m string, out func(net.IP) bool) string {
+	if !strings.Contains(m, "0x") && !strings.Contains(m, "0X") {
+		return m
+	}
+	var starts, ends []int // byte offsets of each part
+	for i := 0; i <= len(m); {
+		j := strings.IndexByte(m[i:], '.')
+		if j < 0 {
+			j = len(m) - i
+		}
+		starts, ends = append(starts, i), append(ends, i+j)
+		i += j + 1
+	}
+	var bad, good []span
+	for a := range starts {
+		hex := false
+		for b := a; b < len(starts) && b < a+4; b++ {
+			p := m[starts[b]:ends[b]]
+			if !atonPart(p) {
+				break
+			}
+			hex = hex || atonHex(p)
+			if b == a || !hex {
+				continue
+			}
+			sp := span{starts[a], ends[b]}
+			if ip := atonAddr(m[sp.i:sp.j]); ip != nil && !out(ip) {
+				good = append(good, sp)
+			} else {
+				bad = append(bad, sp)
+			}
+		}
+	}
+	return redactSpans(m, bad, good)
+}
+
+// scrubNamed replaces, in a scrubbed text, each run that repeats one of the
+// names dropped as inet_aton addresses: the same address in any spelling
+// ("3232235777" and "0XC0A80101"), or a long leading piece of the name, as
+// the 255-rune cap may cut a long zero-padded one at a different point.
+func scrubNamed(txt string, named []string) string {
+	if len(named) == 0 {
+		return txt
+	}
+	return atonRun.ReplaceAllStringFunc(txt, func(m string) string {
+		w := strings.TrimSuffix(m, ".")
+		ip := atonAddr(w)
+		for _, n := range named {
+			cut := len(w) >= 16 && strings.HasPrefix(n, w)
+			if cut || ip != nil && ip.Equal(atonAddr(n)) {
+				return outOfScope
+			}
+		}
+		return m
+	})
+}
+
+// containedIn reports whether the out-of-scope match b lies strictly inside
+// the in-scope address g of m, so it is part of g, not an address of its own.
+// The dotted IPv4 tail of an IPv6 address ("2001:db8::192.168.1.1") is the
+// exception: a reader sees that IPv4 address, so it does not count as inside.
+func containedIn(m string, b, g span) bool {
+	if g.i > b.i || b.j > g.j || g.i == b.i && b.j == g.j {
+		return false
+	}
+	tail := b.j == g.j && b.i > g.i && m[b.i-1] == ':' && !strings.Contains(m[b.i:b.j], ":")
+	return !tail
+}
+
+// redactSpans replaces in m the union of the bad spans, except those strictly
+// inside a good one (containedIn), with "[out of scope]".
+func redactSpans(m string, bad, good []span) string {
+	if len(bad) == 0 {
+		return m
+	}
 	redact := make([]bool, len(m))
 	for _, b := range bad {
 		inside := false
@@ -378,33 +567,6 @@ func scrubInside(m string, out func(net.IP) bool) string {
 		}
 	}
 	return sb.String()
-}
-
-// ipEdges reports whether v could be an IP judging by its ends alone: an IP
-// never starts or ends with a dot, and a colon at either end is half of "::".
-func ipEdges(v string) bool {
-	n := len(v)
-	if v[0] == '.' || v[n-1] == '.' {
-		return false
-	}
-	if v[0] == ':' && v[1] != ':' || v[n-1] == ':' && v[n-2] != ':' {
-		return false
-	}
-	return true
-}
-
-type span struct{ i, j int }
-
-// containedIn reports whether the out-of-scope match b lies strictly inside
-// the in-scope address g of m, so it is part of g, not an address of its own.
-// The dotted IPv4 tail of an IPv6 address ("2001:db8::192.168.1.1") is the
-// exception: a reader sees that IPv4 address, so it does not count as inside.
-func containedIn(m string, b, g span) bool {
-	if g.i > b.i || b.j > g.j || g.i == b.i && b.j == g.j {
-		return false
-	}
-	tail := b.j == g.j && b.i > g.i && m[b.i-1] == ':' && !strings.Contains(m[b.i:b.j], ":")
-	return !tail
 }
 
 // zeroPaddedQuad reports whether v is four numeric parts with at least one

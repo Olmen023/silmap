@@ -14,6 +14,7 @@ func BenchmarkScrubWorstCase(b *testing.B) {
 		"colons":  strings.Repeat("a:", 127),
 		"dots":    strings.Repeat("1.", 127),
 		"typical": "vtp v2 summary, domain LAB, revision 42, updater 10.0.0.3",
+		"hexDots": strings.Repeat("0x1.", 63),
 	} {
 		b.Run(name, func(b *testing.B) {
 			for range b.N {

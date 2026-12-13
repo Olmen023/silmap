@@ -168,6 +168,19 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **The ROE scrub reads the inet_aton forms of an address.** The BSD and
+  glibc resolvers read `0xC0.0xA8.1.1`, `192.168.257`, `0300.0250.0001.0001`
+  and `3232235777` as 192.168.1.1. Two to four dotted parts with a
+  hexadecimal one are now redacted anywhere in names and summaries when out
+  of scope or undecodable (`a.0x1.2.lan` too), unless strictly inside an
+  in-scope form (`0.0.0x5` in `0xa.0.0.0x5`). A bare number or an
+  abbreviated decimal is read as an address only where a resolver would
+  read it: a whole host name, queried name or domain, which is dropped, and
+  its repetitions in the summary and in an NBT-NS service label, in any
+  spelling of the same address, are redacted. Elsewhere it stays — a
+  revision, a port, a flags field, a Windows build (`10.0.19041`) — because
+  there the false positives would be constant. `FuzzScrubText` checks the
+  dotted forms by brute force and the dropped names, with its own decoder.
 - **The free-text ROE scrub no longer misses addresses hidden in a run of
   address characters.** An IPv6 address glued after a dot or hex letters
   (`host.2001:db8::1`), an out-of-scope address overlapping an in-scope one
