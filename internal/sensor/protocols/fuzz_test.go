@@ -1212,10 +1212,14 @@ func propVTP(t *testing.T, data []byte, ev *model.Event) {
 	}
 	// The Summary's 16-byte MD5 digest (after the 12-byte timestamp) is never
 	// read or copied. Runs also found in the header fields the parser does
-	// read are not counted.
+	// read are not counted: the raw header, and the domain as decoded from
+	// the header alone (dropping non-printable bytes can join two pieces of
+	// the domain field into text that is not contiguous in the raw bytes).
 	if l := decodeFrame(data).Layer(layers.LayerTypeSNAP); l != nil {
 		if p := l.(*layers.SNAP).Payload; len(p) >= 72 && p[1] == 1 && p[0] != 3 {
-			checkNoSecret(t, "vtp", ev, p[56:72], p[:56])
+			hdr := p[:56:56]
+			legit := append(append(append([]byte{}, hdr...), 0), vtpDomain(hdr)...)
+			checkNoSecret(t, "vtp", ev, p[56:72], legit)
 		}
 	}
 	// A v3 Summary/Subset is not decoded: a minimal event only.
