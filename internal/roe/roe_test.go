@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -76,7 +77,8 @@ func TestTimeBoxLimit(t *testing.T) {
 
 // TestStrictDecodeRejectsUnknownAndTrailing checks the gate refuses an ROE
 // with an unknown/misspelled key (which could otherwise silently widen the
-// effective scope) and one with stray data after the object.
+// effective scope), one with stray data after the object, a document that is
+// not an object, and a field of an unexpected type.
 func TestStrictDecodeRejectsUnknownAndTrailing(t *testing.T) {
 	cases := map[string]string{
 		// A directive the operator believes restricts scope, but silmap does not
@@ -86,6 +88,21 @@ func TestStrictDecodeRejectsUnknownAndTrailing(t *testing.T) {
 		"misspelled key": `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidr":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`,
 		// Stray second object after the ROE.
 		"trailing data": `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}{"engagement":"X"}`,
+		// Not an object at all.
+		"array document": `[` + validROE + `]`,
+	}
+	// A field of an unexpected type must fail to decode, never be coerced:
+	// one case per decoder involved (an int, a time.Time, a string list).
+	for _, c := range [][2]string{
+		{`"max_capture_minutes": 30`, `"max_capture_minutes": "30"`},
+		{`"expires_at": "2099-12-31T23:59:59Z"`, `"expires_at": "2099-12-31"`},
+		{`"interfaces": ["eth0", "eth1"]`, `"interfaces": "eth0"`},
+	} {
+		body := strings.Replace(validROE, c[0], c[1], 1)
+		if body == validROE {
+			t.Fatalf("type case %q does not match validROE", c[0])
+		}
+		cases["wrong type: "+c[1]] = body
 	}
 	for name, body := range cases {
 		if _, err := Load(write(t, body)); err == nil {
