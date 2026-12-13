@@ -1557,9 +1557,9 @@ func CSV(w io.Writer, hosts []model.Host) error {
 // and service names come from untrusted hosts, and a value beginning with a
 // formula trigger (= + - @, or a tab/CR that Excel strips to reach one) could
 // execute when the CSV is opened in a spreadsheet. Prefix such a value with an
-// apostrophe, the standard mitigation. The full-width forms (＝ ＋ － ＠), which
-// some spreadsheets may treat as triggers, are neutralized too, as extra
-// defence.
+// apostrophe, the standard mitigation. Look-alikes some spreadsheets may treat
+// as triggers are neutralized too, as extra defence: the full-width forms
+// (＝ ＋ － ＠), the small forms (﹦ ﹢ ﹣) and the minus sign (−).
 func csvSafe(s string) string {
 	if s == "" {
 		return s
@@ -1569,7 +1569,9 @@ func csvSafe(s string) string {
 		return "'" + s
 	}
 	switch r, _ := utf8.DecodeRuneInString(s); r {
-	case '\uFF1D', '\uFF0B', '\uFF0D', '\uFF20': // ＝ ＋ － ＠
+	case '\uFF1D', '\uFF0B', '\uFF0D', '\uFF20', // ＝ ＋ － ＠
+		'\uFE66', '\uFE62', '\uFE63', // ﹦ ﹢ ﹣
+		'\u2212': // −
 		return "'" + s
 	}
 	return s

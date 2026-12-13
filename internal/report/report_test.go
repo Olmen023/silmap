@@ -188,9 +188,10 @@ func TestCSV(t *testing.T) {
 
 // TestCSVFormulaInjection checks that an untrusted hostname that is a
 // spreadsheet formula is neutralized with a leading apostrophe, for the ASCII
-// triggers and their full-width forms, while ordinary values are untouched.
+// triggers and their look-alikes (full-width, small forms, minus sign), while
+// ordinary values are untouched.
 func TestCSVFormulaInjection(t *testing.T) {
-	for _, name := range []string{"=cmd|'/c calc'!A1", "＝cmd|'/c calc'!A1", "＋1", "－1", "＠SUM(A1)"} {
+	for _, name := range []string{"=cmd|'/c calc'!A1", "＝cmd|'/c calc'!A1", "＋1", "－1", "＠SUM(A1)", "﹦1", "﹢1", "﹣1", "−1"} {
 		hosts := []model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05", Hostnames: []string{name}}}
 		var b bytes.Buffer
 		if err := CSV(&b, hosts); err != nil {

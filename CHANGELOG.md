@@ -124,7 +124,8 @@ not yet versioned, so changes are grouped under *Unreleased*.
 - **CSV export also neutralizes full-width formula triggers.** A cell starting
   with `＝ ＋ － ＠` (U+FF1D, U+FF0B, U+FF0D, U+FF20) now gets the same leading
   apostrophe as one starting with `= + - @`, a tab or a CR, as extra defence
-  against spreadsheet formula injection.
+  against spreadsheet formula injection; so do the small forms `﹦ ﹢ ﹣`
+  (U+FE66, U+FE62, U+FE63) and the minus sign `−` (U+2212).
 - **Addresses outside the ROE no longer reach the report as facts.** The
   sensor already dropped events whose source or management address was out of
   scope; it now also strips out-of-scope (or unparsable) addresses from the

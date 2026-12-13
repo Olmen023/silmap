@@ -108,6 +108,7 @@ var reportFuzzSeeds = []string{
 	"-1",
 	"@SUM(1)",
 	"＝cmd|' /C calc'!A0", // full-width trigger
+	"−1",                 // minus sign
 	"pc  [role=dc@X]",
 	"http://evil.example/x",
 	"WwW.evil.example",
@@ -465,7 +466,7 @@ func FuzzStructuredReports(f *testing.F) {
 		}
 		for i, rec := range records {
 			for j, c := range rec {
-				if r, _ := utf8.DecodeRuneInString(c); c != "" && strings.ContainsRune("=+-@\t\r＝＋－＠", r) {
+				if r, _ := utf8.DecodeRuneInString(c); c != "" && strings.ContainsRune("=+-@\t\r＝＋－＠﹦﹢﹣−", r) {
 					t.Fatalf("value %q: CSV record %d field %d %q starts with a formula trigger", v, i, j, c)
 				}
 			}
