@@ -186,6 +186,15 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **Three gaps in the ROE text scrub.** An NBT-NS summary whose NetBIOS name
+  is, whole, an out-of-scope inet_aton address ("nbt-ns release
+  134744072<20>") is redacted whatever the opcode, not only when the event
+  also filled Hostname or Domain. The DHCP domain name (option 15) gets the
+  same whole-value inet_aton rule as the host name, query and domain, counted
+  under `net-domain`. A name left with nothing but "[out of scope]" labels,
+  dots, spaces and `local`/`arpa` ("8.8.8.8.", "8.8.8.8.local",
+  "8.8.8.8 8.8.4.4") is dropped, so it no longer becomes one shared domain or
+  mDNS poisoning candidate.
 - **The SQLite store counts every dropped VRRP pair.** When recording a drop
   failed, the SQLite store stopped counting the rest of that advertisement's
   new VRRP pairs at the cap, so it reported fewer dropped pairs than the

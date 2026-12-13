@@ -235,12 +235,13 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	for _, f := range []struct {
 		name string
 		v    *string
-	}{{"device", &ev.Device}, {"os-hint", &ev.OSHint}, {"net-domain", &ev.NetDomain}, {"vtp-domain", &ev.VTPDomain}} {
+	}{{"device", &ev.Device}, {"os-hint", &ev.OSHint}, {"vtp-domain", &ev.VTPDomain}} {
 		s.tally = 0
 		*f.v = s.scrubName(*f.v)
 		s.countRemoved(f.name, s.tally)
 	}
-	// A host name, query or domain is resolved by the tools that read it, and
+	// A host name, query, domain or DHCP domain name (option 15, a search
+	// domain) is resolved by the tools that read it, and
 	// the BSD inet_aton they share reads a bare number or an abbreviated or
 	// hexadecimal form as an address ("3232235777", "192.168.257" and
 	// "0xC0A80101" are all 192.168.1.1). In these fields alone such a whole
@@ -251,7 +252,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	for _, f := range []struct {
 		name string
 		v    *string
-	}{{"hostname", &ev.Hostname}, {"query", &ev.Query}, {"domain", &ev.Domain}} {
+	}{{"hostname", &ev.Hostname}, {"query", &ev.Query}, {"domain", &ev.Domain}, {"net-domain", &ev.NetDomain}} {
 		whole := atonWhole(model.CleanText(*f.v))
 		s.tally = 0
 		*f.v = s.scrubName(*f.v)
@@ -261,6 +262,30 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 			s.tally = max(s.tally, 1)
 		}
 		s.countRemoved(f.name, s.tally)
+	}
+	// An NBT-NS release or a non-owner response fills no Hostname or Domain,
+	// yet its Summary repeats the NetBIOS name ("nbt-ns release
+	// 134744072<20>"): a name that is, whole, an out-of-scope inet_aton
+	// address is replaced in its label whatever the opcode (counted under
+	// "summary"). Only the name is replaced, so the "<20>" suffix is never
+	// read as an address of its own.
+	nbtRemoved := 0
+	if ev.Protocol == model.ProtoNBTNS {
+		text := model.CleanText(ev.Summary)
+		var b strings.Builder
+		last := 0
+		for _, m := range nbtLabel.FindAllStringSubmatchIndex(text, -1) {
+			if ip := atonAddr(atonWhole(text[m[2]:m[3]])); ip != nil && !s.roe.InScope(ip) {
+				b.WriteString(text[last:m[2]])
+				b.WriteString(outOfScope)
+				last = m[3]
+				nbtRemoved++
+			}
+		}
+		if nbtRemoved > 0 {
+			b.WriteString(text[last:])
+			ev.Summary = b.String()
+		}
 	}
 	// Free text from the wire can carry an address too: a name query for
 	// "192.168.9.9" or "9.9.168.192.in-addr.arpa", a hostname, a domain.
@@ -281,7 +306,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 		summary = strings.Replace(summary, ospfAreaMark, area, 1)
 	}
 	ev.Summary = summary
-	s.countRemoved("summary", s.tally)
+	s.countRemoved("summary", s.tally+nbtRemoved)
 	if ev.Protocol != model.ProtoOSPF {
 		s.tally = 0
 		ev.Service = s.scrubNamed(s.scrubName(ev.Service), named)
@@ -306,6 +331,9 @@ func (s *Sensor) countRemoved(field string, n int) {
 var ospfArea = regexp.MustCompile(`, area ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}),`)
 
 const ospfAreaMark = "OSPFAREA"
+
+// nbtLabel finds the "NAME<xx>" labels an NBT-NS summary carries.
+var nbtLabel = regexp.MustCompile(`(?:^|\s)([0-9A-Za-z.]+)<[0-9A-Fa-f]{2}>`)
 
 // countScope counts what scopeFacts removed from an event's facts, comparing
 // it before and after: each address taken out of a fact. Texts are counted
@@ -334,10 +362,30 @@ func (s *Sensor) countScope(before, after *model.Event) {
 // out-of-scope address was left.
 func (s *Sensor) scrubName(v string) string {
 	v = capText(s.scrubStable(model.CleanText(v)))
-	if strings.TrimSpace(v) == outOfScope {
+	if onlyOutOfScope(v) {
 		return ""
 	}
 	return v
+}
+
+// onlyOutOfScope reports whether v holds a "[out of scope]" label and nothing
+// else but dots and the ".local" / ".arpa" suffixes ("8.8.8.8." and the mDNS
+// name "8.8.8.8.local" become "[out of scope]." and "[out of scope].local"):
+// such a name says nothing and, kept, would be one shared name for every
+// out-of-scope address (a single poisoning candidate in the graph).
+func onlyOutOfScope(v string) bool {
+	if !strings.Contains(v, outOfScope) {
+		return false
+	}
+	rest := strings.ReplaceAll(v, outOfScope, "")
+	for _, p := range strings.Split(rest, ".") {
+		switch strings.ToLower(strings.TrimSpace(p)) {
+		case "", "local", "arpa":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // scrubStable applies scrubText until the text stops changing: a redaction
