@@ -8,6 +8,15 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Added
 
+- **ARP spoofing with several IPs.** A MAC that claims a known gateway IP plus
+  at least one other address is reported as a suspected impersonation (warning
+  in the text and Markdown reports, `suspected_arp_spoofing` in the JSON, a
+  `suspect` GraphML/graph node attribute, a priority target on the gateway IP),
+  with the addresses (the gateway's included) that another MAC also claims as
+  the stronger evidence; a MAC holding gateway IPs only is not flagged. The
+  gateway is no longer named after such a host (gateway line, graph role). A
+  heuristic with known false positives: proxy ARP, routers with several
+  addresses on one segment, and (unchecked) Apple's Bonjour Sleep Proxy.
 - **Passive parsers (now nineteen).** Beyond the original ARP, mDNS, LLMNR,
   NBT-NS, DHCP and Windows Browser:
   - **SSDP/UPnP** (UDP 1900) and **WS-Discovery** (UDP 3702) — media servers,

@@ -216,13 +216,13 @@ func Summary(w io.Writer, inv Inventory) {
 	// against the host graph, so an infrastructure address that also announced
 	// itself is shown with its identity.
 	if len(inv.Gateways) > 0 {
-		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(inv.Gateways, hosts, hostLabel, tagValue), ", "))
+		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(inv.Gateways, inv, hostLabel, tagValue), ", "))
 	}
 	if len(inv.DNSServers) > 0 {
-		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(inv.DNSServers, hosts, hostLabel, tagValue), ", "))
+		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(inv.DNSServers, inv, hostLabel, tagValue), ", "))
 	}
 	if len(inv.DHCPServers) > 0 {
-		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(inv.DHCPServers, hosts, hostLabel, tagValue), ", "))
+		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(inv.DHCPServers, inv, hostLabel, tagValue), ", "))
 	}
 	if len(inv.Domains) > 0 {
 		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(listValues(inv.Domains), ", "))
@@ -274,6 +274,11 @@ func Summary(w io.Writer, inv Inventory) {
 		fmt.Fprintf(w, "  IP conflict%s: %s claimed by %s%s\n", warn, c.IP, strings.Join(conflictMACs(c), ", "), reusedNote(c))
 	}
 
+	// A MAC claiming a gateway IP plus other addresses: possible impersonation.
+	for _, s := range inv.SuspectedARPSpoofing {
+		fmt.Fprintf(w, "  ARP spoofing suspect: %s (%s)\n", arpSuspectNote(s, func(v string) string { return v }), arpSuspectCaveat)
+	}
+
 	// Names hosts queried for but that we never saw announce: hosts the
 	// environment expects to exist — candidate targets. When we know which
 	// host asked, it is a concrete LLMNR/NBT-NS poisoning (Responder) target.
@@ -317,6 +322,9 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 			for _, c := range contestedConflicts(inv.Conflicts) {
 				fmt.Fprintf(w, "WARNING: IP conflict (possible ARP spoofing): %s claimed by %s%s\n",
 					c.IP, strings.Join(conflictMACs(c), ", "), reusedNote(c))
+			}
+			for _, sp := range inv.SuspectedARPSpoofing {
+				fmt.Fprintf(w, "WARNING: ARP spoofing suspect: %s (%s)\n", arpSuspectNote(sp, func(v string) string { return v }), arpSuspectCaveat)
 			}
 			// A full cap hides whatever came after it (a real gateway behind
 			// a flood of forged ones), so say so without -summary too.
@@ -650,6 +658,9 @@ func findingsLine(inv Inventory) string {
 	if n := len(contestedConflicts(inv.Conflicts)); n > 0 {
 		parts = append(parts, plural(n, "IP conflict"))
 	}
+	if n := len(inv.SuspectedARPSpoofing); n > 0 {
+		parts = append(parts, plural(n, "ARP-spoofing suspect"))
+	}
 	if n := len(inv.SilentHosts); n > 0 {
 		parts = append(parts, plural(n, "silent host"))
 	}
@@ -696,15 +707,24 @@ func dashIfEmpty(s string) string {
 // gateway or DNS server that is also a discovered host is shown as such. The
 // hostname and the OS come from the wire, so they pass through name and osFmt
 // (hostLabel/tagValue for text, mdText for Markdown).
-func annotateIPs(ips []string, hosts []model.Host, name, osFmt func(string) string) []string {
+//
+// A host suspected of ARP-spoofing a gateway (inv.SuspectedARPSpoofing) never
+// names a gateway IP it claims, whether primary or secondary: the IP is shown
+// bare, so the report does not credit the impersonator with the gateway role.
+func annotateIPs(ips []string, inv Inventory, name, osFmt func(string) string) []string {
+	hosts := inv.Hosts
+	barred := suspectGateways(inv)
+	names := func(h model.Host, ip string) bool { return !barred[h.MAC][ip] }
 	byIP := make(map[string]model.Host, len(hosts))
 	for _, h := range hosts {
-		byIP[h.IP] = h
+		if names(h, h.IP) {
+			byIP[h.IP] = h
+		}
 	}
 	// A host's other addresses name it too, unless another host owns one.
 	for _, h := range hosts {
 		for _, ip := range otherIPs(h) {
-			if _, ok := byIP[ip]; !ok {
+			if _, ok := byIP[ip]; !ok && names(h, ip) {
 				byIP[ip] = h
 			}
 		}
@@ -784,7 +804,12 @@ func priorityTargets(inv Inventory) []string {
 	for _, ip := range inv.DNSServers {
 		add(ip, "DNS server")
 	}
+	// A suspect's own role is not hung on the gateway IP it answers for.
+	barred := suspectGateways(inv)
 	for _, h := range inv.Hosts {
+		if barred[h.MAC][h.IP] {
+			continue
+		}
 		switch h.Role {
 		case "network-device", "wifi-ap":
 			add(h.IP, "network device")
@@ -816,10 +841,15 @@ func priorityTargets(inv Inventory) []string {
 	for _, c := range contestedConflicts(inv.Conflicts) {
 		add(c.IP, "contested — possible ARP spoofing")
 	}
+	for _, s := range inv.SuspectedARPSpoofing {
+		for _, ip := range s.GatewayIPs {
+			add(ip, "claimed with other IPs by one MAC — possible ARP spoofing")
+		}
+	}
 
 	out := make([]string, 0, len(order))
 	for _, ip := range order {
-		out = append(out, annotateIPs([]string{ip}, inv.Hosts, mdText, mdText)[0]+" — "+strings.Join(reasons[ip], ", "))
+		out = append(out, annotateIPs([]string{ip}, inv, mdText, mdText)[0]+" — "+strings.Join(reasons[ip], ", "))
 	}
 	return out
 }
@@ -1066,6 +1096,11 @@ type Inventory struct {
 	Conflicts       []store.IPConflict `json:"conflicts,omitempty"`
 	WeakRoutingAuth []WeakAuth         `json:"weak_routing_auth,omitempty"`
 	DTPNegotiable   []DTPPort          `json:"dtp_negotiable,omitempty"`
+	// SuspectedARPSpoofing lists the hosts whose addresses fit an impersonation
+	// of a gateway (see suspectARPSpoofing); the report never names the
+	// gateway after them. A heuristic with known false positives (proxy ARP,
+	// multi-address routers), not a verdict.
+	SuspectedARPSpoofing []ARPSuspect `json:"suspected_arp_spoofing,omitempty"`
 	// Truncated counts, per store cap ("facts:gateway", "host-names", …), the
 	// new elements dropped because the cap was full (store.Store.Truncated):
 	// the oldest values were kept, so the inventory may miss later ones (a
@@ -1118,9 +1153,10 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		}
 		out = append(out, cc)
 	}
+	gateways := sortIPs(factValues(facts, "gateway"))
 	return Inventory{
 		Hosts:           hosts,
-		Gateways:        sortIPs(factValues(facts, "gateway")),
+		Gateways:        gateways,
 		DNSServers:      sortIPs(factValues(facts, "dns")),
 		DHCPServers:     sortIPs(factValues(facts, "dhcp-server")),
 		Domains:         factValues(facts, "domain"),
@@ -1136,6 +1172,8 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		WeakRoutingAuth: weakRoutingAuth(hosts),
 		DTPNegotiable:   dtpNegotiable(hosts),
 		Truncated:       trunc,
+
+		SuspectedARPSpoofing: suspectARPSpoofing(hosts, gateways, out),
 	}
 }
 
@@ -1303,9 +1341,9 @@ func Markdown(w io.Writer, inv Inventory) error {
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
 	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.MgmtIPs) > 0 || len(inv.Routes) > 0 {
 		p("## Infrastructure\n\n")
-		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv.Hosts, mdText, mdText))
-		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv.Hosts, mdText, mdText))
-		mdList(w, "DHCP servers", annotateIPs(inv.DHCPServers, inv.Hosts, mdText, mdText))
+		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv, mdText, mdText))
+		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv, mdText, mdText))
+		mdList(w, "DHCP servers", annotateIPs(inv.DHCPServers, inv, mdText, mdText))
 		mdList(w, "DHCP domain", mdTexts(inv.Domains))
 		mdList(w, "VLANs", mdTexts(inv.VLANs))
 		mdList(w, "VTP VLANs", mdTexts(inv.VTPVLANs))
@@ -1349,6 +1387,16 @@ func Markdown(w io.Writer, inv Inventory) error {
 				warn = " **(gateway!)**"
 			}
 			p("- %s%s claimed by %s%s\n", mdCode(c.IP), warn, strings.Join(conflictMACs(c), ", "), mdText(reusedNote(c)))
+		}
+		p("\n")
+	}
+
+	// A MAC claiming a gateway IP plus other addresses: possible impersonation
+	// (heuristic; the gateway is not named after it elsewhere in the report).
+	if len(inv.SuspectedARPSpoofing) > 0 {
+		p("## Suspected ARP spoofing (gateway impersonation)\n\n")
+		for _, sp := range inv.SuspectedARPSpoofing {
+			p("- %s (%s)\n", arpSuspectNote(sp, mdCode), mdText(arpSuspectCaveat))
 		}
 		p("\n")
 	}

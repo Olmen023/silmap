@@ -90,6 +90,22 @@ the crashing inputs it has found kept as regression seeds.
   a warning but carries each MAC's window and a note that it may be a DHCP
   lease reassignment: a passive sensor cannot tell that from the takeover of
   a quiet host.
+  **ARP spoofing with several IPs** (heuristic): a MAC whose addresses
+  include a known gateway IP and at least one non-gateway address is listed
+  as a
+  *suspected ARP spoofing* host (text/Markdown warning, `suspected_arp_spoofing`
+  in the JSON, a `suspect` attribute on its graph node). The report never
+  names the gateway after that host: the gateway line shows the bare IP and the
+  graph gives the role to an `ip:` node. Its addresses that a different MAC
+  also claims (an IP conflict, or another host's own IP — typically the real
+  router owning the gateway) are listed as the stronger evidence. A MAC
+  holding gateway IPs only (a VRRP virtual MAC with several VIPs) is not
+  flagged. Known false positives: proxy ARP (a router answering for
+  hosts behind it), routers or firewalls with several addresses on one segment
+  (secondary addresses, VRRP/HSRP/CARP running with the real MAC), and, an open
+  question not yet checked, Apple's Bonjour Sleep Proxy answering ARP for
+  sleeping hosts. A passive sensor cannot tell these from an attack: treat the
+  line as a lead to verify (switch CAM/ARP tables), not a verdict.
 - Output as text, JSON, Markdown or CSV, to stdout or a file. The Markdown
   report is engagement-ready: it leads with a ranked "Priority targets"
   shortlist (DCs, gateways, DHCP/DNS servers, network devices, servers), then

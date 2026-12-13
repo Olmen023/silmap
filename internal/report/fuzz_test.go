@@ -124,7 +124,10 @@ func fuzzInventory(v string) ([]model.Host, Inventory, string) {
 			FirstSeen: seen, LastSeen: seen.Add(time.Hour),
 		},
 		{
-			IP: fuzzIPB, MAC: fuzzMACB, Hostnames: []string{v},
+			// Host B claims the gateway plus a second address: a suspected
+			// ARP spoofer, so the suspect warning and graph attribute are
+			// exercised by every structure invariant.
+			IP: fuzzIPB, IPs: []string{fuzzIPB, "10.0.0.77"}, MAC: fuzzMACB, Hostnames: []string{v},
 			OS: v, Vendor: v, Domain: v, Role: "server",
 			Sources: []string{"dhcp"}, FirstSeen: seen, LastSeen: seen,
 		},

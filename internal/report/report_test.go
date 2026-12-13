@@ -1519,19 +1519,21 @@ func TestHostWithSeveralIPs(t *testing.T) {
 	hosts[0].Hostnames = []string{"router1"}
 	// The host asks for a name from two of its addresses: one queried edge.
 	queriers := map[string][]string{"wpad": {"10.0.0.5", "10.0.0.7"}}
-	facts := []store.NetFact{{Kind: "gateway", Value: "10.0.0.9"}}
+	// A DNS server, not a gateway: a gateway plus other IPs on one MAC is
+	// flagged as a possible ARP spoof and never named (arpspoof_test.go).
+	facts := []store.NetFact{{Kind: "dns", Value: "10.0.0.9"}}
 	inv := BuildInventory(hosts, queriers, []string{"10.0.0.9", "10.0.0.8"}, facts, nil, nil)
 	if !reflect.DeepEqual(inv.SilentHosts, []string{"10.0.0.8"}) {
 		t.Errorf("SilentHosts = %v, want only 10.0.0.8", inv.SilentHosts)
 	}
 	want := map[string]string{
-		"text":    "also=10.0.0.9,10.0.0.7", // and the gateway line names the host:
-		"summary": "Gateways: 10.0.0.9 (router1)",
+		"text":    "also=10.0.0.9,10.0.0.7", // and the DNS line names the host:
+		"summary": "DNS servers: 10.0.0.9 (router1)",
 		"md":      "| 10.0.0.5, 10.0.0.9, 10.0.0.7 |",
 		"csv":     ",10.0.0.5|10.0.0.9|10.0.0.7\n",
 		"json":    `"ips":["10.0.0.5","10.0.0.9","10.0.0.7"]`,
-		// The host owns its gateway address: no separate ip: node.
-		"graph":   `"infra":"gateway","ip":"10.0.0.5","ips":"10.0.0.5,10.0.0.9,10.0.0.7"`,
+		// The host owns its DNS address: no separate ip: node.
+		"graph":   `"infra":"dns","ip":"10.0.0.5","ips":"10.0.0.5,10.0.0.9,10.0.0.7"`,
 		"graphml": `<key id="n_ips" for="node" attr.name="ips"`,
 	}
 	for format, sub := range want {

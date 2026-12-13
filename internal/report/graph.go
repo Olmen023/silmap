@@ -102,13 +102,17 @@ func BuildGraph(inv Inventory) Graph {
 			primary[h.IP] = true
 		}
 	}
+	// A host suspected of ARP-spoofing a gateway (inv.SuspectedARPSpoofing)
+	// owns no gateway IP it claims: the address then materializes as an "ip:"
+	// node carrying the gateway role, and the host is marked "suspect" instead.
+	barred := suspectGateways(inv)
 	owned := func(h model.Host) []string {
 		var out []string
-		if h.IP != "" {
+		if h.IP != "" && !barred[h.MAC][h.IP] {
 			out = append(out, h.IP)
 		}
 		for _, ip := range otherIPs(h) {
-			if !primary[ip] {
+			if !primary[ip] && !barred[h.MAC][ip] {
 				out = append(out, ip)
 			}
 		}
@@ -156,6 +160,9 @@ func BuildGraph(inv Inventory) Graph {
 			}
 		}
 		set("infra", strings.Join(infra, ","))
+		if len(barred[h.MAC]) > 0 {
+			set("suspect", "arp-spoofing")
+		}
 
 		g.Nodes = append(g.Nodes, node)
 		for _, ip := range ips {
@@ -338,7 +345,7 @@ func joinKinds(kinds map[string]bool) string {
 var nodeAttrKeys = []string{
 	"device", "domain", "high_value", "hostnames", "infra", "ip", "ips", "kind",
 	"mac", "name", "os", "os_confidence", "role", "services", "sources",
-	"type", "vendor",
+	"suspect", "type", "vendor",
 }
 
 var edgeAttrKeys = []string{"expected", "gateway", "type"}
