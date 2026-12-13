@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -213,10 +214,22 @@ type factsParser struct{}
 
 func (factsParser) Protocol() model.Protocol { return "test" }
 func (factsParser) Parse(f Frame) (*model.Event, bool) {
+	if len(f.Data) > 0 { // an OSPF hello: its area ID is not an address
+		return &model.Event{Protocol: model.ProtoOSPF, Iface: f.Iface, SrcIP: "10.0.0.5",
+			Service: "ospf-area-0.0.0.0/auth-none"}, true
+	}
 	return &model.Event{Protocol: "test", Iface: f.Iface, SrcIP: "10.0.0.5",
 		WantedIP:   "192.168.1.9",
 		DHCPServer: "<nil>",
 		VTPUpdater: "192.168.1.3",
+		Query:      "192.168.9.9",
+		Hostname:   "10.0.0.5",
+		Domain:     "9.9.168.192.in-addr.arpa",
+		Service:    "wsd 192.168.9.8",
+		Device:     "192.168.9\x00.7",         // split by a control character
+		OSHint:     "linux 192.168.\u200b9.6", // split by a zero-width space
+		NetDomain:  "192.168.9.5",
+		VTPDomain:  "192.168.9.4 (revision 1)",
 		Summary: "vip 192.168.1.1, dr 10.0.0.1, v6 2001:db8::1, mac 00:11:22:33:44:55, " +
 			"mgmt:192.168.1.2, 192.168.1.4:80, 5.0.0.10.in-addr.arpa, 10.0.0.1.in-addr.arpa, " +
 			"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa",
@@ -235,14 +248,14 @@ func TestSensorScopesFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer audit.Close()
-	s := New(r, newFakeSource(Frame{Iface: "eth0"}), audit, factsParser{})
+	s := New(r, newFakeSource(Frame{Iface: "eth0"}, Frame{Iface: "eth0", Data: []byte{1}}), audit, factsParser{})
 	go s.Run(context.Background())
 	var got []model.Event
 	for e := range s.Events() {
 		got = append(got, e)
 	}
-	if len(got) != 1 {
-		t.Fatalf("events = %+v, want the one event kept", got)
+	if len(got) != 2 {
+		t.Fatalf("events = %+v, want both events kept", got)
 	}
 	e := got[0]
 	if e.WantedIP != "" || e.DHCPServer != "" || e.VTPUpdater != "" ||
@@ -250,11 +263,36 @@ func TestSensorScopesFacts(t *testing.T) {
 		t.Errorf("facts = wanted %q, dhcp %q, vtp updater %q, routers %v, resolvers %v; want only router 10.0.0.1 left",
 			e.WantedIP, e.DHCPServer, e.VTPUpdater, e.Routers, e.Resolvers)
 	}
+	// A name that was only an out-of-scope address is dropped; one that
+	// contains one keeps the rest.
+	if e.Query != "" || e.Hostname != "10.0.0.5" || e.Domain != "" || e.Service != "wsd [out of scope]" ||
+		e.Device != "" || e.OSHint != "linux [out of scope]" || e.NetDomain != "" || e.VTPDomain != "[out of scope] (revision 1)" {
+		t.Errorf("Query, Hostname, Domain, Service, Device, OSHint, NetDomain, VTPDomain = %q, %q, %q, %q, %q, %q, %q, %q; want the out-of-scope ones removed",
+			e.Query, e.Hostname, e.Domain, e.Service, e.Device, e.OSHint, e.NetDomain, e.VTPDomain)
+	}
+	if o := got[1]; o.Service != "ospf-area-0.0.0.0/auth-none" {
+		t.Errorf("OSPF Service = %q, want the area ID kept", o.Service)
+	}
 	if want := "vip [out of scope], dr 10.0.0.1, v6 [out of scope], mac 00:11:22:33:44:55, " +
 		"mgmt:[out of scope], [out of scope]:80, 5.0.0.10.in-addr.arpa, [out of scope], [out of scope]"; e.Summary != want {
 		t.Errorf("Summary = %q, want %q", e.Summary, want)
 	}
-	if st := s.Stats(); st.Dropped != 0 || st.Events != 1 {
+	if st := s.Stats(); st.Dropped != 0 || st.Events != 2 {
 		t.Errorf("stats = %+v, want the event kept and nothing dropped", st)
+	}
+}
+
+// TestCapText: a scrubbed text over the cap is cut at a separator, never
+// through an address; one with no separator is dropped.
+func TestCapText(t *testing.T) {
+	long := strings.Repeat("a", 250) + " 10.0.0.123"
+	if got := capText(long); got != strings.Repeat("a", 250) {
+		t.Errorf("capText(long) = %q, want it cut before the address", got)
+	}
+	if got := capText(strings.Repeat("b", 300)); got != "" {
+		t.Errorf("capText(no separator) = %q, want empty", got)
+	}
+	if got := capText("short 10.0.0.1"); got != "short 10.0.0.1" {
+		t.Errorf("capText(short) = %q, want it unchanged", got)
 	}
 }

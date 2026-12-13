@@ -111,6 +111,19 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Changed
 
+- **Names read off the wire are scrubbed of out-of-ROE addresses too.** An
+  IP literal or reverse-lookup name outside the ROE in a hostname, a queried
+  name (an LLMNR/NBT-NS/mDNS query for `192.168.9.9`), a domain, a service,
+  a device model or an OS hint becomes `[out of scope]`, as in the summary;
+  a value that was only such an address is dropped instead of being kept as
+  the label (a hostname, queried name or domain). Control and
+  invisible characters are removed first (the same cleaning the correlator
+  applies), so they cannot split an address to slip it past, and a text the
+  scrub lengthens past the 255-character cap is cut at a word boundary, never
+  through an address. A version string shaped like an address (an SSDP
+  `Linux/2.6.36.4` OS hint) is replaced too. The OSPF area ID (`ospf-area-0.0.0.0`) is a dotted quad but not an address,
+  and is kept. `FuzzCaptureToReport` checks hostnames and queried names that
+  are IPs are in scope.
 - **A host that answers for several IPs shows them all.** Hosts are keyed by
   MAC, and until now only the first address seen was kept. Every in-scope
   address is now recorded, in order of arrival and without duplicates (capped

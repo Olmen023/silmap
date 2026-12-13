@@ -25,52 +25,19 @@ import (
 // every report format, not exact output.
 //
 // In the real pipeline every such value has already been through
-// core.cleanText before it reaches report. That function is unexported (and
-// core has no exported equivalent), so coreCleanText below is a faithful copy
-// of core.unsafeRune/core.cleanText (internal/core/core.go). A copy was chosen
-// over filtering the input with unicode.IsPrint because IsPrint is stricter
-// than cleanText: it would hide from the fuzzer characters that really reach
-// the reports (U+00A0, U+3000, U+FFFD, U+FFFE, private use, combining marks…).
-// Keep the copy in sync with core if cleanText changes.
+// model.CleanText (core.cleanText) before it reaches report, so the fuzzers
+// apply that same function. It is used rather than filtering the input with
+// unicode.IsPrint, which is stricter: it would hide from the fuzzer characters
+// that really reach the reports (U+00A0, U+3000, U+FFFD, U+FFFE, private use,
+// combining marks…).
 //
 // Run one at a time, e.g.:
 //
 //	go test ./internal/report -run '^$' -fuzz '^FuzzMarkdownReport$' -fuzztime 60s
 
-// coreUnsafeRune is a copy of core.unsafeRune.
-func coreUnsafeRune(r rune) bool {
-	switch {
-	case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
-		return true
-	case r == 0x2028, r == 0x2029:
-		return true
-	case r == 0x061c, r == 0x200e, r == 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
-		return true
-	case r == 0x200b, r >= 0x2060 && r <= 0x2064, r == 0xfeff, r == 0x00ad, r == 0x180e:
-		return true
-	case r >= 0xe0000 && r <= 0xe007f:
-		return true
-	}
-	return false
-}
-
-// coreCleanText is a copy of core.cleanText. Like the original, it also turns
-// invalid UTF-8 into U+FFFD (strings.Map and the []rune conversion do so).
-func coreCleanText(s string) string {
-	if s == "" {
-		return s
-	}
-	s = strings.Map(func(r rune) rune {
-		if coreUnsafeRune(r) {
-			return -1
-		}
-		return r
-	}, s)
-	if r := []rune(s); len(r) > 255 {
-		s = string(r[:255])
-	}
-	return s
-}
+// coreCleanText is the cleaning core applies (model.CleanText). Like it, it
+// also turns invalid UTF-8 into U+FFFD.
+func coreCleanText(s string) string { return model.CleanText(s) }
 
 // coreMgmtFact is a copy of core.mgmtFact, which builds the "mgmt-ip" fact.
 func coreMgmtFact(ip, device string) string {

@@ -135,12 +135,22 @@ func FuzzCaptureToReport(f *testing.F) {
 			for _, ip := range h.IPs {
 				inScope("address of host "+h.MAC, ip)
 			}
+			for _, n := range h.Hostnames {
+				if net.ParseIP(n) != nil {
+					inScope("hostname", n)
+				}
+			}
 			if len(h.IPs) > 0 && h.IPs[0] != h.IP {
 				t.Fatalf("host %s: IPs %v do not start with IP %q", h.MAC, h.IPs, h.IP)
 			}
 		}
 		for _, ip := range st.WantedIPs() {
 			inScope("ARP who-has target", ip)
+		}
+		for _, n := range st.WantedNames() {
+			if net.ParseIP(n) != nil {
+				inScope("queried name", n)
+			}
 		}
 		for name, qs := range st.WantedQueriers() {
 			for _, q := range qs {

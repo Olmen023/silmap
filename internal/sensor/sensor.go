@@ -176,10 +176,13 @@ func (s *Sensor) Run(ctx context.Context) error {
 // DHCP server, the gateways, the DNS resolvers and the VTP updater. Unlike
 // SrcIP and MgmtIP, which describe the sender and drop the whole event, these
 // name other machines, so only the offending address goes and the rest of the
-// event (and the in-scope addresses of a list) is kept. The free-text Summary,
-// which a parser may build from any of them (an HSRP VIP, an OSPF DR, a VTP
-// updater) and which the SQLite store keeps, has each out-of-scope IP literal
-// replaced with "[out of scope]".
+// event (and the in-scope addresses of a list) is kept. In the free-text
+// fields — the Summary, which a parser may build from any of them (an HSRP
+// VIP, an OSPF DR, a VTP updater) and which the SQLite store keeps, and the
+// names, domains and hints read off the wire — each out-of-scope IP literal
+// or reverse-lookup name is replaced with "[out of scope]". A version string
+// shaped like an address (an SSDP "Linux/2.6.36.4" OS hint) is replaced too:
+// it cannot be told apart, and failing closed is the rule.
 //
 // It runs here, in the sensor, because this is the one place holding the ROE:
 // nothing out of scope then reaches the correlator, the store (an engagement
@@ -190,7 +193,56 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	ev.VTPUpdater = s.scoped(ev.VTPUpdater)
 	ev.Routers = s.scopedList(ev.Routers)
 	ev.Resolvers = s.scopedList(ev.Resolvers)
-	ev.Summary = s.scrubText(ev.Summary)
+	// Free text from the wire can carry an address too: a name query for
+	// "192.168.9.9" or "9.9.168.192.in-addr.arpa", a hostname, a domain.
+	ev.Summary = capText(s.scrubText(model.CleanText(ev.Summary)))
+	// A name, domain or hint that was nothing but an out-of-scope address is
+	// dropped rather than kept as the "[out of scope]" label, which the
+	// correlator would record as a hostname, a queried name or a domain.
+	for _, f := range []*string{&ev.Hostname, &ev.Query, &ev.Device, &ev.Domain,
+		&ev.OSHint, &ev.NetDomain, &ev.VTPDomain} {
+		*f = s.scrubName(*f)
+	}
+	// The OSPF parser writes the area ID, a dotted quad that is not an
+	// address, into Service ("ospf-area-0.0.0.0/auth-none"); every other
+	// parser's Service is scrubbed like the rest.
+	if ev.Protocol != model.ProtoOSPF {
+		ev.Service = s.scrubName(ev.Service)
+	}
+}
+
+// scrubName cleans an untrusted name the way the correlator will
+// (model.CleanText: an invisible character cannot split an address to hide
+// it from the scrub), scrubs it, and returns "" when nothing but an
+// out-of-scope address was left.
+func (s *Sensor) scrubName(v string) string {
+	v = capText(s.scrubText(model.CleanText(v)))
+	if strings.TrimSpace(v) == outOfScope {
+		return ""
+	}
+	return v
+}
+
+// outOfScope replaces an out-of-scope address in free text.
+const outOfScope = "[out of scope]"
+
+// maxText is the length, in runes, model.CleanText caps text at.
+const maxText = 255
+
+// capText brings a scrubbed text back within maxText runes (the scrub may
+// lengthen it) by cutting at the last separator, so the correlator's own cap
+// never cuts through an address and leaves a different one. A text with no
+// separator to cut at is dropped: no legitimate name is that long.
+func capText(v string) string {
+	r := []rune(v)
+	if len(r) <= maxText {
+		return v
+	}
+	v = string(r[:maxText])
+	if i := strings.LastIndexAny(v, " ,;\t"); i >= 0 {
+		return strings.TrimRight(v[:i], " ,;\t")
+	}
+	return ""
 }
 
 // ipLiteral matches candidate addresses in free text, leftmost alternative
@@ -208,24 +260,23 @@ var ipv4Literal = regexp.MustCompile(`(?:\d{1,3}\.){3}\d{1,3}`)
 // does not parse as an IP (a MAC, a time) is kept, minus any out-of-scope
 // dotted quad inside it.
 func (s *Sensor) scrubText(txt string) string {
-	const redacted = "[out of scope]"
 	out := func(ip net.IP) bool { return ip == nil || !s.roe.InScope(ip) }
 	return ipLiteral.ReplaceAllStringFunc(txt, func(m string) string {
 		if strings.HasSuffix(strings.ToLower(m), ".arpa") {
 			if out(arpaAddr(m)) {
-				return redacted
+				return outOfScope
 			}
 			return m
 		}
 		if ip := net.ParseIP(m); ip != nil {
 			if out(ip) {
-				return redacted
+				return outOfScope
 			}
 			return m
 		}
 		return ipv4Literal.ReplaceAllStringFunc(m, func(q string) string {
 			if ip := net.ParseIP(q); ip != nil && out(ip) {
-				return redacted
+				return outOfScope
 			}
 			return q
 		})
