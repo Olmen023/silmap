@@ -82,6 +82,16 @@ func run(o options) error {
 	fmt.Fprintf(os.Stderr, "silmap: engagement %q, operator %q, up to %d min on %v\n",
 		r.Engagement, r.Operator, r.MaxCaptureMinutes, r.Interfaces)
 
+	// The sweep replaces a non-positive delay or cap with its default; apply
+	// the same here so the dry run and the banner show what will really be
+	// sent, not "-1s" or "cap -5".
+	if o.activeDelay <= 0 {
+		o.activeDelay = activescan.DefaultDelay
+	}
+	if o.activeMax <= 0 {
+		o.activeMax = activescan.DefaultMaxTargets
+	}
+
 	// Dry run: show exactly what the active sweep would probe (and the cap's
 	// effect) without sending anything or capturing. A pure-Go path independent
 	// of the report format, so an operator can preview the active scope on any

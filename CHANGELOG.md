@@ -168,6 +168,11 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **The active-sweep dry run and banner show the settings really used.** The
+  sweep replaces a non-positive `-active-delay` or `-active-max` with its
+  default (200ms, 1024), but the dry run previewed the raw value (`delay -1s`,
+  `cap -5`, a negative time estimate). The CLI now applies the same defaults
+  first, so the preview matches what would be sent.
 - **A malformed ARP frame can no longer add an unscoped host.** An ARP
   header with a protocol size other than 4 decoded the sender address into
   `<nil>` or `?…`, which `net.ParseIP` rejects, and the sensor only dropped

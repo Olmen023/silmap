@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcapgo"
 
+	"silmap/internal/activescan"
 	"silmap/internal/roe"
 	"silmap/internal/sensor"
 )
@@ -184,6 +186,23 @@ func TestActiveDryRun(t *testing.T) {
 	}
 	if !strings.Contains(out, "10.0.0.1\n") || !strings.Contains(out, "10.0.0.254\n") {
 		t.Errorf("dry run output missing expected targets:\n%s", out)
+	}
+}
+
+// TestRunDryRunShowsEffectiveSettings: a non-positive -active-delay or
+// -active-max is previewed as the default the sweep will really use.
+func TestRunDryRunShowsEffectiveSettings(t *testing.T) {
+	var err error
+	stderr := captureStderr(t, func() {
+		captureStdout(t, func() {
+			err = run(options{roePath: writeROE(t), activeARP: true, activeDryRun: true, activeDelay: -time.Second, activeMax: -5})
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("cap %d, delay %s", activescan.DefaultMaxTargets, activescan.DefaultDelay); !strings.Contains(stderr, want) {
+		t.Errorf("dry run banner lacks %q:\n%s", want, stderr)
 	}
 }
 
