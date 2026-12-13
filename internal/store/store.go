@@ -659,9 +659,8 @@ func (m *Memory) UpsertHost(ip, mac, iface string, ts time.Time) (int64, error) 
 		if h.IPs, dropped = addCapped(h.IPs, ip); dropped {
 			m.trunc[truncHostIPs]++
 		}
-		if h.MAC == "" && mac != "" {
-			h.MAC = mac
-		}
+		// No MAC to fill in: a host found by a MAC key was created with that
+		// MAC, and one found by an IP key is only looked up without a MAC.
 		return h.ID, nil
 	}
 	m.nextID++
