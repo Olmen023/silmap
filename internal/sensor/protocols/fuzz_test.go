@@ -1,12 +1,19 @@
 package protocols
 
 import (
+	"bytes"
 	"net"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
+	"silmap/internal/fingerprint"
 	"silmap/internal/model"
 	"silmap/internal/sensor"
 )
@@ -90,7 +97,14 @@ func mdnsSeeds(tb testing.TB) [][]byte {
 		Name: []byte("mac-mini.local"), Type: layers.DNSTypeA, Class: layers.DNSClassIN, TTL: 120, IP: net.IP{10, 0, 0, 50}.To4(),
 	}}}
 	query := &layers.DNS{QR: false, Questions: []layers.DNSQuestion{{Name: []byte("_afpovertcp._tcp.local"), Type: layers.DNSTypePTR, Class: layers.DNSClassIN}}}
-	return [][]byte{serialize(tb, eth, ip, udp, resp), serialize(tb, eth, ip, udp, query)}
+	// A response whose address record names another host (a Sleep Proxy or a
+	// reflector) and a query for a specific .local host name.
+	foreign := &layers.DNS{QR: true, Answers: []layers.DNSResourceRecord{{
+		Name: []byte("sleeping-mac.local"), Type: layers.DNSTypeA, Class: layers.DNSClassIN, TTL: 120, IP: net.IP{10, 0, 0, 99}.To4(),
+	}}}
+	nameQuery := &layers.DNS{QR: false, Questions: []layers.DNSQuestion{{Name: []byte("printer.local"), Type: layers.DNSTypeA, Class: layers.DNSClassIN}}}
+	return [][]byte{serialize(tb, eth, ip, udp, resp), serialize(tb, eth, ip, udp, query),
+		serialize(tb, eth, ip, udp, foreign), serialize(tb, eth, ip, udp, nameQuery)}
 }
 
 func llmnrSeeds(tb testing.TB) [][]byte {
@@ -105,11 +119,25 @@ func llmnrSeeds(tb testing.TB) [][]byte {
 		Name: []byte("WORKSTATION1"), Type: layers.DNSTypeA, Class: layers.DNSClassIN, TTL: 30, IP: net.IP{10, 0, 0, 30}.To4(),
 	}}}
 	query := &layers.DNS{QR: false, Questions: []layers.DNSQuestion{{Name: []byte("WPAD"), Type: layers.DNSTypeA, Class: layers.DNSClassIN}}}
-	return [][]byte{serialize(tb, eth, ip, udp, resp), serialize(tb, eth, ip, udp, query)}
+	// A reverse lookup (".arpa" is never a host name nor a poisoning candidate).
+	reverse := &layers.DNS{QR: false, Questions: []layers.DNSQuestion{{Name: []byte("30.0.0.10.in-addr.arpa"), Type: layers.DNSTypePTR, Class: layers.DNSClassIN}}}
+	return [][]byte{serialize(tb, eth, ip, udp, resp), serialize(tb, eth, ip, udp, query),
+		serialize(tb, eth, ip, udp, reverse)}
 }
 
 func nbtnsSeeds(tb testing.TB) [][]byte {
+	// Flags 0x0110 is a broadcast name query; 0x3000 is a name release.
+	withFlags := func(flags uint16, srcLast byte) []byte {
+		p := nbnsAnnounce("LOOKEDUP", 0x00)
+		p[2], p[3] = byte(flags>>8), byte(flags)
+		return udpSeed(tb,
+			net.HardwareAddr{0x33, 0x44, 0x55, 0x66, 0x77, srcLast},
+			net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+			net.IP{10, 0, 0, srcLast}, net.IP{10, 0, 0, 255}, 128, 137, 137, p)
+	}
 	return [][]byte{
+		withFlags(0x0110, 0x42),
+		withFlags(0x3000, 0x43),
 		udpSeed(tb,
 			net.HardwareAddr{0x33, 0x44, 0x55, 0x66, 0x77, 0x88},
 			net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
@@ -144,7 +172,37 @@ func dhcpSeeds(tb testing.TB) [][]byte {
 			layers.NewDHCPOption(layers.DHCPOptServerID, net.IP{10, 0, 0, 1}.To4()),
 		},
 	}
-	return [][]byte{serialize(tb, eth, ip, udp, dhcp)}
+	// A client DISCOVER that carries server-only options, and a server OFFER:
+	// infrastructure facts are trusted from the second only.
+	discoverEth := &layers.Ethernet{SrcMAC: clientMAC, DstMAC: net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, EthernetType: layers.EthernetTypeIPv4}
+	discoverIP := &layers.IPv4{Version: 4, TTL: 64, SrcIP: net.IP{0, 0, 0, 0}, DstIP: net.IP{255, 255, 255, 255}, Protocol: layers.IPProtocolUDP}
+	discoverUDP := &layers.UDP{SrcPort: 68, DstPort: 67}
+	if err := discoverUDP.SetNetworkLayerForChecksum(discoverIP); err != nil {
+		tb.Fatalf("dhcp checksum setup: %v", err)
+	}
+	discover := &layers.DHCPv4{
+		Operation: layers.DHCPOpRequest, HardwareType: layers.LinkTypeEthernet, HardwareLen: 6, Xid: 0x77, ClientHWAddr: clientMAC,
+		Options: layers.DHCPOptions{
+			layers.NewDHCPOption(layers.DHCPOptMessageType, []byte{byte(layers.DHCPMsgTypeDiscover)}),
+			layers.NewDHCPOption(layers.DHCPOptHostname, []byte("laptop01")),
+			layers.NewDHCPOption(layers.DHCPOptRouter, net.IP{10, 66, 0, 1}.To4()),
+			layers.NewDHCPOption(layers.DHCPOptDNS, net.IP{10, 66, 0, 2}.To4()),
+			layers.NewDHCPOption(layers.DHCPOptServerID, net.IP{10, 66, 0, 3}.To4()),
+		},
+	}
+	offer := &layers.DHCPv4{
+		Operation: layers.DHCPOpReply, HardwareType: layers.LinkTypeEthernet, HardwareLen: 6, Xid: 0x78,
+		YourClientIP: net.IP{10, 0, 0, 71}.To4(), ClientHWAddr: clientMAC,
+		Options: layers.DHCPOptions{
+			layers.NewDHCPOption(layers.DHCPOptMessageType, []byte{byte(layers.DHCPMsgTypeOffer)}),
+			layers.NewDHCPOption(layers.DHCPOptRouter, append(net.IP{10, 0, 0, 1}.To4(), net.IP{10, 0, 0, 254}.To4()...)),
+			layers.NewDHCPOption(layers.DHCPOptDNS, net.IP{10, 0, 0, 2}.To4()),
+			layers.NewDHCPOption(layers.DHCPOptServerID, net.IP{10, 0, 0, 1}.To4()),
+		},
+	}
+	return [][]byte{serialize(tb, eth, ip, udp, dhcp),
+		serialize(tb, discoverEth, discoverIP, discoverUDP, discover),
+		serialize(tb, eth, ip, udp, offer)}
 }
 
 func browserSeeds(tb testing.TB) [][]byte {
@@ -165,7 +223,16 @@ func ssdpSeeds(tb testing.TB) [][]byte {
 		"HOST: 239.255.255.250:1900\r\n" +
 		"MAN: \"ssdp:discover\"\r\n" +
 		"ST: urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n"
+	// A relay repeating another device's announcement (LOCATION names another
+	// host) and an M-SEARCH reply.
+	relayed := "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nSERVER: Linux UPnP/1.0\r\n" +
+		"NT: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\nLOCATION: http://10.0.0.7:5000/d.xml\r\n\r\n"
+	reply := "HTTP/1.1 200 OK\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\nSERVER: Linux UPnP/1.0\r\n\r\n"
 	return [][]byte{
+		udpSeed(tb, net.HardwareAddr{0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x92}, net.HardwareAddr{0x01, 0x00, 0x5e, 0x7f, 0xff, 0xfa},
+			net.IP{10, 0, 0, 92}, net.IP{239, 255, 255, 250}, 4, 1900, 1900, []byte(relayed)),
+		udpSeed(tb, net.HardwareAddr{0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x93}, net.HardwareAddr{0x01, 0x00, 0x5e, 0x7f, 0xff, 0xfa},
+			net.IP{10, 0, 0, 93}, net.IP{10, 0, 0, 91}, 64, 1900, 50000, []byte(reply)),
 		udpSeed(tb, net.HardwareAddr{0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x90}, net.HardwareAddr{0x01, 0x00, 0x5e, 0x7f, 0xff, 0xfa},
 			net.IP{10, 0, 0, 90}, net.IP{239, 255, 255, 250}, 4, 1900, 1900, []byte(notify)),
 		udpSeed(tb, net.HardwareAddr{0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x91}, net.HardwareAddr{0x01, 0x00, 0x5e, 0x7f, 0xff, 0xfa},
@@ -249,6 +316,7 @@ func vrrpSeeds(tb testing.TB) [][]byte {
 func ospfSeeds(tb testing.TB) [][]byte {
 	srcMAC, _ := net.ParseMAC("00:1c:73:00:00:05")
 	return [][]byte{
+		ospfFrame(tb, srcMAC, net.IP{10, 0, 0, 4}, ospfHello(2, []byte("digest!!"))),
 		ospfFrame(tb, srcMAC, net.IP{10, 0, 0, 2}, ospfHello(0, nil)),
 		ospfFrame(tb, srcMAC, net.IP{10, 0, 0, 3}, ospfHello(1, []byte("s3cr3t!!"))),
 	}
@@ -272,6 +340,16 @@ func mndpSeeds(tb testing.TB) [][]byte {
 func ripSeeds(tb testing.TB) [][]byte {
 	srcMAC, _ := net.ParseMAC("52:54:00:00:01:02")
 	return [][]byte{
+		// v1 (classful, no mask), a default route and a v2 cleartext auth entry.
+		ripFrame(tb, srcMAC, net.IP{10, 0, 1, 3}, ripV1Response(
+			ripEntry(2, net.IP{10, 5, 5, 5}, nil, 1),
+			ripEntry(2, net.IP{0, 0, 0, 0}, nil, 1),
+			ripEntry(2, net.IP{192, 168, 7, 0}, nil, 16),
+		)),
+		ripFrame(tb, srcMAC, net.IP{10, 0, 1, 4}, ripV2Response(
+			ripAuthEntry(2, []byte("hunt!er2")),
+			ripEntry(2, net.IP{10, 99, 0, 0}, net.IP{255, 255, 0, 0}, 1),
+		)),
 		ripFrame(tb, srcMAC, net.IP{10, 0, 1, 2}, ripV2Response(
 			ripEntry(2, net.IP{10, 20, 0, 0}, net.IP{255, 255, 0, 0}, 2),
 			ripEntry(2, net.IP{172, 16, 0, 0}, net.IP{255, 240, 0, 0}, 4),
@@ -301,7 +379,10 @@ func vtpSeeds(tb testing.TB) [][]byte {
 	summary := vtpSummaryBody(2, "LAB", 42, net.IP{10, 0, 0, 3}, "251211093000", "0123456789abcdef")
 	subset := vtpSubsetBody(2, "LAB", 42,
 		vtpEntry(1, "default"), vtpEntry(10, "USERS"), vtpEntry(20, "VOICE"), vtpEntry(99, "MGMT"))
+	// VTPv3 Summary uses another layout and yields a minimal event.
+	v3 := vtpFrame(tb, vtpHeader(3, vtpSummary, 0, "LAB"))
 	return [][]byte{
+		v3,
 		vtpFrame(tb, summary),
 		vtpFrame(tb, subset),
 	}
@@ -335,26 +416,824 @@ func stpSeeds(tb testing.TB) [][]byte {
 	}
 }
 
-// checkEvent asserts the invariants every parser guarantees on a matched frame:
-// a non-nil event whose Protocol matches the parser's own protocol.
-func checkEvent(t *testing.T, p sensor.Parser, ev *model.Event, ok bool) {
-	t.Helper()
-	if !ok {
-		return
+// fuzzTime is the capture time every fuzz frame carries, so an event that
+// does not take its Timestamp from the frame is caught.
+var fuzzTime = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+
+var (
+	macRe       = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2})*$`)
+	mac6Re      = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
+	serviceRe   = regexp.MustCompile(`^[a-z0-9_-]{1,63}$`)
+	stpRootRe   = regexp.MustCompile(`^([0-9a-f]{2}(?::[0-9a-f]{2}){5}) \(priority ([0-9]{1,5})\)$`)
+	dtpLabelRe  = regexp.MustCompile(`^dtp-(on|off|desirable|auto|nonegotiate|unknown)/(access|trunk)$`)
+	vtpDomainRe = regexp.MustCompile(`^([ -~]*) \(revision [0-9]+\)$`)
+	ospfSvcRe   = regexp.MustCompile(`^ospf-area-([0-9.]+)/auth-(none|simple|crypto|unknown)$`)
+	eigrpSvcRe  = regexp.MustCompile(`^eigrp-as-([0-9]+)/auth-(none|md5|sha256|unknown)$`)
+	ripSvcRe    = regexp.MustCompile(`^rip-v([12])/auth-(none|simple|md5|unknown)$`)
+	vtpSvcRe    = regexp.MustCompile(`^vtp-v([123])$`)
+	nbLabelTail = regexp.MustCompile(`<[0-9a-f]{2}>$`)
+)
+
+// decodeFrame decodes a frame the way the parsers do.
+func decodeFrame(data []byte) gopacket.Packet {
+	return gopacket.NewPacket(data, layers.LayerTypeEthernet, gopacket.Lazy)
+}
+
+// udpPayload returns the UDP payload of data, or nil when it has no UDP layer.
+func udpPayload(data []byte) []byte {
+	if l := decodeFrame(data).Layer(layers.LayerTypeUDP); l != nil {
+		return l.(*layers.UDP).Payload
 	}
+	return nil
+}
+
+// ipv4Payload returns the payload of the IPv4 layer of data, or nil.
+func ipv4Payload(data []byte) []byte {
+	if l := decodeFrame(data).Layer(layers.LayerTypeIPv4); l != nil {
+		return l.(*layers.IPv4).Payload
+	}
+	return nil
+}
+
+// ipSrcAndTTL returns the packet's source IP and TTL (hop limit), or "" and 0
+// when there is none. The source is the outermost network layer's, which is
+// what the parsers report (srcAddrs uses pkt.NetworkLayer()); the TTL is the
+// first IPv4 layer's, else the first IPv6 layer's.
+//
+// TODO(tunnel): for a frame that carries IPv4 inside IPv6 or inside IPv4, the
+// parsers that read the IPv4 layer's payload (OSPF, EIGRP, VRRP) still report
+// the OUTER source. The oracle follows the parser here so the fuzzer does not
+// flag it; see TestTunnelledFramesSource (tunnel_test.go) for what happens.
+func ipSrcAndTTL(data []byte) (string, uint8) {
+	pkt := decodeFrame(data)
+	src := ""
+	if n := pkt.NetworkLayer(); n != nil {
+		src = n.NetworkFlow().Src().String()
+	}
+	if l := pkt.Layer(layers.LayerTypeIPv4); l != nil {
+		return src, l.(*layers.IPv4).TTL
+	}
+	if l := pkt.Layer(layers.LayerTypeIPv6); l != nil {
+		return src, l.(*layers.IPv6).HopLimit
+	}
+	return src, 0
+}
+
+// isIPText reports whether v parses as an IP address (IPv4 only when v4).
+func isIPText(v string, v4 bool) bool {
+	ip := net.ParseIP(v)
+	return ip != nil && (!v4 || (ip.To4() != nil && !strings.Contains(v, ":")))
+}
+
+// isCanonicalPrefix reports whether v is an IPv4 "a.b.c.d/len" prefix whose
+// address is the network address (no host bits) and len is 1..32.
+func isCanonicalPrefix(v string) bool {
+	ip, n, err := net.ParseCIDR(v)
+	if err != nil || ip.To4() == nil {
+		return false
+	}
+	ones, _ := n.Mask.Size()
+	return ones >= 1 && ip.Equal(n.IP) && n.String() == v
+}
+
+// secretRuns returns the maximal runs of at least four printable ASCII bytes
+// in b that contain a punctuation byte no event template uses. Only such runs
+// are treated as key material, so a key made of digits, dots or words cannot
+// coincide with text the parser legitimately writes (an address, "none").
+func secretRuns(b []byte) []string {
+	var runs []string
+	start := -1
+	flush := func(end int) {
+		if start >= 0 && end-start >= 4 && bytes.ContainsAny(b[start:end], "!@#$%^&*+=[]{}<>?|~;'\"`_\\") {
+			runs = append(runs, string(b[start:end]))
+		}
+		start = -1
+	}
+	for i, c := range b {
+		if c >= 0x20 && c < 0x7f {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		flush(i)
+	}
+	flush(len(b))
+	return runs
+}
+
+// checkNoSecret asserts that no text field of the event contains a secret run
+// of b (except runs also found in legit): the OSPF/RIP cleartext key and the EIGRP/VTP digest are documented as
+// never read, copied or retained.
+func checkNoSecret(t *testing.T, name string, ev *model.Event, b []byte, legit ...[]byte) {
+	t.Helper()
+	text := strings.Join([]string{ev.Hostname, ev.Service, ev.Device, ev.Domain, ev.Role, ev.OSHint,
+		ev.Query, ev.VTPDomain, ev.VTPUpdater, ev.STPRoot, ev.NetDomain, ev.Summary,
+		strings.Join(ev.Routes, " "), strings.Join(ev.Routers, " ")}, "\x00")
+	for _, run := range secretRuns(b) {
+		if len(legit) > 0 && bytes.Contains(legit[0], []byte(run)) {
+			continue // the same text is also a field the parser reads
+		}
+		if strings.Contains(text, run) {
+			t.Errorf("%s: the event retains authentication bytes %q: %+v", name, run, ev)
+		}
+	}
+}
+
+// routingShape reports whether a Service label has the exact form the report
+// turns into a routing-authentication finding ("ospf-area-<ipv4>/auth-<a>",
+// "eigrp-as-<n>/auth-<a>", "rip-v<n>/auth-<a>"). Services are pooled per
+// host whatever protocol reported them, so only OSPF, EIGRP and RIP may emit
+// one (see report.routingService).
+func routingShape(svc string) bool {
+	head, auth, ok := strings.Cut(svc, "/auth-")
+	if !ok {
+		return false
+	}
+	switch auth {
+	case "none", "simple", "crypto", "md5", "sha256", "unknown":
+	default:
+		return false
+	}
+	return strings.HasPrefix(head, "ospf-area-") || strings.HasPrefix(head, "eigrp-as-") || strings.HasPrefix(head, "rip-v")
+}
+
+// checkEventCommon asserts what every parser guarantees on a matched frame,
+// from the Event and Frame contracts and the model documentation: protocol,
+// iface and time come from the parser and frame; addresses are real IPs (the
+// sensor checks SrcIP and MgmtIP against the ROE scope and an unparsable one
+// is dropped, while the others end up in the report as network facts); MACs
+// are hex octets; the network-wide fields are only set by their own protocols.
+func checkEventCommon(t *testing.T, name string, p sensor.Parser, data []byte, ev *model.Event) {
+	t.Helper()
 	if ev == nil {
-		t.Fatalf("%T returned ok=true with a nil event", p)
+		t.Fatalf("%s: ok=true with a nil event", name)
 	}
 	if ev.Protocol != p.Protocol() {
-		t.Errorf("%T: event Protocol = %q, want %q", p, ev.Protocol, p.Protocol())
+		t.Errorf("%s: event Protocol = %q, want %q", name, ev.Protocol, p.Protocol())
 	}
-	// Address fields are empty or a real IP. The sensor checks SrcIP and
-	// MgmtIP against the ROE scope (an unparsable one is dropped); the others
-	// end up in the report as network facts.
-	for name, v := range map[string]string{"SrcIP": ev.SrcIP, "MgmtIP": ev.MgmtIP, "WantedIP": ev.WantedIP, "DHCPServer": ev.DHCPServer} {
+	if ev.Iface != "eth0" {
+		t.Errorf("%s: Iface = %q, want the frame's eth0", name, ev.Iface)
+	}
+	if !ev.Timestamp.Equal(fuzzTime) {
+		t.Errorf("%s: Timestamp = %v, want the frame's time", name, ev.Timestamp)
+	}
+	if strings.TrimSpace(ev.Summary) == "" {
+		t.Errorf("%s: empty Summary", name)
+	}
+	// Address fields are empty or a real IP.
+	for field, v := range map[string]string{"SrcIP": ev.SrcIP, "MgmtIP": ev.MgmtIP, "WantedIP": ev.WantedIP, "DHCPServer": ev.DHCPServer, "VTPUpdater": ev.VTPUpdater} {
 		if v != "" && net.ParseIP(v) == nil {
-			t.Errorf("%T: %s = %q is not an IP address", p, name, v)
+			t.Errorf("%s: %s = %q is not an IP address", name, field, v)
 		}
+	}
+	for field, vs := range map[string][]string{"Routers": ev.Routers, "Resolvers": ev.Resolvers} {
+		for _, v := range vs {
+			if net.ParseIP(v) == nil {
+				t.Errorf("%s: %s entry %q is not an IP address", name, field, v)
+			}
+		}
+	}
+	for _, v := range ev.Routes {
+		if !isCanonicalPrefix(v) {
+			t.Errorf("%s: route %q is not a canonical IPv4 prefix", name, v)
+		}
+	}
+	// A MAC is colon-separated lower-case hex octets; every parser but DHCP
+	// (whose hardware address has the client's own length) reports six.
+	if ev.SrcMAC != "" {
+		re := mac6Re
+		if name == "dhcp" {
+			re = macRe
+		}
+		if !re.MatchString(ev.SrcMAC) {
+			t.Errorf("%s: SrcMAC = %q is not a MAC address", name, ev.SrcMAC)
+		}
+	}
+	switch ev.Role {
+	case "", "network-device", "dc", "server", "workstation", "phone", "wifi-ap":
+	default:
+		t.Errorf("%s: Role = %q is not a documented role", name, ev.Role)
+	}
+	// Network-wide and protocol-specific fields belong to their protocol.
+	owner := func(field string, set bool, owners ...string) {
+		if !set {
+			return
+		}
+		for _, o := range owners {
+			if name == o {
+				return
+			}
+		}
+		t.Errorf("%s: sets %s, which only %v report", name, field, owners)
+	}
+	owner("VLAN", ev.VLAN != 0, "cdp", "lldp")
+	owner("VLANs", len(ev.VLANs) > 0, "vtp")
+	owner("VTPDomain", ev.VTPDomain != "", "vtp")
+	owner("VTPUpdater", ev.VTPUpdater != "", "vtp")
+	owner("Routers", len(ev.Routers) > 0, "hsrp", "vrrp", "dhcp")
+	owner("Routes", len(ev.Routes) > 0, "rip")
+	owner("Resolvers", len(ev.Resolvers) > 0, "dhcp")
+	owner("NetDomain", ev.NetDomain != "", "dhcp")
+	owner("DHCPServer", ev.DHCPServer != "", "dhcp")
+	owner("STPRoot", ev.STPRoot != "", "stp")
+	owner("MgmtIP", ev.MgmtIP != "", "cdp", "lldp")
+	owner("WantedIP", ev.WantedIP != "", "arp")
+	owner("Query", ev.Query != "", "llmnr", "nbtns", "mdns")
+	owner("Domain", ev.Domain != "", "nbtns", "browser")
+	// A routing or DTP service label drives a finding: no other protocol may
+	// emit that shape.
+	if routingShape(ev.Service) && name != "ospf" && name != "eigrp" && name != "rip" {
+		t.Errorf("%s: Service %q has the shape of a routing-authentication label", name, ev.Service)
+	}
+	if dtpLabelRe.MatchString(ev.Service) && name != "dtp" {
+		t.Errorf("%s: Service %q has the shape of a DTP label", name, ev.Service)
+	}
+	// Only NBT-NS and Browser broadcast with the host's own default TTL and
+	// pass it on; every other parser leaves it zero (see srcAddrs).
+	wantTTL := uint8(0)
+	if name == "nbtns" || name == "browser" {
+		_, wantTTL = ipSrcAndTTL(data)
+	}
+	if ev.TTL != wantTTL {
+		t.Errorf("%s: TTL = %d, want %d", name, ev.TTL, wantTTL)
+	}
+}
+
+// checkParse runs one frame through a parser and asserts the invariants that
+// hold for every input: Parse never modifies the frame; a rejected frame
+// yields no event; and the same bytes yield the same event. An accepted frame
+// is then checked against the protocol's own documented properties. It
+// reports whether the frame was accepted.
+func checkParse(t *testing.T, c fuzzCase, data []byte) bool {
+	t.Helper()
+	orig := bytes.Clone(data)
+	work := bytes.Clone(data)
+	ev, ok := c.parser.Parse(sensor.Frame{Iface: "eth0", Time: fuzzTime, Data: work})
+	if !bytes.Equal(work, orig) {
+		t.Fatalf("%s: Parse modified the frame it was given", c.name)
+	}
+	if !ok {
+		if ev != nil {
+			t.Fatalf("%s: ok=false with a non-nil event %+v", c.name, ev)
+		}
+		return false
+	}
+	// Determinism: a second parse of the same bytes gives an equal event.
+	ev2, ok2 := c.parser.Parse(sensor.Frame{Iface: "eth0", Time: fuzzTime, Data: bytes.Clone(orig)})
+	if !ok2 || !reflect.DeepEqual(ev, ev2) {
+		t.Fatalf("%s: parsing the same frame twice differs:\n first  %+v\n second %+v (ok=%v)", c.name, ev, ev2, ok2)
+	}
+	checkEventCommon(t, c.name, c.parser, orig, ev)
+	if prop := fuzzProps[c.name]; prop != nil {
+		prop(t, orig, ev)
+	}
+	return true
+}
+
+// fuzzProps holds the per-parser properties, each taken from what the parser
+// documents or the protocol requires, not from its control flow.
+var fuzzProps = map[string]func(t *testing.T, data []byte, ev *model.Event){
+	"arp":     propARP,
+	"mdns":    propMDNS,
+	"llmnr":   propLLMNR,
+	"nbtns":   propNBTNS,
+	"dhcp":    propDHCP,
+	"browser": propBrowser,
+	"ssdp":    propSSDP,
+	"wsd":     propWSD,
+	"lldp":    propLLDP,
+	"cdp":     propCDP,
+	"hsrp":    propHSRP,
+	"vrrp":    propVRRP,
+	"stp":     propSTP,
+	"ospf":    propOSPF,
+	"eigrp":   propEIGRP,
+	"mndp":    propMNDP,
+	"rip":     propRIP,
+	"dtp":     propDTP,
+	"vtp":     propVTP,
+}
+
+// arpName reports whether name lies under the ".arpa" reverse-mapping tree.
+func arpName(name string) bool {
+	s := strings.ToLower(strings.TrimSuffix(name, "."))
+	return s == "arpa" || strings.HasSuffix(s, ".arpa")
+}
+
+// netbiosName reports whether v could be a NetBIOS name: at most 15 bytes,
+// with the space/NUL padding trimmed.
+func netbiosName(v string) bool {
+	return len(v) <= 15 && v == strings.TrimRight(v, " \x00")
+}
+
+func propARP(t *testing.T, data []byte, ev *model.Event) {
+	// Only ARP for IPv4 names a host; a probe from 0.0.0.0 names none.
+	if !isIPText(ev.SrcIP, true) || ev.SrcIP == "0.0.0.0" || ev.SrcMAC == "" {
+		t.Errorf("arp: SrcIP %q / SrcMAC %q is no host identity", ev.SrcIP, ev.SrcMAC)
+	}
+	// A who-has target is an IPv4 other than the sender (a gratuitous ARP asks
+	// for itself and names no wanted host), and only a request names one.
+	if ev.WantedIP != "" {
+		if !isIPText(ev.WantedIP, true) || ev.WantedIP == "0.0.0.0" || ev.WantedIP == ev.SrcIP {
+			t.Errorf("arp: WantedIP %q is not a who-has target", ev.WantedIP)
+		}
+		if l := decodeFrame(data).Layer(layers.LayerTypeARP); l == nil || l.(*layers.ARP).Operation == layers.ARPReply {
+			t.Errorf("arp: a reply (or non-ARP frame) names wanted IP %q", ev.WantedIP)
+		}
+	}
+}
+
+// dhcpMessageType returns the first message type (1..8, RFC 2132 option 53:
+// DISCOVER..INFORM) a one-byte option 53 carries, or 0.
+func dhcpMessageType(d *layers.DHCPv4) byte {
+	for _, o := range d.Options {
+		if o.Type == layers.DHCPOptMessageType && len(o.Data) == 1 && o.Data[0] >= 1 && o.Data[0] <= 8 {
+			return o.Data[0]
+		}
+	}
+	return 0
+}
+
+func propMDNS(t *testing.T, data []byte, ev *model.Event) {
+	var dns layers.DNS
+	if !safeDecodeDNS(&dns, udpPayload(data)) {
+		t.Fatal("mdns: event for a payload that is not DNS")
+	}
+	if ev.Service != "" && !serviceRe.MatchString(ev.Service) {
+		t.Errorf("mdns: Service = %q is not a service label (no '/', lower-case)", ev.Service)
+	}
+	if ev.Device != strings.TrimSpace(ev.Device) {
+		t.Errorf("mdns: Device = %q is untrimmed", ev.Device)
+	}
+	if !dns.QR {
+		// A query's names are what the sender LOOKS FOR, never its own.
+		if ev.Hostname != "" || ev.Service != "" || ev.Device != "" {
+			t.Errorf("mdns: a query is attributed host/service/device: %+v", ev)
+		}
+		if strings.HasPrefix(ev.Query, "_") {
+			t.Errorf("mdns: Query = %q is a service browse, not a host lookup", ev.Query)
+		}
+		return
+	}
+	if ev.Query != "" {
+		t.Errorf("mdns: a response carries Query %q", ev.Query)
+	}
+}
+func propLLMNR(t *testing.T, data []byte, ev *model.Event) {
+	var dns layers.DNS
+	if !safeDecodeDNS(&dns, udpPayload(data)) {
+		t.Fatal("llmnr: event for a payload that is not DNS")
+	}
+	// A ".arpa" name is never a hostname nor a looked-up name.
+	if arpName(ev.Hostname) || arpName(ev.Query) {
+		t.Errorf("llmnr: Hostname %q / Query %q is a reverse name", ev.Hostname, ev.Query)
+	}
+	if dns.QR {
+		if ev.Query != "" {
+			t.Errorf("llmnr: a response carries Query %q", ev.Query)
+		}
+		if ev.Hostname != "" && len(dns.Answers) == 0 {
+			t.Errorf("llmnr: Hostname %q from a response without answers", ev.Hostname)
+		}
+		return
+	}
+	// A query names what the sender looks for, never itself.
+	if ev.Hostname != "" {
+		t.Errorf("llmnr: a query is attributed Hostname %q", ev.Hostname)
+	}
+	switch {
+	case len(dns.Questions) == 0:
+		if ev.Query != "" || ev.Summary != "llmnr" {
+			t.Errorf("llmnr: no question but Query %q Summary %q", ev.Query, ev.Summary)
+		}
+	case arpName(string(dns.Questions[0].Name)):
+		if ev.Query != "" {
+			t.Errorf("llmnr: a reverse query names poisoning candidate %q", ev.Query)
+		}
+	default:
+		if ev.Query != string(dns.Questions[0].Name) {
+			t.Errorf("llmnr: Query = %q, want the first question %q", ev.Query, dns.Questions[0].Name)
+		}
+	}
+}
+
+func propNBTNS(t *testing.T, data []byte, ev *model.Event) {
+	p := udpPayload(data)
+	if len(p) < 13 {
+		t.Fatalf("nbtns: event for a %d-byte payload", len(p))
+	}
+	flags := uint16(p[2])<<8 | uint16(p[3])
+	response, opcode := flags&0x8000 != 0, (flags>>11)&0xf
+	for field, v := range map[string]string{"Hostname": ev.Hostname, "Domain": ev.Domain, "Query": ev.Query} {
+		if !netbiosName(v) {
+			t.Errorf("nbtns: %s = %q is not a NetBIOS name (15 bytes, unpadded)", field, v)
+		}
+	}
+	// A release gives the name up: it is neither held nor looked up.
+	if opcode == 6 && (ev.Hostname != "" || ev.Domain != "" || ev.Query != "" || ev.Service != "" || ev.Role != "") {
+		t.Errorf("nbtns: a name release attributes names: %+v", ev)
+	}
+	if ev.Query != "" {
+		// A lookup names the host being looked for, not the sender.
+		if response || opcode == 5 || opcode == 6 || opcode == 8 || opcode == 9 || opcode == 15 {
+			t.Errorf("nbtns: Query %q from a response/registration (flags %#04x)", ev.Query, flags)
+		}
+		if ev.Hostname != "" || ev.Domain != "" || ev.Service != "" || ev.Role != "" {
+			t.Errorf("nbtns: a query is attributed to the sender: %+v", ev)
+		}
+	}
+	// The host's own name and its service label come together: "NAME<xx>".
+	if ev.Hostname != "" && ev.Service == "" {
+		t.Errorf("nbtns: Hostname %q without its service label", ev.Hostname)
+	}
+	if ev.Service != "" && (!nbLabelTail.MatchString(ev.Service) || ev.Service[:len(ev.Service)-4] != ev.Hostname) {
+		t.Errorf("nbtns: Service %q is not %q<xx>", ev.Service, ev.Hostname)
+	}
+	if ev.Hostname != "" && ev.Domain != "" {
+		t.Errorf("nbtns: one name is both host %q and domain %q", ev.Hostname, ev.Domain)
+	}
+	switch ev.Role {
+	case "", "server", "dc":
+	default:
+		t.Errorf("nbtns: Role = %q", ev.Role)
+	}
+	if ev.Role == "dc" && ev.Hostname != "" {
+		t.Errorf("nbtns: a domain controller announcement names host %q", ev.Hostname)
+	}
+	if !strings.HasPrefix(ev.Summary, "nbt-ns ") {
+		t.Errorf("nbtns: Summary = %q", ev.Summary)
+	}
+}
+
+func propDHCP(t *testing.T, data []byte, ev *model.Event) {
+	var d layers.DHCPv4
+	if !safeDecodeDHCP(&d, udpPayload(data)) {
+		t.Fatal("dhcp: event for a payload that is not DHCP")
+	}
+	code := dhcpMessageType(&d)
+	// Gateway, DNS, domain and server are authoritative only in a server
+	// reply: a client BOOTREQUEST claiming OFFER/ACK, or any client message,
+	// must not inject them.
+	if len(ev.Routers)+len(ev.Resolvers) > 0 || ev.NetDomain != "" || ev.DHCPServer != "" {
+		if d.Operation != layers.DHCPOpReply || (code != 2 && code != 5) {
+			t.Errorf("dhcp: infrastructure %v %v %q %q from op=%v type=%d", ev.Routers, ev.Resolvers, ev.NetDomain, ev.DHCPServer, d.Operation, code)
+		}
+	}
+	for _, v := range append(append([]string{}, ev.Routers...), ev.Resolvers...) {
+		if !isIPText(v, true) {
+			t.Errorf("dhcp: %q is not an IPv4 address (options hold 4-byte addresses)", v)
+		}
+	}
+	if ev.DHCPServer != "" && !isIPText(ev.DHCPServer, true) {
+		t.Errorf("dhcp: DHCPServer %q is not IPv4", ev.DHCPServer)
+	}
+	// An address from yiaddr (the client has none of its own) comes only from
+	// a server reply, and never from an OFFER the client may still decline.
+	if ev.SrcIP != "" && d.ClientIP.IsUnspecified() && (d.Operation != layers.DHCPOpReply || code == 2) {
+		t.Errorf("dhcp: SrcIP %q from yiaddr of op=%v type=%d", ev.SrcIP, d.Operation, code)
+	}
+	if ev.SrcIP == "" && ev.SrcMAC == "" {
+		t.Errorf("dhcp: event without a MAC or an IP")
+	}
+}
+func propBrowser(t *testing.T, data []byte, ev *model.Event) {
+	p := udpPayload(data)
+	if len(p) < 15 || p[0] < 0x10 || p[0] > 0x12 {
+		t.Fatalf("browser: event for a non-datagram payload (%d bytes)", len(p))
+	}
+	if !netbiosName(ev.Hostname) {
+		t.Errorf("browser: Hostname = %q is not a NetBIOS name", ev.Hostname)
+	}
+	// The announced domain is a NetBIOS name or the 16-byte ServerName field.
+	if len(ev.Domain) > 16 {
+		t.Errorf("browser: Domain = %q is longer than the 16-byte field", ev.Domain)
+	}
+	switch ev.Role {
+	case "", "dc", "server", "workstation":
+	default:
+		t.Errorf("browser: Role = %q", ev.Role)
+	}
+	// A Browser announcement is by definition Windows.
+	if ev.OSHint != "" && !strings.HasPrefix(ev.OSHint, "Windows") {
+		t.Errorf("browser: OSHint = %q is not a Windows version", ev.OSHint)
+	}
+	if !strings.HasPrefix(ev.Summary, "browser") {
+		t.Errorf("browser: Summary = %q", ev.Summary)
+	}
+}
+
+func propSSDP(t *testing.T, data []byte, ev *model.Event) {
+	payload := string(udpPayload(data))
+	var want string
+	switch {
+	case strings.HasPrefix(payload, "NOTIFY"):
+		want = "ssdp notify"
+	case strings.HasPrefix(payload, "HTTP/"):
+		want = "ssdp response"
+	case strings.HasPrefix(payload, "M-SEARCH"):
+		want = "ssdp m-search"
+		// An M-SEARCH request's ST is what the sender looks for, not offers.
+		if ev.Service != "" {
+			t.Errorf("ssdp: an M-SEARCH is recorded as service %q", ev.Service)
+		}
+	default:
+		t.Fatalf("ssdp: event for payload %q", payload)
+	}
+	if !strings.HasPrefix(ev.Summary, want) {
+		t.Errorf("ssdp: Summary = %q, want prefix %q", ev.Summary, want)
+	}
+	switch ev.Service {
+	case "", "dlna-mediaserver", "dlna-renderer", "igd-router", "printer", "upnp":
+	default:
+		t.Errorf("ssdp: Service = %q", ev.Service)
+	}
+}
+
+func propWSD(t *testing.T, data []byte, ev *model.Event) {
+	if !strings.Contains(strings.ToLower(string(udpPayload(data))), "envelope") {
+		t.Error("wsd: event for a payload without a SOAP envelope")
+	}
+	if !strings.HasPrefix(ev.Summary, "wsd") {
+		t.Errorf("wsd: Summary = %q", ev.Summary)
+	}
+	switch ev.Service {
+	case "", "printer", "scanner", "camera", "wsd-computer", "wsd-device":
+	default:
+		t.Errorf("wsd: Service = %q", ev.Service)
+	}
+}
+
+func propLLDP(t *testing.T, data []byte, ev *model.Event) {
+	// The management address is MgmtIP, never SrcIP.
+	if ev.SrcIP != "" {
+		t.Errorf("lldp: SrcIP = %q (management address belongs in MgmtIP)", ev.SrcIP)
+	}
+	if !strings.HasPrefix(ev.Summary, "lldp") {
+		t.Errorf("lldp: Summary = %q", ev.Summary)
+	}
+	switch ev.Role {
+	case "", "network-device", "wifi-ap", "phone", "workstation":
+	default:
+		t.Errorf("lldp: Role = %q", ev.Role)
+	}
+	if ev.SrcMAC == "" && ev.MgmtIP == "" && ev.Hostname == "" {
+		t.Error("lldp: event with no identity")
+	}
+}
+
+func propCDP(t *testing.T, data []byte, ev *model.Event) {
+	if ev.SrcIP != "" {
+		t.Errorf("cdp: SrcIP = %q (management address belongs in MgmtIP)", ev.SrcIP)
+	}
+	if ev.MgmtIP != "" && !isIPText(ev.MgmtIP, true) {
+		t.Errorf("cdp: MgmtIP = %q is not IPv4", ev.MgmtIP)
+	}
+	if !strings.HasPrefix(ev.Summary, "cdp") {
+		t.Errorf("cdp: Summary = %q", ev.Summary)
+	}
+	if ev.Device != strings.TrimSpace(ev.Device) {
+		t.Errorf("cdp: Device = %q is untrimmed", ev.Device)
+	}
+	switch ev.Role {
+	case "", "network-device", "phone", "workstation":
+	default:
+		t.Errorf("cdp: Role = %q", ev.Role)
+	}
+}
+
+func checkFHRP(t *testing.T, name string, data []byte, ev *model.Event) {
+	t.Helper()
+	if ev.Role != "network-device" || len(ev.Routers) == 0 {
+		t.Fatalf("%s: Role %q Routers %v", name, ev.Role, ev.Routers)
+	}
+	for _, r := range ev.Routers {
+		if !isIPText(r, true) || r == "0.0.0.0" {
+			t.Errorf("%s: router %q is not a usable virtual IPv4", name, r)
+		}
+	}
+	if !strings.HasPrefix(ev.Summary, name) {
+		t.Errorf("%s: Summary = %q", name, ev.Summary)
+	}
+	if _, virtual := fingerprint.FHRPVirtual(ev.SrcMAC); virtual {
+		if ev.SrcIP != ev.Routers[0] {
+			t.Errorf("%s: virtual-MAC hello attributed to %q, want the virtual IP %q", name, ev.SrcIP, ev.Routers[0])
+		}
+		// The real source address is not kept anywhere, summary included.
+		real, _ := ipSrcAndTTL(data)
+		for _, w := range strings.FieldsFunc(ev.Summary, func(r rune) bool {
+			return !(r >= '0' && r <= '9' || r == '.' || r == ':' || r >= 'a' && r <= 'f')
+		}) {
+			if real != "" && w == real && real != ev.Routers[0] {
+				t.Errorf("%s: Summary %q leaks the real source %q", name, ev.Summary, real)
+			}
+		}
+	}
+}
+func propHSRP(t *testing.T, data []byte, ev *model.Event) {
+	checkFHRP(t, "hsrp", data, ev)
+	// HSRPv1 is a fixed PDU of at least 20 bytes: version 0, the virtual IP
+	// in its last four bytes.
+	p := udpPayload(data)
+	if len(ev.Routers) != 1 || len(p) < 20 || p[0] != 0 || net.IP(p[16:20]).String() != ev.Routers[0] {
+		t.Errorf("hsrp: Routers %v do not match the PDU's virtual IP", ev.Routers)
+	}
+}
+
+func propVRRP(t *testing.T, data []byte, ev *model.Event) {
+	checkFHRP(t, "vrrp", data, ev)
+	// Only IPv4 VRRP is parsed.
+	if !decodeFrameHas(data, layers.LayerTypeIPv4) || (ev.SrcIP != "" && !isIPText(ev.SrcIP, true)) {
+		t.Errorf("vrrp: event for a non-IPv4 advertisement (SrcIP %q)", ev.SrcIP)
+	}
+}
+
+func decodeFrameHas(data []byte, lt gopacket.LayerType) bool {
+	return decodeFrame(data).Layer(lt) != nil
+}
+
+func propSTP(t *testing.T, data []byte, ev *model.Event) {
+	m := stpRootRe.FindStringSubmatch(ev.STPRoot)
+	if m == nil {
+		t.Fatalf("stp: STPRoot = %q", ev.STPRoot)
+	}
+	if m[1] == "00:00:00:00:00:00" {
+		t.Errorf("stp: all-zero root bridge reported")
+	}
+	if !strings.HasPrefix(ev.Summary, "stp") || ev.Role != "network-device" || ev.SrcIP != "" {
+		t.Errorf("stp: Summary %q Role %q SrcIP %q", ev.Summary, ev.Role, ev.SrcIP)
+	}
+}
+
+func propOSPF(t *testing.T, data []byte, ev *model.Event) {
+	b := ipv4Payload(data)
+	if len(b) < 24 || b[0] != 2 || b[1] != 1 {
+		t.Fatalf("ospf: event for a non-Hello payload (%d bytes)", len(b))
+	}
+	src, _ := ipSrcAndTTL(data)
+	if ev.SrcIP != src {
+		t.Errorf("ospf: SrcIP = %q, packet source %q", ev.SrcIP, src)
+	}
+	// The label the report turns into a finding: area is a canonical IPv4.
+	m := ospfSvcRe.FindStringSubmatch(ev.Service)
+	if m == nil || net.ParseIP(m[1]).To4() == nil || net.ParseIP(m[1]).String() != m[1] {
+		t.Errorf("ospf: Service = %q", ev.Service)
+	}
+	if !strings.HasPrefix(ev.Summary, "ospf") {
+		t.Errorf("ospf: Summary = %q", ev.Summary)
+	}
+	// Only the authentication TYPE is recorded, never the 8 key bytes.
+	checkNoSecret(t, "ospf", ev, b[16:24])
+}
+
+func propEIGRP(t *testing.T, data []byte, ev *model.Event) {
+	b := ipv4Payload(data)
+	if len(b) < 20 || b[0] != 2 || b[1] != 5 {
+		t.Fatalf("eigrp: event for a non-Hello payload (%d bytes)", len(b))
+	}
+	src, _ := ipSrcAndTTL(data)
+	if ev.SrcIP != src {
+		t.Errorf("eigrp: SrcIP = %q, packet source %q", ev.SrcIP, src)
+	}
+	m := eigrpSvcRe.FindStringSubmatch(ev.Service)
+	if m == nil {
+		t.Errorf("eigrp: Service = %q", ev.Service)
+	} else if asn, err := strconv.ParseUint(m[1], 10, 16); err != nil || strconv.FormatUint(asn, 10) != m[1] {
+		t.Errorf("eigrp: Service = %q has a non-canonical AS", ev.Service)
+	}
+	if !strings.HasPrefix(ev.Summary, "eigrp") {
+		t.Errorf("eigrp: Summary = %q", ev.Summary)
+	}
+	// The TLVs carry the key ID and digest, which must never be retained.
+	checkNoSecret(t, "eigrp", ev, b[20:])
+}
+
+func propMNDP(t *testing.T, data []byte, ev *model.Event) {
+	// An announcement leaks at least one identifying field; a bare 4-byte
+	// request is a query.
+	if ev.Hostname == "" && ev.Device == "" && ev.OSHint == "" {
+		t.Error("mndp: announcement with no identity")
+	}
+	if p := udpPayload(data); len(p) == 4 {
+		t.Error("mndp: event for a bare 4-byte request")
+	}
+	if ev.OSHint != "" && !strings.HasPrefix(ev.OSHint, "RouterOS ") {
+		t.Errorf("mndp: OSHint = %q", ev.OSHint)
+	}
+	// The service label is the version's first token; no version, no label.
+	if ev.Service != "" && (ev.OSHint == "" || !strings.HasPrefix(ev.Service, "routeros-")) {
+		t.Errorf("mndp: Service = %q with OSHint %q", ev.Service, ev.OSHint)
+	}
+	if !strings.HasPrefix(ev.Summary, "mndp") || ev.Role != "network-device" {
+		t.Errorf("mndp: Summary %q Role %q", ev.Summary, ev.Role)
+	}
+}
+
+func propRIP(t *testing.T, data []byte, ev *model.Event) {
+	p := udpPayload(data)
+	if len(p) < 4 || p[0] != 2 || (p[1] != 1 && p[1] != 2) {
+		t.Fatalf("rip: event for a non-response payload % x", p[:min(4, len(p))])
+	}
+	ver := int(p[1])
+	m := ripSvcRe.FindStringSubmatch(ev.Service)
+	if m == nil || m[1] != strconv.Itoa(ver) {
+		t.Fatalf("rip: Service = %q for a v%d response", ev.Service, ver)
+	}
+	// Only v2 carries an authentication entry.
+	if ver == 1 && m[2] != "none" {
+		t.Errorf("rip: v1 response with auth %q", m[2])
+	}
+	// At most 25 entries per packet; the prefixes are distinct, sorted by
+	// address then length, and never the default route (reported apart).
+	if len(ev.Routes) > 25 {
+		t.Errorf("rip: %d routes from one packet (maximum 25)", len(ev.Routes))
+	}
+	type key struct {
+		addr uint32
+		plen int
+	}
+	var prev *key
+	for _, r := range ev.Routes {
+		ip, n, err := net.ParseCIDR(r)
+		if err != nil {
+			t.Errorf("rip: route %q", r)
+			continue
+		}
+		ones, _ := n.Mask.Size()
+		k := key{uint32(ip.To4()[0])<<24 | uint32(ip.To4()[1])<<16 | uint32(ip.To4()[2])<<8 | uint32(ip.To4()[3]), ones}
+		if prev != nil && (k.addr < prev.addr || (k.addr == prev.addr && k.plen <= prev.plen)) {
+			t.Errorf("rip: routes %v are not strictly sorted/unique", ev.Routes)
+			break
+		}
+		prev = &k
+	}
+	if !strings.HasPrefix(ev.Summary, "rip") {
+		t.Errorf("rip: Summary = %q", ev.Summary)
+	}
+	// A v2 simple-auth entry carries a cleartext password: never retained.
+	checkNoSecret(t, "rip", ev, p[4:])
+}
+
+func propDTP(t *testing.T, data []byte, ev *model.Event) {
+	m := dtpLabelRe.FindStringSubmatch(ev.Service)
+	if m == nil {
+		t.Fatalf("dtp: Service = %q", ev.Service)
+	}
+	if !strings.HasPrefix(ev.Summary, "dtp") {
+		t.Errorf("dtp: Summary = %q", ev.Summary)
+	}
+	// The VTP domain copied into the summary is capped at 64 bytes: the whole
+	// summary is the fixed text, that domain and a "type 0xNN" tail.
+	if limit := len("dtp, mode nonegotiate, access") + len(", vtp domain ") + 64 + len(", type 0x00"); len(ev.Summary) > limit {
+		t.Errorf("dtp: %d-byte Summary exceeds the %d bytes the domain cap allows", len(ev.Summary), limit)
+	}
+	if ev.SrcIP != "" || ev.Role != "network-device" {
+		t.Errorf("dtp: SrcIP %q Role %q", ev.SrcIP, ev.Role)
+	}
+}
+
+func propVTP(t *testing.T, data []byte, ev *model.Event) {
+	m := vtpSvcRe.FindStringSubmatch(ev.Service)
+	if m == nil || !strings.HasPrefix(ev.Summary, "vtp v") {
+		t.Fatalf("vtp: Service %q Summary %q", ev.Service, ev.Summary)
+	}
+	if ev.SrcIP != "" || ev.Role != "network-device" {
+		t.Errorf("vtp: SrcIP %q Role %q", ev.SrcIP, ev.Role)
+	}
+	// VLAN IDs are 1..4094, distinct and sorted; a Subset has at most 1024
+	// entries to walk.
+	if len(ev.VLANs) > 1024 {
+		t.Errorf("vtp: %d VLANs from one subset", len(ev.VLANs))
+	}
+	for i, v := range ev.VLANs {
+		if v < 1 || v > 4094 || (i > 0 && v <= ev.VLANs[i-1]) {
+			t.Errorf("vtp: VLANs %v are not distinct, sorted IDs in 1..4094", ev.VLANs)
+			break
+		}
+	}
+	// The Summary's 16-byte MD5 digest (after the 12-byte timestamp) is never
+	// read or copied. Runs also found in the header fields the parser does
+	// read are not counted.
+	if l := decodeFrame(data).Layer(layers.LayerTypeSNAP); l != nil {
+		if p := l.(*layers.SNAP).Payload; len(p) >= 72 && p[1] == 1 && p[0] != 3 {
+			checkNoSecret(t, "vtp", ev, p[56:72], p[:56])
+		}
+	}
+	// A v3 Summary/Subset is not decoded: a minimal event only.
+	if m[1] == "3" && (len(ev.VLANs) > 0 || ev.VTPDomain != "" || ev.VTPUpdater != "") {
+		t.Errorf("vtp: v3 event decodes fields: %+v", ev)
+	}
+	// The domain line is "<name> (revision N)" with a printable-ASCII name of
+	// at most 32 bytes; the updater is only reported as part of it.
+	if ev.VTPDomain == "" {
+		if ev.VTPUpdater != "" {
+			t.Errorf("vtp: updater %q without a domain", ev.VTPUpdater)
+		}
+		return
+	}
+	d := vtpDomainRe.FindStringSubmatch(ev.VTPDomain)
+	if d == nil || d[1] == "" || len(d[1]) > 32 {
+		t.Errorf("vtp: VTPDomain = %q", ev.VTPDomain)
 	}
 }
 
@@ -375,22 +1254,19 @@ func fuzzOne(f *testing.F, name string) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		ev, ok := c.parser.Parse(sensor.Frame{Iface: "eth0", Data: data})
-		checkEvent(t, c.parser, ev, ok)
+		checkParse(t, c, data)
 	})
 }
 
 // TestSeedFramesParse proves every seed frame is realistic: its own parser
-// accepts it (Parse returns ok == true) with a protocol-consistent event.
+// accepts it (Parse returns ok == true) with an event that meets the
+// protocol's invariants.
 func TestSeedFramesParse(t *testing.T) {
 	for _, c := range fuzzCases(t) {
 		for i, s := range c.seeds {
-			ev, ok := c.parser.Parse(sensor.Frame{Iface: "eth0", Data: s})
-			if !ok {
+			if !checkParse(t, c, s) {
 				t.Errorf("%s seed #%d not parsed", c.name, i)
-				continue
 			}
-			checkEvent(t, c.parser, ev, ok)
 		}
 	}
 }
