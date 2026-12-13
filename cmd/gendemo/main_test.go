@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -185,5 +187,74 @@ func TestWriteProducesReadablePcap(t *testing.T) {
 	}
 	if n != len(demo.Frames()) {
 		t.Errorf("read %d packets, want %d (all demo frames)", n, len(demo.Frames()))
+	}
+}
+
+// Subprocess harness: with GENDEMO_TEST_MAIN set, the test binary runs the real
+// main() with the arguments in GENDEMO_TEST_ARGS (one per line), so the exit
+// status and the stdout/stderr split can be asserted (main calls os.Exit on
+// failure, so the error path cannot run in-process).
+func TestMainSubprocessHelper(t *testing.T) {
+	args := os.Getenv("GENDEMO_TEST_ARGS")
+	if os.Getenv("GENDEMO_TEST_MAIN") != "gendemo-subprocess" || args == "" {
+		t.Skip("helper for the subprocess tests")
+	}
+	os.Args = append([]string{"gendemo"}, strings.Split(args, "\n")...)
+	main()
+	os.Exit(0) // skip the test framework's PASS trailer on stdout
+}
+
+func runGendemo(t *testing.T, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMainSubprocessHelper$")
+	cmd.Env = append(os.Environ(), "GENDEMO_TEST_MAIN=gendemo-subprocess", "GENDEMO_TEST_ARGS="+strings.Join(args, "\n"))
+	var so, se strings.Builder
+	cmd.Stdout, cmd.Stderr = &so, &se
+	err := cmd.Run()
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return so.String(), se.String(), code
+}
+
+// TestMainWritesGivenPath runs main() in-process with a path argument: it
+// prints "gendemo: wrote <path>" and the file holds the demo capture.
+func TestMainWritesGivenPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "out.pcap")
+	oldArgs, oldOut := os.Args, os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Args, os.Stdout = []string{"gendemo", path}, w
+	func() {
+		defer func() { os.Args, os.Stdout = oldArgs, oldOut }()
+		main()
+	}()
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if want := "gendemo: wrote " + path + "\n"; string(out) != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+	if st, err := os.Stat(path); err != nil || st.Size() == 0 {
+		t.Errorf("output file missing or empty: %v", err)
+	}
+}
+
+// TestMainBadPathExitsOne: a path that cannot be created yields the
+// "gendemo: <error>" message on stderr, nothing on stdout, and exit status 1.
+func TestMainBadPathExitsOne(t *testing.T) {
+	dir := t.TempDir() // a directory cannot be opened for writing as a file
+	stdout, stderr, code := runGendemo(t, dir)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty on failure", stdout)
+	}
+	if !strings.HasPrefix(stderr, "gendemo: ") {
+		t.Errorf("stderr = %q, want a \"gendemo: \" prefix", stderr)
 	}
 }
