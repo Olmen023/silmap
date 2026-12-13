@@ -187,17 +187,23 @@ func TestCSV(t *testing.T) {
 }
 
 // TestCSVFormulaInjection checks that an untrusted hostname that is a
-// spreadsheet formula is neutralized with a leading apostrophe.
+// spreadsheet formula is neutralized with a leading apostrophe, for the ASCII
+// triggers and their full-width forms, while ordinary values are untouched.
 func TestCSVFormulaInjection(t *testing.T) {
-	hosts := []model.Host{
-		{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05", Hostnames: []string{"=cmd|'/c calc'!A1"}},
+	for _, name := range []string{"=cmd|'/c calc'!A1", "＝cmd|'/c calc'!A1", "＋1", "－1", "＠SUM(A1)"} {
+		hosts := []model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05", Hostnames: []string{name}}}
+		var b bytes.Buffer
+		if err := CSV(&b, hosts); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), "'"+name) {
+			t.Errorf("formula hostname %q not neutralized in:\n%s", name, b.String())
+		}
 	}
-	var b bytes.Buffer
-	if err := CSV(&b, hosts); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(b.String(), "'=cmd") {
-		t.Errorf("formula hostname not neutralized in:\n%s", b.String())
+	for _, v := range []string{"ｈｏｓｔ", "a=b"} {
+		if got := csvSafe(v); got != v {
+			t.Errorf("csvSafe(%q) = %q, want it unchanged", v, got)
+		}
 	}
 }
 
