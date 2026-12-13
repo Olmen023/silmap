@@ -43,7 +43,7 @@ type panicParser struct{}
 func (panicParser) Protocol() model.Protocol         { return "panic" }
 func (panicParser) Parse(Frame) (*model.Event, bool) { panic("boom") }
 
-func loadTestROE(t *testing.T) *roe.ROE {
+func loadTestROE(t testing.TB) *roe.ROE {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "roe.json")
 	const content = `{"engagement":"T","operator":"t","interfaces":["eth0"],` +

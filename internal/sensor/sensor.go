@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -195,7 +196,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	ev.Resolvers = s.scopedList(ev.Resolvers)
 	// Free text from the wire can carry an address too: a name query for
 	// "192.168.9.9" or "9.9.168.192.in-addr.arpa", a hostname, a domain.
-	ev.Summary = capText(s.scrubText(model.CleanText(ev.Summary)))
+	ev.Summary = capText(s.scrubStable(model.CleanText(ev.Summary)))
 	// A name, domain or hint that was nothing but an out-of-scope address is
 	// dropped rather than kept as the "[out of scope]" label, which the
 	// correlator would record as a hostname, a queried name or a domain.
@@ -216,11 +217,25 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 // it from the scrub), scrubs it, and returns "" when nothing but an
 // out-of-scope address was left.
 func (s *Sensor) scrubName(v string) string {
-	v = capText(s.scrubText(model.CleanText(v)))
+	v = capText(s.scrubStable(model.CleanText(v)))
 	if strings.TrimSpace(v) == outOfScope {
 		return ""
 	}
 	return v
+}
+
+// scrubStable applies scrubText until the text stops changing: a redaction
+// can split an in-scope address, uncovering an out-of-scope one it held. A
+// text still changing after a few rounds is dropped (fail closed).
+func (s *Sensor) scrubStable(v string) string {
+	for range 8 {
+		next := s.scrubText(v)
+		if next == v {
+			return v
+		}
+		v = next
+	}
+	return outOfScope
 }
 
 // outOfScope replaces an out-of-scope address in free text.
@@ -245,22 +260,34 @@ func capText(v string) string {
 	return ""
 }
 
-// ipLiteral matches candidate addresses in free text, leftmost alternative
-// first: a reverse-lookup name (in-addr.arpa / ip6.arpa), a dotted quad, or an
-// IPv6-looking run of hex digits, dots and colons.
-var ipLiteral = regexp.MustCompile(`(?i:[0-9a-z.]+\.(?:in-addr|ip6)\.arpa)|(?:\d{1,3}\.){3}\d{1,3}|[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*[0-9A-Fa-f]`)
+// arpaLiteral matches a reverse-lookup name (in-addr.arpa / ip6.arpa) and
+// the labels before it.
+var arpaLiteral = regexp.MustCompile(`(?i:[0-9a-z.]+\.(?:in-addr|ip6)\.arpa)`)
 
-// ipv4Literal finds dotted quads inside a candidate that is not an address as
-// a whole ("mgmt:1.2.3.4", "1.2.3.4:80").
-var ipv4Literal = regexp.MustCompile(`(?:\d{1,3}\.){3}\d{1,3}`)
+// ipLiteral matches what scrubText checks once reverse-lookup names are done:
+// one it kept, or a run of address characters.
+var ipLiteral = regexp.MustCompile(`(?i:[0-9a-z.]+\.(?:in-addr|ip6)\.arpa)|[0-9A-Fa-f.:]+`)
+
+// maxIPText is the longest an IP is written ("::ffff:255.255.255.255" and
+// the full IPv6 forms are under it), bounding the search inside a candidate.
+const maxIPText = 45
 
 // scrubText replaces every address in txt that is outside the ROE scope with
 // "[out of scope]". A reverse-lookup name is checked as the address it names,
 // and replaced when it does not decode to one (fail closed). A candidate that
 // does not parse as an IP (a MAC, a time) is kept, minus any out-of-scope
-// dotted quad inside it.
+// address inside it ("mgmt:1.2.3.4", "1.2.3.4:80", "host.2001:db8::1").
 func (s *Sensor) scrubText(txt string) string {
 	out := func(ip net.IP) bool { return ip == nil || !s.roe.InScope(ip) }
+	// Out-of-scope reverse-lookup names first, so a run of address characters
+	// before one cannot take part of it and leave the rest for a later pass.
+	// (A run can still eat into a kept in-scope one: that over-redacts.)
+	txt = arpaLiteral.ReplaceAllStringFunc(txt, func(m string) string {
+		if out(arpaAddr(m)) {
+			return outOfScope
+		}
+		return m
+	})
 	return ipLiteral.ReplaceAllStringFunc(txt, func(m string) string {
 		if strings.HasSuffix(strings.ToLower(m), ".arpa") {
 			if out(arpaAddr(m)) {
@@ -268,19 +295,136 @@ func (s *Sensor) scrubText(txt string) string {
 			}
 			return m
 		}
-		if ip := net.ParseIP(m); ip != nil {
-			if out(ip) {
-				return outOfScope
-			}
-			return m
+		if !strings.ContainsAny(m, ".:") {
+			return m // a word or a number, never an address
 		}
-		return ipv4Literal.ReplaceAllStringFunc(m, func(q string) string {
-			if ip := net.ParseIP(q); ip != nil && out(ip) {
-				return outOfScope
-			}
-			return q
-		})
+		if ip := net.ParseIP(m); ip != nil && !out(ip) {
+			return m // one in-scope address
+		}
+		return scrubInside(m, out)
 	})
+}
+
+// scrubInside replaces the out-of-scope addresses written inside m, a run of
+// address characters that is not an address as a whole. Every substring that
+// parses as an out-of-scope IP, or is a dotted quad with a zero-padded octet
+// (which Go refuses but other tools read, often as octal), is redacted; the
+// one exception is a match strictly inside an in-scope address ("0.0.0.50"
+// in "10.0.0.50"). Overlapping matches redact their union, so an in-scope
+// address cannot hide an out-of-scope one that starts inside it
+// ("10.0.0.58.8.8.8"). Extending a substring stops as soon as it can no
+// longer be an IP, which keeps the scan linear in practice.
+func scrubInside(m string, out func(net.IP) bool) string {
+	var bad, good []span
+	for i := 0; i < len(m); i++ {
+		dots, colons, group, hexLetters := 0, 0, 0, false
+		for j := i + 1; j <= len(m) && j-i <= maxIPText; j++ {
+			switch c := m[j-1]; {
+			case c == '.':
+				dots, group, hexLetters = dots+1, 0, false
+			case c == ':':
+				colons, group, hexLetters = colons+1, 0, false
+			default:
+				group++
+				hexLetters = hexLetters || c > '9'
+			}
+			// An IPv6 group has at most four hex digits; a decimal part of a
+			// dotted quad may be zero-padded to any length ("00000").
+			if dots > 3 || colons > 8 || group > 4 && (colons > 0 || hexLetters) {
+				break // no longer than this can be an IP
+			}
+			if colons < 2 && (colons != 0 || dots != 3) {
+				continue // not shaped like an IPv4 or IPv6 yet
+			}
+			sub := m[i:j]
+			if !ipEdges(sub) {
+				continue
+			}
+			// netip parses without allocating; most candidates fail.
+			if a, err := netip.ParseAddr(sub); err == nil && a.Zone() == "" {
+				if out(net.IP(a.AsSlice())) {
+					bad = append(bad, span{i, j})
+				} else {
+					good = append(good, span{i, j})
+				}
+			} else if colons == 0 && zeroPaddedQuad(sub) {
+				bad = append(bad, span{i, j})
+			}
+		}
+	}
+	redact := make([]bool, len(m))
+	for _, b := range bad {
+		inside := false
+		for _, g := range good {
+			if containedIn(m, b, g) {
+				inside = true
+				break
+			}
+		}
+		if !inside {
+			for k := b.i; k < b.j; k++ {
+				redact[k] = true
+			}
+		}
+	}
+	var sb strings.Builder
+	for k := 0; k < len(m); k++ {
+		if !redact[k] {
+			sb.WriteByte(m[k])
+			continue
+		}
+		if k == 0 || !redact[k-1] {
+			sb.WriteString(outOfScope)
+		}
+	}
+	return sb.String()
+}
+
+// ipEdges reports whether v could be an IP judging by its ends alone: an IP
+// never starts or ends with a dot, and a colon at either end is half of "::".
+func ipEdges(v string) bool {
+	n := len(v)
+	if v[0] == '.' || v[n-1] == '.' {
+		return false
+	}
+	if v[0] == ':' && v[1] != ':' || v[n-1] == ':' && v[n-2] != ':' {
+		return false
+	}
+	return true
+}
+
+type span struct{ i, j int }
+
+// containedIn reports whether the out-of-scope match b lies strictly inside
+// the in-scope address g of m, so it is part of g, not an address of its own.
+// The dotted IPv4 tail of an IPv6 address ("2001:db8::192.168.1.1") is the
+// exception: a reader sees that IPv4 address, so it does not count as inside.
+func containedIn(m string, b, g span) bool {
+	if g.i > b.i || b.j > g.j || g.i == b.i && b.j == g.j {
+		return false
+	}
+	tail := b.j == g.j && b.i > g.i && m[b.i-1] == ':' && !strings.Contains(m[b.i:b.j], ":")
+	return !tail
+}
+
+// zeroPaddedQuad reports whether v is four numeric parts with at least one
+// written with a leading zero ("192.168.001.001", "010.0.0.5",
+// "0300.0250.0001.0001", which inet_aton reads in octal as 192.168.1.1).
+func zeroPaddedQuad(v string) bool {
+	parts := strings.Split(v, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	padded := false
+	for _, p := range parts {
+		if p == "" || strings.Trim(p, "0123456789") != "" {
+			return false
+		}
+		if len(p) > 1 && p[0] == '0' {
+			padded = true
+		}
+	}
+	return padded
 }
 
 // arpaAddr decodes a full reverse-lookup name ("4.3.2.1.in-addr.arpa", or the

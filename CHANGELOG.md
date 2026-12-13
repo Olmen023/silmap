@@ -168,6 +168,23 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **The free-text ROE scrub no longer misses addresses hidden in a run of
+  address characters.** An IPv6 address glued after a dot or hex letters
+  (`host.2001:db8::1`), an out-of-scope address overlapping an in-scope one
+  (`10.0.0.58.8.8.8` holds `8.8.8.8`), a zero-padded dotted quad that Go
+  refuses but other tools read (`192.168.001.001`, octal
+  `0300.0250.0001.0001`), and `0.0.0.00.0.0.0`
+  stayed in names and summaries. Inside a run that is not one in-scope
+  address, every substring that is an out-of-scope IP or a zero-padded quad
+  is now redacted (their union), except one strictly inside an in-scope
+  address (`0.0.0.50` in `10.0.0.50`) — but not the dotted IPv4 tail of an
+  IPv6 address (`2001:db8::192.168.1.1` with an IPv6 scope), which a reader
+  sees as that IPv4. The scrub repeats until stable, and drops a text that
+  is still changing after eight rounds.
+  Failing closed, a run holding `::` is read as an IPv6 address
+  (`std::string` loses `d::`). A new `FuzzScrubText` checks the result against
+  every substring, by brute force; a crafted 255-character run costs about
+  0.5 ms on the development machine.
 - **The active-sweep dry run and banner show the settings really used.** The
   sweep replaces a non-positive `-active-delay` or `-active-max` with its
   default (200ms, 1024), but the dry run previewed the raw value (`delay -1s`,
