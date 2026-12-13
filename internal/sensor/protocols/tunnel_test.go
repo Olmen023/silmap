@@ -11,16 +11,18 @@ import (
 	"silmap/internal/sensor"
 )
 
-// TestTunnelledFramesSource records, without asserting, what every parser does
-// with a seed frame whose IP packet is wrapped in an outer IPv6 or IPv4 header
-// (IPv4-in-IPv6, next header 4; IPv4-in-IPv4, protocol 4). The parsers take
-// the source address from pkt.NetworkLayer() (the outermost network layer), but
-// OSPF, EIGRP and VRRP read the payload of the first IPv4 layer, which is the
-// inner one: the log shows which IP a tunnelled frame ends up attributed to.
-// Nothing is asserted; run with -v to see it.
+// TestTunnelledFramesSource checks that every IP parser rejects a seed frame
+// whose IP packet is wrapped in an outer IPv6 or IPv4 header (IPv4-in-IPv6,
+// next header 4; IPv4-in-IPv4, protocol 4), or whose payload is re-carried in
+// an inner IPv6 packet under an outer IPv4 header (IPv6-in-IPv4, protocol 41),
+// and still accepts the plain seed.
+// Otherwise the event would mix the outer source with the inner payload and
+// the ROE check, which judges ev.SrcIP, could be passed by an out-of-scope
+// inner host under an in-scope outer address.
 func TestTunnelledFramesSource(t *testing.T) {
 	outerSrc6 := net.ParseIP("2001:db8::99")
 	outerSrc4 := net.IP{192, 0, 2, 99}
+	tested := map[string]bool{}
 	for _, c := range fuzzCases(t) {
 		seed := c.seeds[0]
 		if len(seed) < 34 || seed[12] != 0x08 || seed[13] != 0x00 {
@@ -32,7 +34,13 @@ func TestTunnelledFramesSource(t *testing.T) {
 			seed = bytes.Clone(seed)
 			copy(seed[6:12], []byte{0x02, 0, 0, 0, 0, 0x01})
 		}
+		tested[c.name] = true
 		inner := seed[14:]
+		// The same transport payload, carried by an IPv6 packet instead.
+		ip4 := gopacket.NewPacket(seed, layers.LayerTypeEthernet, gopacket.Default).Layer(layers.LayerTypeIPv4).(*layers.IPv4)
+		inner6 := serialize(t,
+			&layers.IPv6{Version: 6, NextHeader: ip4.Protocol, HopLimit: 7, SrcIP: net.ParseIP("2001:db8::1"), DstIP: net.ParseIP("ff02::5")},
+			gopacket.Payload(ip4.Payload))
 		eth := func(typ layers.EthernetType) *layers.Ethernet {
 			return &layers.Ethernet{DstMAC: seed[0:6], SrcMAC: seed[6:12], EthernetType: typ}
 		}
@@ -44,14 +52,19 @@ func TestTunnelledFramesSource(t *testing.T) {
 			"ipv4-in-ipv4": serialize(t, eth(layers.EthernetTypeIPv4),
 				&layers.IPv4{Version: 4, TTL: 9, Protocol: layers.IPProtocolIPv4, SrcIP: outerSrc4, DstIP: net.IP{224, 0, 0, 5}},
 				gopacket.Payload(inner)),
+			"ipv6-in-ipv4": serialize(t, eth(layers.EthernetTypeIPv4),
+				&layers.IPv4{Version: 4, TTL: 9, Protocol: layers.IPProtocolIPv6, SrcIP: outerSrc4, DstIP: net.IP{224, 0, 0, 5}},
+				gopacket.Payload(inner6)),
 		}
-		for _, kind := range []string{"plain", "ipv4-in-ipv6", "ipv4-in-ipv4"} {
-			ev, ok := c.parser.Parse(sensor.Frame{Iface: "eth0", Time: fuzzTime, Data: wrapped[kind]})
-			if !ok {
-				t.Logf("%-7s %-13s rejected", c.name, kind)
-				continue
+		for _, kind := range []string{"plain", "ipv4-in-ipv6", "ipv4-in-ipv4", "ipv6-in-ipv4"} {
+			_, ok := c.parser.Parse(sensor.Frame{Iface: "eth0", Time: fuzzTime, Data: wrapped[kind]})
+			if want := kind == "plain"; ok != want {
+				t.Errorf("%s %s: accepted=%v, want %v", c.name, kind, ok, want)
 			}
-			t.Logf("%-7s %-13s accepted SrcIP=%q TTL=%d Routers=%v", c.name, kind, ev.SrcIP, ev.TTL, ev.Routers)
 		}
+	}
+	// A change of seeds must not silently drop a parser from this check.
+	if len(tested) < 13 {
+		t.Errorf("only %d parsers tested (%v), want 13", len(tested), tested)
 	}
 }

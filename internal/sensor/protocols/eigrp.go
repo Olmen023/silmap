@@ -37,6 +37,9 @@ func (EIGRP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if ip.Protocol != layers.IPProtocol(88) { // EIGRP (gopacket has no named constant)
 		return nil, false
 	}
+	if tunnelled(pkt) {
+		return nil, false
+	}
 	b := ip.Payload
 
 	// EIGRP header, 20 bytes: version(1)=2, opcode(1)=Hello, checksum(2),

@@ -27,6 +27,9 @@ func (VRRP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if l == nil {
 		return nil, false
 	}
+	if tunnelled(pkt) {
+		return nil, false
+	}
 	v := l.(*layers.VRRPv2)
 	// gopacket decodes VRRP addresses 4 bytes at a time, so a VRRPv3-over-IPv6
 	// advert would yield bogus IPv4 "VIPs" that then become SrcIP. Only IPv4

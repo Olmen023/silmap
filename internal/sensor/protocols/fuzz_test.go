@@ -458,12 +458,8 @@ func ipv4Payload(data []byte) []byte {
 // ipSrcAndTTL returns the packet's source IP and TTL (hop limit), or "" and 0
 // when there is none. The source is the outermost network layer's, which is
 // what the parsers report (srcAddrs uses pkt.NetworkLayer()); the TTL is the
-// first IPv4 layer's, else the first IPv6 layer's.
-//
-// TODO(tunnel): for a frame that carries IPv4 inside IPv6 or inside IPv4, the
-// parsers that read the IPv4 layer's payload (OSPF, EIGRP, VRRP) still report
-// the OUTER source. The oracle follows the parser here so the fuzzer does not
-// flag it; see TestTunnelledFramesSource (tunnel_test.go) for what happens.
+// first IPv4 layer's, else the first IPv6 layer's. A tunnelled frame (more than
+// one IP layer) is never accepted, so the outermost and first layers coincide.
 func ipSrcAndTTL(data []byte) (string, uint8) {
 	pkt := decodeFrame(data)
 	src := ""
@@ -574,6 +570,9 @@ func checkEventCommon(t *testing.T, name string, p sensor.Parser, data []byte, e
 	}
 	if ev.Iface != "eth0" {
 		t.Errorf("%s: Iface = %q, want the frame's eth0", name, ev.Iface)
+	}
+	if tunnelled(decodeFrame(data)) {
+		t.Errorf("%s: accepted a frame with more than one IP layer", name)
 	}
 	if !ev.Timestamp.Equal(fuzzTime) {
 		t.Errorf("%s: Timestamp = %v, want the frame's time", name, ev.Timestamp)

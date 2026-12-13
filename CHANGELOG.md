@@ -8,6 +8,14 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Security
 
+- **Tunnelled frames are no longer attributed to the outer sender.** A frame
+  carrying IP inside IP (IPv4-in-IPv6, IPv4-in-IPv4, IPv6-in-IPv4) took its
+  source from the outermost header while OSPF, EIGRP, VRRP and the UDP parsers
+  read the inner packet, so content from an inner, possibly out-of-scope host
+  passed the ROE check under an in-scope outer address. Every IP parser
+  (browser, dhcp, eigrp, hsrp, llmnr, mdns, mndp, nbtns, ospf, rip, ssdp,
+  vrrp, wsd) now rejects a frame with more than one IP layer.
+
 - **A reused `-db` database no longer leaks outside the ROE.** The report was
   built from the whole store, so a database filled under a wider ROE showed
   its addresses, names and prefixes under a narrower one. The report now

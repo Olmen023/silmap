@@ -39,6 +39,9 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 5355 && u.DstPort != 5355 {
 		return nil, false
 	}
+	if tunnelled(pkt) {
+		return nil, false
+	}
 
 	var dns layers.DNS
 	if !safeDecodeDNS(&dns, u.Payload) {

@@ -33,6 +33,9 @@ func (HSRP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 1985 && u.DstPort != 1985 {
 		return nil, false
 	}
+	if tunnelled(pkt) {
+		return nil, false
+	}
 	p := u.Payload
 	// HSRPv1 is a fixed 20-byte PDU; byte 0 is the version (0).
 	if len(p) < 20 || p[0] != 0 {

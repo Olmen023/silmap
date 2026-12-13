@@ -31,6 +31,9 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 67 && u.DstPort != 67 && u.SrcPort != 68 && u.DstPort != 68 {
 		return nil, false
 	}
+	if tunnelled(pkt) {
+		return nil, false
+	}
 
 	var d layers.DHCPv4
 	if !safeDecodeDHCP(&d, u.Payload) {

@@ -38,6 +38,9 @@ func (OSPF) Parse(f sensor.Frame) (*model.Event, bool) {
 	if ip.Protocol != layers.IPProtocolOSPF {
 		return nil, false
 	}
+	if tunnelled(pkt) {
+		return nil, false
+	}
 	b := ip.Payload
 
 	// OSPFv2 header: version(1)=2, type(1)=Hello, packet length(2), router ID(4),

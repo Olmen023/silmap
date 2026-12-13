@@ -95,3 +95,26 @@ func indexFold(s, substr string) int {
 	}
 	return -1
 }
+
+// tunnelled reports whether the frame carries more than one IP network layer
+// (IPv4-in-IPv4, IPv4-in-IPv6, IPv6-in-IPv4 and so on). Every IP parser rejects
+// such a frame: the outer header gives one source (srcAddrs, pkt.NetworkLayer())
+// while the payload parsers (OSPF, EIGRP, VRRP, the UDP ones) read the inner
+// packet, so the event would mix the two senders. The sensor's ROE check judges
+// ev.SrcIP, so an inner, possibly out-of-scope host could pass under an
+// in-scope outer address. Failing closed means the sender of the parsed payload
+// is always the sender of the only IP header.
+//
+// Layers() forces a full lazy decode of the frame, so each parser calls this
+// only after its own cheap match (port or protocol) and before it reads any
+// field: frames that are not its own never pay for the decode.
+func tunnelled(pkt gopacket.Packet) bool {
+	n := 0
+	for _, l := range pkt.Layers() {
+		switch l.LayerType() {
+		case layers.LayerTypeIPv4, layers.LayerTypeIPv6:
+			n++
+		}
+	}
+	return n > 1
+}

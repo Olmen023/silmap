@@ -33,6 +33,9 @@ func (WSD) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 3702 && u.DstPort != 3702 {
 		return nil, false
 	}
+	if tunnelled(pkt) {
+		return nil, false
+	}
 	payload := string(u.Payload)
 	low := strings.ToLower(payload)
 	// Guard against non-WSD traffic on the port: require a SOAP envelope.

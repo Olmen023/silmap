@@ -31,6 +31,9 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 5353 && u.DstPort != 5353 {
 		return nil, false
 	}
+	if tunnelled(pkt) {
+		return nil, false
+	}
 
 	// gopacket only auto-decodes DNS on port 53, so decode the mDNS payload
 	// (UDP 5353) from the UDP payload bytes directly.

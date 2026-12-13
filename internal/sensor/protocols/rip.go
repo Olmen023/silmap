@@ -43,6 +43,9 @@ func (RIP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 520 && u.DstPort != 520 {
 		return nil, false
 	}
+	if tunnelled(pkt) {
+		return nil, false
+	}
 	p := u.Payload
 
 	// Header: command(1)=response, version(1)=1|2, reserved(2). Only a response

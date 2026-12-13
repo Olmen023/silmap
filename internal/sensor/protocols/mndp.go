@@ -34,6 +34,9 @@ func (MNDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 5678 && u.DstPort != 5678 {
 		return nil, false
 	}
+	if tunnelled(pkt) {
+		return nil, false
+	}
 	p := u.Payload
 
 	// A Winbox/neighbor discovery REQUEST is a bare 4-byte payload (header +
