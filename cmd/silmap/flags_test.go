@@ -238,7 +238,7 @@ func TestStartActiveSweepRequiresLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer audit.Close()
-	err = startActiveSweep(context.Background(), r, options{activeARP: true}, audit)
+	_, err = startActiveSweep(context.Background(), r, options{activeARP: true}, audit)
 	if err == nil || !strings.Contains(err.Error(), "-live") {
 		t.Errorf("err = %v, want one requiring -live", err)
 	}

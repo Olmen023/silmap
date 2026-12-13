@@ -186,6 +186,12 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Fixed
 
+- **The audit log keeps the end of an active sweep.** `-active-arp` ran the
+  sweep in a goroutine nobody waited for, so the run could close the audit
+  log before the sweep wrote its `active_sweep_stop`, leaving the trail with
+  a start and no stop. The run now cancels the sweep and waits for it before
+  closing the log, and closing the log waits for a record being written.
+
 - **RIP routes outside the ROE are filtered.** An advertised prefix is kept
   only when it lies wholly inside one in-scope CIDR: a foreign prefix
   ("172.16.0.0/12" under a 10.0.0.0/24 ROE), a supernet of the scope

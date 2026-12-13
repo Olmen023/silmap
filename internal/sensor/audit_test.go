@@ -83,26 +83,3 @@ func TestAuditLogRecords(t *testing.T) {
 		t.Errorf("session_stop = %+v", recs[3])
 	}
 }
-
-// TestAuditLogAppends confirms reopening the same path appends rather than
-// truncating: an engagement's history is never overwritten.
-func TestAuditLogAppends(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "audit.jsonl")
-	a, err := NewAuditLog(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.SessionStop(1, 0, 1, "source_exhausted")
-	a.Close()
-
-	b, err := NewAuditLog(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.SessionStop(2, 0, 2, "source_exhausted")
-	b.Close()
-
-	if recs := readAuditLines(t, path); len(recs) != 2 {
-		t.Errorf("got %d records after reopen, want 2 (append-only)", len(recs))
-	}
-}

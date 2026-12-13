@@ -162,9 +162,18 @@ func run(o options) error {
 	// event channel that s.Run would never close. The capture handle is already
 	// open, so replies elicited before s.Run starts are buffered, not lost.
 	if o.activeARP {
-		if err := startActiveSweep(ctx, r, o, audit); err != nil {
+		wait, err := startActiveSweep(ctx, r, o, audit)
+		if err != nil {
 			return err
 		}
+		// The sweep records its stop in the audit log: cancel it and wait
+		// for it before the deferred audit.Close, or the trail could keep an
+		// active_sweep_start with no active_sweep_stop. Sweep checks ctx
+		// between probes, so this waits at most for one send in flight.
+		defer func() {
+			cancel()
+			wait()
+		}()
 	}
 
 	corr := core.New(st)
@@ -262,18 +271,18 @@ func activeDryRun(r *roe.ROE, o options) error {
 // it overlaps passive capture (the elicited ARP replies flow back through the
 // sensor). It requires a live interface; the sweep is the only part of silmap
 // that transmits, and it stays gated by the ROE scope.
-func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.AuditLog) error {
+func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.AuditLog) (wait func(), err error) {
 	if o.live == "" {
-		return fmt.Errorf("-active-arp requires live capture (-live <iface>)")
+		return nil, fmt.Errorf("-active-arp requires live capture (-live <iface>)")
 	}
 	// Fail closed: never transmit on an interface the ROE does not authorize,
 	// even though passive capture would silently drop its frames.
 	if !r.InterfaceAllowed(o.live) {
-		return fmt.Errorf("-active-arp refused: interface %q is not in the ROE's authorized interfaces %v", o.live, r.Interfaces)
+		return nil, fmt.Errorf("-active-arp refused: interface %q is not in the ROE's authorized interfaces %v", o.live, r.Interfaces)
 	}
 	sender, err := activescan.NewPcapSender(o.live)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mac, srcIP, err := activescan.LocalIface(o.live)
 	if err == nil {
@@ -281,12 +290,14 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 	}
 	if err != nil {
 		sender.Close()
-		return fmt.Errorf("-active-arp refused on %q: %w", o.live, err)
+		return nil, fmt.Errorf("-active-arp refused on %q: %w", o.live, err)
 	}
 	opts := activescan.Options{SrcMAC: mac, SrcIP: srcIP, Delay: o.activeDelay, MaxTargets: o.activeMax}
 	fmt.Fprintf(os.Stderr, "silmap: ACTIVE ARP sweep on %s (delay %s, up to %d targets) — this transmits\n",
 		o.live, o.activeDelay, o.activeMax)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer sender.Close()
 		n, err := activescan.Sweep(ctx, r, sender, opts, audit)
 		if err != nil && (ctx.Err() == nil || errors.Is(err, activescan.ErrROEExpired)) {
@@ -294,7 +305,7 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 		}
 		fmt.Fprintf(os.Stderr, "silmap: active sweep sent %d probe(s)\n", n)
 	}()
-	return nil
+	return func() { <-done }, nil
 }
 
 // protoBreakdown renders the per-protocol event counts as a stable, sorted

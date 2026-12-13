@@ -26,8 +26,13 @@ func NewAuditLog(path string) (*AuditLog, error) {
 	return &AuditLog{f: f}, nil
 }
 
-// Close closes the underlying file.
-func (a *AuditLog) Close() error { return a.f.Close() }
+// Close closes the underlying file. It takes the lock, so a record being
+// written concurrently is finished first rather than cut off.
+func (a *AuditLog) Close() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.f.Close()
+}
 
 func (a *AuditLog) write(rec map[string]any) {
 	a.mu.Lock()

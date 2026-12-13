@@ -159,7 +159,7 @@ func TestStartActiveSweepRejectsUnauthorizedInterface(t *testing.T) {
 	}
 	defer audit.Close()
 
-	err = startActiveSweep(context.Background(), r, options{live: "eth99", activeARP: true}, audit)
+	_, err = startActiveSweep(context.Background(), r, options{live: "eth99", activeARP: true}, audit)
 	if err == nil {
 		t.Fatal("sweep on an unauthorized interface should be refused")
 	}
