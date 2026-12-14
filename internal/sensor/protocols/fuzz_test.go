@@ -2,6 +2,7 @@ package protocols
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"reflect"
 	"regexp"
@@ -327,6 +328,11 @@ func eigrpSeeds(tb testing.TB) [][]byte {
 	return [][]byte{
 		eigrpFrame(tb, srcMAC, net.IP{10, 0, 0, 3},
 			eigrpHello(100, eigrpParameters(1, 0, 1, 0, 0, 15), eigrpSoftware(15, 2, 2, 0))),
+		// An MD5 authentication TLV (type 2, key size 16, key id 1, 12 bytes
+		// of padding, then the digest): the secret-oracle seed for EIGRP.
+		eigrpFrame(tb, srcMAC, net.IP{10, 0, 0, 5},
+			eigrpHello(100, eigrpTLV(0x0002, append(append([]byte{0, 2, 0, 16, 0, 0, 0, 1},
+				make([]byte, 12)...), "Dg!st#MD5%key&16"...)), eigrpParameters(1, 0, 1, 0, 0, 15))),
 	}
 }
 
@@ -353,6 +359,13 @@ func ripSeeds(tb testing.TB) [][]byte {
 		ripFrame(tb, srcMAC, net.IP{10, 0, 1, 2}, ripV2Response(
 			ripEntry(2, net.IP{10, 20, 0, 0}, net.IP{255, 255, 0, 0}, 2),
 			ripEntry(2, net.IP{172, 16, 0, 0}, net.IP{255, 240, 0, 0}, 4),
+		)),
+		// RFC 2082 keyed MD5: the auth entry points (offset 44, key id 1,
+		// data length 16, sequence 1) at a trailer entry holding the digest.
+		ripFrame(tb, srcMAC, net.IP{10, 0, 1, 5}, ripV2Response(
+			ripAuthEntry(3, []byte{0, 44, 1, 16, 0, 0, 0, 1}),
+			ripEntry(2, net.IP{10, 30, 0, 0}, net.IP{255, 255, 0, 0}, 3),
+			ripAuthEntry(1, []byte("Dg!st#MD5%key&16")),
 		)),
 	}
 }
@@ -519,21 +532,90 @@ func secretRuns(b []byte) []string {
 }
 
 // checkNoSecret asserts that no text field of the event contains a secret run
-// of b (except runs also found in legit): the OSPF/RIP cleartext key and the EIGRP/VTP digest are documented as
-// never read, copied or retained.
-func checkNoSecret(t *testing.T, name string, ev *model.Event, b []byte, legit ...[]byte) {
+// of b: the OSPF/RIP cleartext key and the EIGRP digest are documented as
+// never read, copied or retained. It only sees printable copies and can be
+// fooled by text the parser legitimately writes; checkSecretIgnored is the
+// stronger, exact check for a known secret region.
+func checkNoSecret(t *testing.T, name string, ev *model.Event, b []byte) {
 	t.Helper()
 	text := strings.Join([]string{ev.Hostname, ev.Service, ev.Device, ev.Domain, ev.Role, ev.OSHint,
 		ev.Query, ev.VTPDomain, ev.VTPUpdater, ev.STPRoot, ev.NetDomain, ev.Summary,
 		strings.Join(ev.Routes, " "), strings.Join(ev.Routers, " ")}, "\x00")
 	for _, run := range secretRuns(b) {
-		if len(legit) > 0 && bytes.Contains(legit[0], []byte(run)) {
-			continue // the same text is also a field the parser reads
-		}
 		if strings.Contains(text, run) {
 			t.Errorf("%s: the event retains authentication bytes %q: %+v", name, run, ev)
 		}
 	}
+}
+
+// secretProbe is the printable, punctuated filler for one oracle variant.
+const secretProbe = "Zq!xY7#kWp%vRt&m"
+
+// secretVariants returns copies of data whose bytes [lo:hi) are replaced in
+// turn by zeros, 0xff, a printable probe with punctuation, and the original
+// bytes inverted. The names label them in error messages.
+func secretVariants(data []byte, lo, hi int) (names []string, frames [][]byte) {
+	fill := func(name string, f func(i int, orig byte) byte) {
+		v := bytes.Clone(data)
+		for i := lo; i < hi; i++ {
+			v[i] = f(i-lo, data[i])
+		}
+		names = append(names, name)
+		frames = append(frames, v)
+	}
+	fill("zeros", func(int, byte) byte { return 0x00 })
+	fill("0xff", func(int, byte) byte { return 0xff })
+	fill("printable probe", func(i int, _ byte) byte { return secretProbe[i%len(secretProbe)] })
+	fill("inverted", func(_ int, o byte) byte { return o ^ 0xff })
+	return names, frames
+}
+
+// secretDependence parses variants of data with the bytes [lo:hi) replaced and
+// returns an error describing the first one the parser treats differently from
+// the original (rejected, or a different event). Those bytes are authentication
+// material the parser documents as never read, so no content may change the
+// outcome. None of the checked protocols validate a checksum over the region
+// (the parsers do not check them and gopacket does not either), so the
+// variants need no recomputed sums.
+func secretDependence(name string, p sensor.Parser, data []byte, ev *model.Event, lo, hi int) error {
+	if lo < 0 || hi > len(data) || lo >= hi {
+		return fmt.Errorf("%s: bad secret region [%d:%d) in a %d-byte frame", name, lo, hi, len(data))
+	}
+	names, frames := secretVariants(data, lo, hi)
+	for i, v := range frames {
+		got, ok := p.Parse(sensor.Frame{Iface: "eth0", Time: fuzzTime, Data: v})
+		if !ok {
+			return fmt.Errorf("%s: the frame is rejected when bytes [%d:%d) are %s", name, lo, hi, names[i])
+		}
+		if !reflect.DeepEqual(ev, got) {
+			return fmt.Errorf("%s: the event depends on bytes [%d:%d) (%s):\n original %+v\n variant  %+v", name, lo, hi, names[i], ev, got)
+		}
+	}
+	return nil
+}
+
+// checkSecretIgnored asserts that the parser's outcome for data does not
+// depend on the bytes [lo:hi) (absolute frame offsets): the differential
+// oracle for the authentication bytes the parsers must never read or retain.
+func checkSecretIgnored(t *testing.T, name string, p sensor.Parser, data []byte, ev *model.Event, lo, hi int) {
+	t.Helper()
+	if err := secretDependence(name, p, data, ev, lo, hi); err != nil {
+		t.Error(err)
+	}
+}
+
+// layerEnd returns the absolute offset in data just past the contents of layer
+// lt (and of every layer before it), i.e. where that layer's payload starts, or
+// -1 when the frame has no such layer.
+func layerEnd(data []byte, lt gopacket.LayerType) int {
+	off := 0
+	for _, l := range decodeFrame(data).Layers() {
+		off += len(l.LayerContents())
+		if l.LayerType() == lt {
+			return off
+		}
+	}
+	return -1
 }
 
 // routingShape reports whether a Service label has the exact form the report
@@ -1083,6 +1165,13 @@ func propOSPF(t *testing.T, data []byte, ev *model.Event) {
 	}
 	// Only the authentication TYPE is recorded, never the 8 key bytes.
 	checkNoSecret(t, "ospf", ev, b[16:24])
+	// RFC 2328 A.3.1: Authentication is b[16:24] of the OSPF header (a cleartext
+	// key for AuType 1, key ID/length/sequence for AuType 2). The differential
+	// check subsumes the text one (any copy, printable or not, changes the
+	// event); the text check stays as a cheap second view.
+	if off := layerEnd(data, layers.LayerTypeIPv4); off >= 0 {
+		checkSecretIgnored(t, "ospf", OSPF{}, data, ev, off+16, off+24)
+	}
 }
 
 func propEIGRP(t *testing.T, data []byte, ev *model.Event) {
@@ -1105,6 +1194,22 @@ func propEIGRP(t *testing.T, data []byte, ev *model.Event) {
 	}
 	// The TLVs carry the key ID and digest, which must never be retained.
 	checkNoSecret(t, "eigrp", ev, b[20:])
+	// Authentication TLV (type 0x0002, length includes the 4-byte header): the
+	// first two value bytes are the auth type the parser reads; the rest (key
+	// ID, sequence, digest) is secret. The TLV walk follows the wire format.
+	if base := layerEnd(data, layers.LayerTypeIPv4); base >= 0 {
+		for i := 20; i+4 <= len(b); {
+			typ := int(b[i])<<8 | int(b[i+1])
+			n := int(b[i+2])<<8 | int(b[i+3])
+			if n < 4 || i+n > len(b) {
+				break
+			}
+			if typ == 0x0002 && n > 6 {
+				checkSecretIgnored(t, "eigrp", EIGRP{}, data, ev, base+i+6, base+i+n)
+			}
+			i += n
+		}
+	}
 }
 
 func propMNDP(t *testing.T, data []byte, ev *model.Event) {
@@ -1171,6 +1276,25 @@ func propRIP(t *testing.T, data []byte, ev *model.Event) {
 	}
 	// A v2 simple-auth entry carries a cleartext password: never retained.
 	checkNoSecret(t, "rip", ev, p[4:])
+	// RFC 2453 5.1: an authentication entry (AFI 0xFFFF) is the first entry of
+	// a v2 packet; its type is e[2:4] and the parser reads nothing past it.
+	// Type 2 (RFC 2453): 16-byte cleartext password at e[4:20]. Type 3 (RFC
+	// 2082): e[4:6] is the offset of the trailer, a 0xFFFF entry whose bytes
+	// [4:20] are the keyed-MD5 digest. Only the 16-byte RFC 2082 digest is
+	// covered: an RFC 4822 HMAC-SHA trailer (4+L bytes, L up to 64) runs past
+	// it into what the parser would walk as further entries.
+	if base := layerEnd(data, layers.LayerTypeUDP); base >= 0 && ver == 2 && len(p) >= 24 && p[4] == 0xff && p[5] == 0xff {
+		switch int(p[6])<<8 | int(p[7]) {
+		case 2:
+			checkSecretIgnored(t, "rip", RIP{}, data, ev, base+8, base+24)
+		case 3:
+			// Only a trailer that sits on an entry boundary after the auth
+			// entry and is itself an AFI 0xFFFF entry is a skipped entry.
+			if off := int(p[8])<<8 | int(p[9]); off >= 24 && off%20 == 4 && off+20 <= len(p) && p[off] == 0xff && p[off+1] == 0xff {
+				checkSecretIgnored(t, "rip", RIP{}, data, ev, base+off+4, base+off+20)
+			}
+		}
+	}
 }
 
 func propDTP(t *testing.T, data []byte, ev *model.Event) {
@@ -1210,16 +1334,16 @@ func propVTP(t *testing.T, data []byte, ev *model.Event) {
 			break
 		}
 	}
-	// The Summary's 16-byte MD5 digest (after the 12-byte timestamp) is never
-	// read or copied. Runs also found in the header fields the parser does
-	// read are not counted: the raw header, and the domain as decoded from
-	// the header alone (dropping non-printable bytes can join two pieces of
-	// the domain field into text that is not contiguous in the raw bytes).
+	// The v1/v2 Summary's 16-byte MD5 digest (payload offsets 56..72, after the
+	// 12-byte update timestamp) is never read or copied. The differential
+	// check is exact; comparing text would flag digest bytes that coincide with
+	// text the parser writes from the header (the domain, or the fixed summary
+	// text next to it).
 	if l := decodeFrame(data).Layer(layers.LayerTypeSNAP); l != nil {
 		if p := l.(*layers.SNAP).Payload; len(p) >= 72 && p[1] == 1 && p[0] != 3 {
-			hdr := p[:56:56]
-			legit := append(append(append([]byte{}, hdr...), 0), vtpDomain(hdr)...)
-			checkNoSecret(t, "vtp", ev, p[56:72], legit)
+			if base := layerEnd(data, layers.LayerTypeSNAP); base >= 0 {
+				checkSecretIgnored(t, "vtp", VTP{}, data, ev, base+56, base+72)
+			}
 		}
 	}
 	// A v3 Summary/Subset is not decoded: a minimal event only.
@@ -1237,6 +1361,56 @@ func propVTP(t *testing.T, data []byte, ev *model.Event) {
 	d := vtpDomainRe.FindStringSubmatch(ev.VTPDomain)
 	if d == nil || d[1] == "" || len(d[1]) > 32 {
 		t.Errorf("vtp: VTPDomain = %q", ev.VTPDomain)
+	}
+}
+
+// leakyParser is a deliberately broken parser: it copies data[lo:hi) into the
+// Summary, like a parser that retained an authentication key or digest.
+type leakyParser struct {
+	lo, hi int
+	leak   bool
+}
+
+func (leakyParser) Protocol() model.Protocol { return model.ProtoOSPF }
+
+func (p leakyParser) Parse(f sensor.Frame) (*model.Event, bool) {
+	if len(f.Data) < p.hi {
+		return nil, false
+	}
+	s := "frame"
+	if p.leak {
+		s += " " + string(f.Data[p.lo:p.hi])
+	}
+	return &model.Event{Timestamp: f.Time, Protocol: model.ProtoOSPF, Iface: f.Iface, Summary: s}, true
+}
+
+// TestSecretOracleCatchesLeak shows that the differential oracle flags a
+// parser that retains the secret region (even a non-printable one), accepts one
+// that ignores it, and reports a rejected variant and a bad region.
+func TestSecretOracleCatchesLeak(t *testing.T) {
+	data := []byte("0123456789abcdef\x01\x02\x03\x04\x05\x06\x07\x08tail")
+	lo, hi := 16, 24
+	for _, leak := range []bool{true, false} {
+		p := leakyParser{lo: lo, hi: hi, leak: leak}
+		ev, ok := p.Parse(sensor.Frame{Iface: "eth0", Time: fuzzTime, Data: data})
+		if !ok {
+			t.Fatal("the fake parser rejected its own frame")
+		}
+		err := secretDependence("fake", p, data, ev, lo, hi)
+		if leak && err == nil {
+			t.Error("the oracle missed a parser that copies the secret bytes into the event")
+		}
+		if !leak && err != nil {
+			t.Errorf("the oracle flagged a parser that ignores the secret bytes: %v", err)
+		}
+	}
+	if err := secretDependence("fake", leakyParser{}, data, &model.Event{}, 20, len(data)+1); err == nil {
+		t.Error("a region outside the frame was accepted")
+	}
+	// A parser that rejects the variants is also a dependence.
+	picky := leakyParser{hi: len(data) + 1}
+	if err := secretDependence("fake", picky, data, &model.Event{}, lo, hi); err == nil {
+		t.Error("a rejected variant was not reported")
 	}
 }
 
