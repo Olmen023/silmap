@@ -69,8 +69,9 @@ fuzz:
 bench:
 	go test -run '^$$' -bench . -benchmem ./internal/sensor/protocols/ ./internal/e2e/
 
-# Live-capture build. Linux only: requires libpcap and a cgo toolchain. On
-# Linux with CGO enabled the live_linux.go backend is compiled in.
+# Live-capture build on Linux: requires libpcap and a cgo toolchain; with CGO
+# enabled the live_pcap.go backend is compiled in. On Windows build with
+# `go build -tags npcap` instead (pure Go, loading Npcap's wpcap.dll at run time).
 live:
 	CGO_ENABLED=1 go build -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/silmap
 

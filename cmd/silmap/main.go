@@ -47,7 +47,7 @@ func main() {
 	var o options
 	flag.StringVar(&o.roePath, "roe", "configs/roe.json", "path to the Rules of Engagement file")
 	flag.StringVar(&o.outDir, "out", ".", "output directory for the store and audit log")
-	flag.StringVar(&o.live, "live", "", "interface to capture live (linux + cgo build only)")
+	flag.StringVar(&o.live, "live", "", "interface to capture live (linux + cgo build, or a Windows -tags npcap build with Npcap)")
 	flag.StringVar(&o.pcapPath, "pcap", "", "pcap file to analyze offline")
 	flag.StringVar(&o.iface, "iface", "eth0", "interface label for offline frames (must match an ROE interface)")
 	flag.StringVar(&o.dbPath, "db", "", "SQLite file to persist the inventory (default: in-memory)")
@@ -60,6 +60,7 @@ func main() {
 	flag.IntVar(&o.activeMax, "active-max", activescan.DefaultMaxTargets, "max active ARP probes to send")
 	asJSON := flag.Bool("json", false, "shortcut for -format json")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	listIfaces := flag.Bool("list-ifaces", false, "list the local capture interfaces and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("silmap", version)
@@ -67,6 +68,13 @@ func main() {
 	}
 	if *asJSON {
 		o.format = "json"
+	}
+	if *listIfaces {
+		if err := runListInterfaces(); err != nil {
+			fmt.Fprintln(os.Stderr, "silmap:", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if err := run(o); err != nil {
@@ -260,6 +268,26 @@ func buildSource(live, pcapPath, iface string) (sensor.PacketSource, error) {
 		fmt.Fprintln(os.Stderr, "silmap: no source selected (stub); use -live <iface> or -pcap <file>")
 		return sensor.NewStubSource(), nil
 	}
+}
+
+// listInterfaces is the interface-listing backend runListInterfaces uses; tests
+// replace it to avoid calling the real pcap.
+var listInterfaces = sensor.ListInterfaces
+
+// runListInterfaces prints one line per local capture interface
+// (name<TAB>description<TAB>comma-separated addresses) and returns nil. It
+// reads the local configuration only: no capture starts, no ROE is required
+// and no audit trail is written.
+func runListInterfaces() error {
+	ifaces, err := listInterfaces()
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(os.Stdout)
+	for _, ifc := range ifaces {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", ifc.Name, ifc.Description, strings.Join(ifc.Addrs, ","))
+	}
+	return w.Flush()
 }
 
 // activeDryRun prints the in-scope targets the active sweep would probe, one IP

@@ -177,8 +177,11 @@ the `PacketSource` seam:
   SLL/SLL2) or of raw IP is refused rather than misread; capture on one
   Ethernet interface, or convert it with `editcap -T ether`. Records over
   256 KiB, libpcap's maximum snap length, are rejected.
-- **Live** (`-live`): `gopacket/pcap`, built only on linux with cgo
-  (`//go:build linux && cgo`); non-promiscuous and narrowed by a BPF filter.
+- **Live** (`-live`): `gopacket/pcap`, built on linux with cgo, or on
+  Windows with `-tags npcap` (pure Go, loading Npcap's `wpcap.dll` at run time;
+  `//go:build (linux && cgo) || (windows && npcap)`); non-promiscuous and
+  narrowed by a BPF filter. The default Windows build leaves it out, so offline
+  analysis loads no DLL at all.
 
 Nineteen passive parsers feed the correlator:
 
@@ -250,11 +253,7 @@ locally-administered / randomized MAC — the U/L bit set, no real OUI — so a
 privacy-randomizing client or a forged/spoofed address stands out) into the host
 graph. Persistence is available via a pure-Go SQLite backend (`-db`); without
 it the store is in-memory. A reused database is read through the current ROE:
-the report never shows what lies outside it, and the file is left untouched. Next:
-
-1. Windows live capture (Npcap SDK + cgo).
-2. Initial-TTL hop correction for routed segments (today's mapping assumes the
-   link-local, un-routed case).
+the report never shows what lies outside it, and the file is left untouched.
 
 ## Active sweep (opt-in)
 
@@ -269,7 +268,8 @@ does not authorize, and is bound by the same `max_capture_minutes` time-box as
 the passive capture — so it cannot outlive the authorized window. It is also
 capped (`-active-max`), paced (`-active-delay`, default 200ms), probed in a
 randomized order (not a sequential walk of the range), recorded in the audit
-log, and built only on linux + cgo (like `-live`). The elicited ARP replies
+log, and built only on linux + cgo (unlike the passive `-live` capture, which
+also builds on Windows with `-tags npcap`). The elicited ARP replies
 flow back through the normal passive pipeline.
 
 ```sh
@@ -310,10 +310,20 @@ cp configs/roe.example.json configs/roe.json     # edit for your engagement
 # live capture (linux + cgo build)
 CGO_ENABLED=1 go build -o silmap ./cmd/silmap
 sudo ./silmap -roe configs/roe.json -live eth0
+
+# live capture on Windows (Npcap installed; an administrator console if Npcap
+# was installed admin-only); the ROE must authorize the exact \Device\NPF_{...}
+# name, escaped in roe.json as "\\Device\\NPF_{...}"
+go build -tags npcap -o silmap.exe ./cmd/silmap
+.\silmap.exe -list-ifaces
+.\silmap.exe -roe configs\roe.json -live "\Device\NPF_{...}"
 ```
 
 Requires Go 1.26+ (the pinned `modernc.org/sqlite` sets the floor). Live
-capture additionally requires libpcap and a cgo build.
+capture requires libpcap and a cgo build on Linux, or a `-tags npcap` build
+and Npcap on Windows (loaded at runtime — no SDK or cgo needed); `-list-ifaces`
+(on a build with a live backend) shows the local
+interface names (`\Device\NPF_{...}` on Windows).
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
 `make demo` (the one-command showcase above, which exercises all nineteen
 parsers) and `make fuzz` (fuzz the parsers).
@@ -447,7 +457,8 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 |------|---------|---------|
 | `-roe` | `configs/roe.json` | Rules of Engagement file (must be valid and unexpired) |
 | `-pcap` | | Analyze a capture file offline |
-| `-live` | | Capture live on an interface (linux + cgo build) |
+| `-live` | | Capture live on an interface (linux + cgo build, or a Windows `-tags npcap` build with Npcap) |
+| `-list-ifaces` | | List the local capture interfaces and exit (no ROE or audit) |
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
 | `-db` | | SQLite file to persist the inventory (default: in-memory); a reused file is never modified, and the report is re-filtered by the current ROE (CIDRs and interfaces) |
 | `-out` | `.` | Directory for the SQLite store and the audit log |

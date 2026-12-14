@@ -34,6 +34,19 @@ not yet versioned, so changes are grouped under *Unreleased*.
 
 ### Added
 
+- **Live capture on Windows with Npcap.** `-live <iface>` now also works on a
+  Windows build made with `-tags npcap`: Npcap (`wpcap.dll`) is loaded at
+  runtime, in pure Go, by gopacket's own Windows backend (no SDK or cgo
+  needed). It is opt-in because gopacket loads the DLL at program start: the
+  default Windows build stays offline-only and loads no DLL, so an old WinPcap
+  missing a function gopacket needs cannot crash offline analysis. A new
+  `-list-ifaces` flag prints the local capture interfaces
+  (`name<TAB>description<TAB>comma-separated addresses`, one per line) and exits
+  without a ROE or an audit trail. On Windows the interface names are Npcap's
+  `\Device\NPF_{...}` form, and an `OpenLive` failure points at installing Npcap
+  and using `-list-ifaces`. The live read loop now uses a short read timeout so
+  `Close` ends a capture promptly on a quiet network instead of waiting for the
+  next packet. The active ARP sweep remains linux + cgo only.
 - **The ROE filter's removals are counted.** The sensor counts, per field,
   every removal its ROE filter makes — events dropped for an out-of-scope
   sender or management IP, addresses taken out of facts and redactions in

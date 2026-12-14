@@ -1,20 +1,21 @@
-//go:build !linux || !cgo
+//go:build !(linux && cgo) && !(windows && npcap)
 
 package sensor
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-// TestLiveSourceUnavailable checks that on a non-(linux+cgo) build live capture
-// refuses to start and the stub yields nothing, so only offline -pcap works.
+// TestLiveSourceUnavailable checks that on a build without a live capture
+// backend, live capture and interface listing refuse to start, so only offline
+// -pcap works.
 func TestLiveSourceUnavailable(t *testing.T) {
-	if _, err := NewLiveSource("eth0", DefaultBPF, DefaultSnaplen); err == nil {
-		t.Error("NewLiveSource should be unavailable on this build")
+	_, err := NewLiveSource("eth0", DefaultBPF, DefaultSnaplen)
+	if err == nil || !strings.Contains(err.Error(), "-tags npcap") {
+		t.Errorf("NewLiveSource error = %v, want it to mention the linux+cgo / Windows -tags npcap requirement", err)
 	}
-	var ls LiveSource
-	if ls.Frames() != nil {
-		t.Error("stub LiveSource.Frames should be nil")
-	}
-	if err := ls.Close(); err != nil {
-		t.Errorf("stub LiveSource.Close should be a no-op, got %v", err)
+	if _, err := ListInterfaces(); err == nil {
+		t.Error("ListInterfaces should be unavailable on this build")
 	}
 }

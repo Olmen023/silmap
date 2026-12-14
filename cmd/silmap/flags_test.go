@@ -180,10 +180,11 @@ func TestRunTruncatedPcapWarns(t *testing.T) {
 	}
 }
 
-// TestRunLiveUnavailable: -live on a build without linux+cgo fails and nothing is audited.
+// TestRunLiveUnavailable: -live on a build without a live capture backend
+// (not linux+cgo, not a Windows -tags npcap build) fails and nothing is audited.
 func TestRunLiveUnavailable(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip("live capture may be available on linux+cgo builds")
+	if sensor.LiveBackend {
+		t.Skip("this build has a live capture backend")
 	}
 	outDir := t.TempDir()
 	err := run(options{roePath: writeROE(t), live: "eth0", iface: "eth0", format: "json", outDir: outDir})

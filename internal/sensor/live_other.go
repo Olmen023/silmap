@@ -1,21 +1,21 @@
-//go:build !linux || !cgo
+//go:build !(linux && cgo) && !(windows && npcap)
 
 package sensor
 
 import "errors"
 
-// LiveSource is unavailable on this platform/build. Live capture needs a
-// linux build with CGO_ENABLED=1 and libpcap; on Windows and other non-cgo
-// builds, use the offline PcapFileSource (-pcap) instead.
-type LiveSource struct{}
+// LiveBackend reports whether this build can capture live (-live).
+const LiveBackend = false
 
-// NewLiveSource reports that live capture is unavailable here.
+// NewLiveSource reports that live capture is unavailable on this platform or
+// build. Live capture needs a linux build with CGO_ENABLED=1 and libpcap, or a
+// Windows build with -tags npcap and Npcap installed; everywhere else, use the
+// offline PcapFileSource (-pcap).
 func NewLiveSource(iface, bpf string, snaplen int32) (*LiveSource, error) {
-	return nil, errors.New("silmap: live capture requires a linux build with CGO_ENABLED=1 and libpcap; use -pcap for offline analysis on this platform")
+	return nil, errors.New("silmap: live capture requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed; use -pcap for offline analysis on this platform")
 }
 
-// Frames implements PacketSource (never yields on this build).
-func (*LiveSource) Frames() <-chan Frame { return nil }
-
-// Close implements PacketSource.
-func (*LiveSource) Close() error { return nil }
+// ListInterfaces reports that live capture is unavailable on this build.
+func ListInterfaces() ([]IfaceInfo, error) {
+	return nil, errors.New("silmap: listing interfaces requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed")
+}
