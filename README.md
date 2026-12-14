@@ -466,3 +466,7 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 silmap is intended for authorized security assessments only. You are
 responsible for complying with the law and with the scope and rules of
 engagement of your assessment. The authors accept no liability for misuse.
+
+## License
+
+Released under the [MIT License](LICENSE).
