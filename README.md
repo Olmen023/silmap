@@ -1,5 +1,15 @@
 # silmap
 
+[![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
+![Parsers](https://img.shields.io/badge/passive%20parsers-19-informational)
+![Packets sent](https://img.shields.io/badge/packets%20sent-0-success)
+
+**TL;DR** — run silmap on a host inside a network you are authorized to assess
+and it builds an inventory of hosts, switches, routers, VLANs and gateways
+purely from the broadcast and multicast traffic already on the segment. Zero
+packets sent, every parser fuzzed, every session bound to a Rules of
+Engagement file and an append-only audit log.
+
 Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
@@ -427,7 +437,9 @@ parser, the correlator and every report format; any failing input is kept as
 a regression seed under `testdata/fuzz/` in the package that found it.
 
 The race detector (`go test -race ./...`) needs cgo and a C toolchain, so it is
-**not** part of `make check`; run it on a cgo-capable machine.
+**not** part of `make check`; run it on a cgo-capable machine. On Linux, with
+cgo enabled, the live capture backend is compiled too, so the libpcap headers
+must be installed (`libpcap-dev` on Debian/Ubuntu).
 
 ## Flags
 
@@ -448,3 +460,9 @@ The race detector (`go test -race ./...`) needs cgo and a C toolchain, so it is
 | `-active-delay` | `200ms` | Delay between active ARP probes |
 | `-active-max` | `1024` | Max active ARP probes to send |
 | `-version` | | Print version and exit |
+
+## Disclaimer
+
+silmap is intended for authorized security assessments only. You are
+responsible for complying with the law and with the scope and rules of
+engagement of your assessment. The authors accept no liability for misuse.

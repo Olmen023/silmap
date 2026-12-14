@@ -12,5 +12,8 @@ configs/roe.json
 # Generated demo capture (reproduce with `make demo` / cmd/gendemo)
 /testdata/demo.pcap
 
+# Long fuzzing campaigns: local corpus, logs and crashers (not part of the repo)
+.fuzzlong/
+
 # Go
 /vendor/
