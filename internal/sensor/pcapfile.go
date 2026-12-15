@@ -133,6 +133,14 @@ func readPacket(r *pcapgo.Reader) (data []byte, ci gopacket.CaptureInfo, err err
 // Frames implements PacketSource.
 func (s *PcapFileSource) Frames() <-chan Frame { return s.ch }
 
+// Err returns the read error encountered so far, or nil. It is read under the
+// lock because the replay goroutine may still be writing it.
+func (s *PcapFileSource) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
 // Close stops the replay and returns any read error encountered. The error is
 // read under the lock because the replay goroutine may still be writing it when
 // Close is called early (e.g. on a capture time-box or interrupt).
@@ -142,7 +150,5 @@ func (s *PcapFileSource) Close() error {
 	default:
 		close(s.done)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.err
+	return s.Err()
 }

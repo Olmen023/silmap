@@ -2,6 +2,9 @@ package sensor
 
 import (
 	"errors"
+	"fmt"
+	"io"
+	"sync"
 
 	"github.com/google/gopacket"
 )
@@ -37,6 +40,8 @@ type LiveSource struct {
 	done    chan struct{}
 	stopped chan struct{}
 	iface   string
+	mu      sync.Mutex // guards err: the loop writes it, Close/Err read it
+	err     error
 }
 
 // newLiveSource starts the reader loop on r and returns the source. r is owned
@@ -51,6 +56,14 @@ func newLiveSource(r packetReader, iface string) *LiveSource {
 	}
 	go s.loop()
 	return s
+}
+
+// setErr records a read error under the lock. Only the loop calls it, at most
+// once (it returns right after), so it holds the first qualifying error.
+func (s *LiveSource) setErr(e error) {
+	s.mu.Lock()
+	s.err = e
+	s.mu.Unlock()
 }
 
 func (s *LiveSource) loop() {
@@ -68,6 +81,16 @@ func (s *LiveSource) loop() {
 					continue
 				}
 			}
+			// A clean end of the stream (io.EOF) is not an error; a Close
+			// signal is handled above, so it is not an error either. Anything
+			// else (adapter unplugged, host suspended) is the first read error.
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			// Written before the deferred close(s.ch) runs, so a reader that
+			// sees the channel closed already sees the error (and Close reads
+			// it under the mutex).
+			s.setErr(fmt.Errorf("live capture on %q stopped: %w", s.iface, err))
 			return
 		}
 		select {
@@ -81,9 +104,19 @@ func (s *LiveSource) loop() {
 // Frames implements PacketSource.
 func (s *LiveSource) Frames() <-chan Frame { return s.ch }
 
-// Close stops the loop and returns once the handle has been released. It is
-// idempotent: signalling done is a no-op after the first call, and waiting on
-// stopped returns immediately once the loop has already exited.
+// Err returns the read error that stopped the loop, or nil for a normal end
+// (io.EOF or a Close signal). It is safe to call once the loop has ended; read
+// under the lock because the loop may still be writing it.
+func (s *LiveSource) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+// Close stops the loop and returns once the handle has been released, then
+// reports any read error the loop hit (Err). It is idempotent: signalling done
+// is a no-op after the first call, and waiting on stopped returns immediately
+// once the loop has already exited.
 func (s *LiveSource) Close() error {
 	select {
 	case <-s.done:
@@ -91,5 +124,5 @@ func (s *LiveSource) Close() error {
 		close(s.done)
 	}
 	<-s.stopped
-	return nil
+	return s.Err()
 }
