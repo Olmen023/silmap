@@ -480,7 +480,7 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-roe` | `configs/roe.json` | Rules of Engagement file (must be valid and unexpired) |
 | `-pcap` | | Analyze a capture file offline |
 | `-live` | | Capture live on an interface (linux + cgo build, or a Windows `-tags npcap` build with Npcap) |
-| `-list-ifaces` | | List the local capture interfaces and exit (no ROE or audit) |
+| `-list-ifaces` | | List the local capture interfaces and exit (no ROE or audit); takes no other flag |
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
 | `-db` | | SQLite file to persist the inventory (default: in-memory); a reused file is never modified, and the report is re-filtered by the current ROE (CIDRs and interfaces) |
 | `-out` | `.` | Directory for the SQLite store and the audit log |
