@@ -1,10 +1,24 @@
 # Changelog
 
 All notable changes to silmap are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/); this project is pre-1.0 and
-not yet versioned, so changes are grouped under *Unreleased*.
+[Keep a Changelog](https://keepachangelog.com/) and the project uses
+[Semantic Versioning](https://semver.org/); while it is pre-1.0, a minor
+version may change flags or report formats.
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-15
+
+First tagged release. Binaries for Linux and Windows (amd64), with their
+SHA256SUMS, are attached to the GitHub release:
+
+- `silmap_<v>_linux_amd64` and `silmap_<v>_windows_amd64.exe` are pure Go and
+  analyse capture files offline (`-pcap`);
+- `silmap_<v>_linux_amd64_live` adds live capture (`-live`) and the opt-in
+  active ARP sweep; it is built on Ubuntu 24.04 and needs glibc 2.39 or
+  newer and libpcap installed;
+- `silmap_<v>_windows_amd64_npcap.exe` adds live capture on Windows and needs
+  Npcap installed.
 
 ### Security
 
@@ -33,6 +47,15 @@ not yet versioned, so changes are grouped under *Unreleased*.
   its MAC was seen on; closing it needs a sender and interface per sighting.
 
 ### Added
+
+- **Continuous integration and releases.** A GitHub Actions workflow runs
+  gofmt, go vet and staticcheck (also for the Windows and `-tags npcap`
+  builds), the tests, the race detector with the live backend on Linux, the
+  Windows tests with and without `-tags npcap`, and builds every released
+  binary. Pushing a `v*` tag runs the same gates and publishes a release with
+  the binaries and SHA256SUMS (`scripts/build-release.sh`), its notes taken
+  from this file. Actions are pinned by commit SHA and the workflows hold
+  read-only permissions, except the release job that creates the release.
 
 - **Live capture on Windows with Npcap.** `-live <iface>` now also works on a
   Windows build made with `-tags npcap`: Npcap (`wpcap.dll`) is loaded at

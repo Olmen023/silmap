@@ -7,8 +7,9 @@ LDFLAGS := -X main.version=$(VERSION)
 
 .PHONY: build test vet fmt fmtcheck cover fuzz bench lint live demo readme-example check clean
 
-# Run the pure-Go verification gates locally (the project has no CI): gofmt
-# cleanliness, go vet, the full test suite and a build. The race detector is
+# Run the pure-Go verification gates locally (CI runs these and more, see
+# .github/workflows/ci.yml): gofmt cleanliness, go vet, the full test suite
+# and a build. The race detector is
 # not included because it needs cgo/a C toolchain; run `go test -race ./...` on
 # a cgo-capable machine for that.
 check: fmtcheck vet test build

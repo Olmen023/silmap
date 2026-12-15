@@ -1,0 +1,120 @@
+# Verification gates for every push to main and every pull request: the same
+# checks as `make check` plus staticcheck, the race detector and the builds
+# of every released binary. Nothing here captures or sends traffic.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call: # the release workflow runs every gate before publishing
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  STATICCHECK_VERSION: "2026.2.2"
+
+jobs:
+  check:
+    name: lint and test (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The default pure-Go build (offline only); the cgo live backend is
+    # covered by the race job, which installs libpcap.
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt-clean:"; echo "$unformatted"; exit 1
+          fi
+      - name: go vet (default, windows, windows -tags npcap)
+        run: |
+          go vet ./...
+          GOOS=windows go vet ./...
+          GOOS=windows go vet -tags npcap ./...
+      - name: staticcheck
+        run: |
+          go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+          "$(go env GOPATH)/bin/staticcheck" ./...
+          GOOS=windows "$(go env GOPATH)/bin/staticcheck" -tags npcap ./...
+      - name: go test
+        run: go test -count=1 ./...
+
+  race:
+    name: race detector and live build (linux + cgo)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: install libpcap headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpcap-dev
+      - name: go vet (cgo, live backend)
+        env:
+          CGO_ENABLED: "1"
+        run: go vet ./...
+      - name: staticcheck (cgo, live backend and active sweep)
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+          "$(go env GOPATH)/bin/staticcheck" ./...
+      - name: go test -race (live backend compiled in)
+        env:
+          CGO_ENABLED: "1"
+        run: go test -count=1 -race ./...
+
+  windows:
+    name: test (windows, default and -tags npcap)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: go test (default build, offline only)
+        run: go test -count=1 -short ./...
+      # Npcap is not installed on the runner: these tests exercise the backend
+      # with a fake reader and never open an interface.
+      - name: go test -tags npcap (live backend compiled in)
+        run: go test -tags npcap -count=1 -short ./internal/sensor ./cmd/silmap
+
+  build:
+    name: build release binaries
+    # Pinned, not -latest: the cgo live binary links against this glibc (2.39).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: install libpcap headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpcap-dev
+      - name: build every release variant
+        run: ./scripts/build-release.sh "ci-${GITHUB_SHA::12}" dist
+      - name: list artifacts
+        run: ls -l dist && cat dist/SHA256SUMS
