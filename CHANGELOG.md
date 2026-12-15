@@ -7,6 +7,14 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+### Changed
+
+- **No more silently ignored command-line parts.** `-list-ifaces` combined
+  with other flags, and stray positional arguments (`silmap -pcap a.pcap
+  extra`, or the `true` in `-active-arp true`, which also stopped flag
+  parsing) are now usage errors (exit 2) instead of being ignored.
+  `-version` still ignores other flags.
+
 ## [0.1.0] - 2026-12-15
 
 First tagged release. Binaries for Linux and Windows (amd64), with their
