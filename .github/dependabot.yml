@@ -1,0 +1,27 @@
+# Weekly update pull requests for the SHA-pinned GitHub Actions and the Go
+# modules. Dependabot rewrites both the pinned SHA and its version comment.
+# Minor and patch updates arrive grouped in one pull request per ecosystem,
+# majors one by one; CI gates them. The release-only actions are not run by
+# CI, so a major bump to one of them needs a look before the next tag.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7 # let a fresh release settle before adopting it
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"] # majors arrive one PR each
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      go-modules:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

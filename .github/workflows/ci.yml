@@ -101,9 +101,18 @@ jobs:
         run: go test -tags npcap -count=1 -short ./internal/sensor ./cmd/silmap
 
   build:
-    name: build release binaries
-    # Pinned, not -latest: the cgo live binary links against this glibc (2.39).
-    runs-on: ubuntu-24.04
+    name: build release binaries (${{ matrix.set }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pinned, not -latest: the cgo live binaries link against this
+          # glibc (2.39). The arm64 set is built natively, cgo included.
+          - set: amd64
+            runner: ubuntu-24.04
+          - set: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,7 +123,15 @@ jobs:
           go-version-file: go.mod
       - name: install libpcap headers
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpcap-dev
-      - name: build every release variant
-        run: ./scripts/build-release.sh "ci-${GITHUB_SHA::12}" dist
+      # The other jobs test on amd64; run the suite once on arm64 as well.
+      - name: go test (arm64, live backend compiled in)
+        if: matrix.set == 'linux-arm64'
+        env:
+          CGO_ENABLED: "1"
+        run: go test -count=1 -short ./...
+      - name: build the release variants
+        env:
+          SET: ${{ matrix.set }}
+        run: ./scripts/build-release.sh "ci-${GITHUB_SHA::12}" dist "$SET"
       - name: list artifacts
         run: ls -l dist && cat dist/SHA256SUMS
