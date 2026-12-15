@@ -146,6 +146,13 @@ func (s *Sensor) Run(ctx context.Context) error {
 			return nil
 		case f, ok := <-s.source.Frames():
 			if !ok {
+				// The source ended on its own. A source that exposes Err() and
+				// reports a read error (adapter unplugged, truncated/unreadable
+				// pcap) ended abnormally, so the audit says source_error rather
+				// than source_exhausted.
+				if e, has := s.source.(interface{ Err() error }); has && e.Err() != nil {
+					reason = "source_error"
+				}
 				return nil
 			}
 			frames++

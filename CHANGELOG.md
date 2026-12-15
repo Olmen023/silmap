@@ -165,7 +165,8 @@ SHA256SUMS, are attached to the GitHub release:
 - **Audit trail as self-contained evidence.** `session_start` now records the
   full authorization context it ran under — the in-scope CIDRs, the time-box
   and the expiry — and `session_stop` records *why* the capture ended
-  (`deadline`, `interrupted` or `source_exhausted`), so the append-only log
+  (`deadline`, `interrupted`, `source_exhausted`, or `source_error` when
+  the source failed), so the append-only log
   answers "what scope and window was this authorized for, and did it close
   cleanly?" without reference to an ROE file that may have changed since.
 - **FHRP-aware IP-conflict triage.** First-hop redundancy virtual MACs
@@ -249,6 +250,14 @@ SHA256SUMS, are attached to the GitHub release:
 
 ### Fixed
 
+- **Live capture no longer ends silently on a read error.** An adapter
+  unplugged or a host suspended mid-capture used to end the live loop with
+  `LiveSource.Close()` returning nil, so the run finished like a normal end.
+  The loop now records the first read error (wrapped as `live capture on
+  "<iface>" stopped: …`) and `Close()` returns it, so the run warns on stderr
+  (or fails when no frame was read), and the audit trail records
+  `source_error` instead of `source_exhausted`. The pcap replay likewise
+  records `source_error` for a truncated, unreadable or non-Ethernet file.
 - **Three gaps in the ROE text scrub.** An NBT-NS summary whose NetBIOS name
   is, whole, an out-of-scope inet_aton address ("nbt-ns release
   134744072<20>") is redacted whatever the opcode, not only when the event

@@ -3,6 +3,7 @@ package sensor
 import (
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,8 +78,9 @@ func TestLiveLoopDeliversAfterTimeouts(t *testing.T) {
 	if len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Fatalf("got %v, want [1 2]", got)
 	}
+	// io.EOF is a normal end, not a read error.
 	if err := s.Close(); err != nil {
-		t.Fatal(err)
+		t.Fatalf("Close() = %v, want nil after io.EOF", err)
 	}
 }
 
@@ -110,8 +112,9 @@ func TestLiveLoopCloseDuringTimeouts(t *testing.T) {
 	}
 }
 
-// TestLiveLoopOtherErrorClosesChannel: a non-timeout read error ends the loop
-// and closes the frames channel.
+// TestLiveLoopOtherErrorClosesChannel: a non-timeout read error ends the loop,
+// closes the frames channel, and surfaces the error (wrapped with the interface
+// name) via both Err() and Close().
 func TestLiveLoopOtherErrorClosesChannel(t *testing.T) {
 	boom := errors.New("boom")
 	fr := &fakeReader{results: []readResult{{err: boom}}}
@@ -124,8 +127,11 @@ func TestLiveLoopOtherErrorClosesChannel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("channel not closed after a non-timeout error")
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
+	if err := s.Err(); err == nil || !strings.Contains(err.Error(), "eth0") || !errors.Is(err, boom) {
+		t.Fatalf("Err() = %v, want it to name eth0 and wrap boom", err)
+	}
+	if err := s.Close(); err == nil || !strings.Contains(err.Error(), "eth0") {
+		t.Fatalf("Close() = %v, want it to name eth0", err)
 	}
 }
 
