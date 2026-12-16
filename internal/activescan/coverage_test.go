@@ -91,9 +91,10 @@ type cancelOnStartAuditor struct {
 	cancel context.CancelFunc
 }
 
-func (a *cancelOnStartAuditor) SweepStart(e string, targets int) {
-	a.fakeAuditor.SweepStart(e, targets)
+func (a *cancelOnStartAuditor) SweepStart(e string, targets int) error {
+	err := a.fakeAuditor.SweepStart(e, targets)
 	a.cancel()
+	return err
 }
 
 type sweepResult struct {

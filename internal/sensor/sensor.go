@@ -59,6 +59,8 @@ type Sensor struct {
 	// the "[out of scope]" labels the scrub of the current text inserts.
 	removed map[string]uint64
 	tally   int
+	// started is set once Start has recorded session_start.
+	started bool
 }
 
 // Stats are the capture counters a run produced, available after Run returns.
@@ -119,9 +121,29 @@ func stopReason(err error) string {
 	return "interrupted"
 }
 
+// Start records the session_start audit record, which carries the ROE the
+// capture runs under. Run calls it if the caller has not; a caller that also
+// runs the active sweep calls it first, so no probe can go out before the
+// session and its authorized scope are on record. A failure is sticky in the
+// audit log: the capture must not run.
+func (s *Sensor) Start() error {
+	if s.started {
+		return nil
+	}
+	if err := s.audit.SessionStart(s.roe); err != nil {
+		return fmt.Errorf("capture not started: %w", err)
+	}
+	s.started = true
+	return nil
+}
+
 // Run captures until the context is cancelled or the ROE time-box elapses,
-// whichever comes first, then closes the event channel.
-func (s *Sensor) Run(ctx context.Context) error {
+// whichever comes first, then closes the event channel. A failure to write
+// the audit trail — SessionStart at the outset, or any record while running —
+// ends the capture with an error and no further records: without a trail the
+// sensor must not keep capturing, so no further events are emitted and no
+// session_stop is recorded (a failed log cannot record it).
+func (s *Sensor) Run(ctx context.Context) (err error) {
 	defer close(s.out)
 	defer s.source.Close()
 
@@ -133,14 +155,30 @@ func (s *Sensor) Run(ctx context.Context) error {
 	var frames, dropped, events uint64
 	byProto := map[model.Protocol]uint64{}
 	reason := "source_exhausted"
-	s.audit.SessionStart(s.roe)
+	// No session_start record means no audit trail: refuse to capture. The
+	// error is sticky, so no SessionStop is attempted.
+	if err := s.Start(); err != nil {
+		return err
+	}
 	defer func() {
 		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events, ByProtocol: byProto, OutOfScope: s.removed}
-		s.audit.SessionStop(frames, dropped, events, reason)
+		// The audit error is sticky: once it is already being returned, the
+		// failed SessionStop repeats it and is not joined a second time.
+		if serr := s.audit.SessionStop(frames, dropped, events, reason); serr != nil && !errors.Is(err, serr) {
+			err = errors.Join(err, serr)
+		}
 	}()
 
 	for {
+		// Fail closed as soon as the trail is lost, even between iterations.
 		select {
+		case <-s.audit.Failed():
+			return fmt.Errorf("capture stopped: %w", s.audit.Err())
+		default:
+		}
+		select {
+		case <-s.audit.Failed():
+			return fmt.Errorf("capture stopped: %w", s.audit.Err())
 		case <-ctx.Done():
 			reason = stopReason(ctx.Err())
 			return nil
@@ -154,6 +192,13 @@ func (s *Sensor) Run(ctx context.Context) error {
 					reason = "source_error"
 				}
 				return nil
+			}
+			// A frame read after the failure must not produce an event, even
+			// if the select above picked the frame case over Failed.
+			select {
+			case <-s.audit.Failed():
+				return fmt.Errorf("capture stopped: %w", s.audit.Err())
+			default:
 			}
 			frames++
 			if !s.roe.InterfaceAllowed(f.Iface) {
@@ -185,10 +230,20 @@ func (s *Sensor) Run(ctx context.Context) error {
 					}
 				}
 				s.scopeFacts(ev)
+				// The out channel is buffered, so the send below is almost
+				// always ready: a failure during this frame's parse must win
+				// over it, not tie with it in the select.
+				select {
+				case <-s.audit.Failed():
+					return fmt.Errorf("capture stopped: %w", s.audit.Err())
+				default:
+				}
 				events++
 				byProto[ev.Protocol]++
 				select {
 				case s.out <- *ev:
+				case <-s.audit.Failed():
+					return fmt.Errorf("capture stopped: %w", s.audit.Err())
 				case <-ctx.Done():
 					reason = stopReason(ctx.Err())
 					return nil

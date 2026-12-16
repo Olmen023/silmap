@@ -173,7 +173,7 @@ func run(o options) (err error) {
 	// idempotent, so the later explicit close and s.Run's own close are fine.
 	defer src.Close()
 
-	audit, err := sensor.NewAuditLog(filepath.Join(o.outDir, "silmap-audit.jsonl"))
+	audit, err := newAuditLog(filepath.Join(o.outDir, "silmap-audit.jsonl"))
 	if err != nil {
 		return err
 	}
@@ -202,6 +202,17 @@ func run(o options) (err error) {
 	ctx, cancel := context.WithDeadline(ctx, r.CaptureDeadline(time.Now()))
 	defer cancel()
 
+	// Fail closed on the audit trail: if it is lost, the passive loop and an
+	// active sweep both stop.
+	go cancelOnAuditFailure(ctx, audit, cancel)
+
+	// Record the session, and the ROE it runs under, before anything else can
+	// happen: the active sweep below transmits, so no probe may go out before
+	// session_start is on record. If it cannot be written, nothing runs.
+	if err := s.Start(); err != nil {
+		return err
+	}
+
 	// Start the (opt-in) active sweep before the correlator: if the sweep is
 	// refused, run returns without leaving a Consume goroutine blocked on an
 	// event channel that s.Run would never close. The capture handle is already
@@ -225,11 +236,16 @@ func run(o options) (err error) {
 	errc := make(chan error, 1)
 	go func() { errc <- corr.Consume(s.Events()) }()
 
-	if err := s.Run(ctx); err != nil {
-		return err
+	// An audit failure must not be returned before the correlator has drained
+	// the (now closed) event channel and the report is written: the captured
+	// results still stand, so the report goes out with an error that flags the
+	// missing trail. A non-audit Run error keeps today's fail-fast behaviour.
+	runErr := s.Run(ctx)
+	if runErr != nil && !errors.Is(runErr, sensor.ErrAudit) {
+		return runErr
 	}
 	if err := <-errc; err != nil {
-		return err
+		return errors.Join(runErr, err)
 	}
 
 	st2 := s.Stats()
@@ -238,13 +254,16 @@ func run(o options) (err error) {
 	if b := protoBreakdown(st2.ByProtocol); b != "" {
 		fmt.Fprintf(os.Stderr, "silmap: by protocol: %s\n", b)
 	}
+	if runErr != nil {
+		fmt.Fprintln(os.Stderr, "silmap: warning: audit log write failed, the audit trail is incomplete; writing the report with what was captured")
+	}
 	// A capture read error with no frame read at all (missing, unreadable or
 	// non-pcap file) is a failure: an empty report would look like a quiet
 	// segment. After at least one frame (e.g. a truncated pcap) it is a warning:
 	// the results so far still stand, but the capture was incomplete.
 	if cerr := src.Close(); cerr != nil {
 		if st2.Frames == 0 {
-			return fmt.Errorf("capture source error, no frame read: %w", cerr)
+			return errors.Join(runErr, fmt.Errorf("capture source error, no frame read: %w", cerr))
 		}
 		fmt.Fprintf(os.Stderr, "silmap: warning: capture source error (results may be incomplete): %v\n", cerr)
 	}
@@ -260,16 +279,16 @@ func run(o options) (err error) {
 	})
 	removed := mergeRemoved(st2.OutOfScope, filtered)
 	if err := emit(o, meta, data.Hosts, data.Queriers, data.WantedIPs, data.Facts, data.Conflicts, st.Truncated(), removed); err != nil {
-		return err
+		return errors.Join(runErr, err)
 	}
 	// The store reads return what they could read: a database read error
 	// leaves a short or empty inventory that would pass for a quiet segment.
 	// The report is still written (what was read stands), but the run fails so
 	// the exit status flags it as incomplete.
 	if rerr := st.ReadErr(); rerr != nil {
-		return fmt.Errorf("reading the inventory store failed, the report may be incomplete: %w", rerr)
+		return errors.Join(runErr, fmt.Errorf("reading the inventory store failed, the report may be incomplete: %w", rerr))
 	}
-	return nil
+	return runErr
 }
 
 // closeInto closes c and, if that fails, joins the error into *err with
@@ -399,7 +418,7 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 		defer close(done)
 		defer sender.Close()
 		n, err := activescan.Sweep(ctx, r, sender, opts, audit)
-		if err != nil && (ctx.Err() == nil || errors.Is(err, activescan.ErrROEExpired)) {
+		if err != nil && (ctx.Err() == nil || errors.Is(err, activescan.ErrROEExpired) || errors.Is(err, sensor.ErrAudit)) {
 			fmt.Fprintln(os.Stderr, "silmap: active sweep:", err)
 		}
 		fmt.Fprintf(os.Stderr, "silmap: active sweep sent %d probe(s)\n", n)
@@ -425,6 +444,22 @@ func protoBreakdown(m map[model.Protocol]uint64) string {
 	}
 	return strings.Join(parts, " ")
 }
+
+// cancelOnAuditFailure cancels the capture when the audit log fails, so the
+// passive loop and an active sweep stop without a trail. It returns when the
+// log fails or ctx is done (run's deferred cancel always ends ctx, so it
+// cannot outlive run).
+func cancelOnAuditFailure(ctx context.Context, audit *sensor.AuditLog, cancel context.CancelFunc) {
+	select {
+	case <-audit.Failed():
+		cancel()
+	case <-ctx.Done():
+	}
+}
+
+// newAuditLog is the audit-log constructor run uses; tests replace it to
+// inject a log whose writes fail.
+var newAuditLog = sensor.NewAuditLog
 
 // openStore is the store constructor run uses; tests replace it to inject a
 // store whose reads fail.

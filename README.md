@@ -139,7 +139,12 @@ the crashing inputs it has found kept as regression seeds.
   header and the JSON `meta` object.
 - SQLite persistence, one database per engagement.
 - ROE enforcement (interfaces, in-scope CIDRs, time-box, expiry) and an
-  append-only audit log of every capture session.
+  append-only audit log of every capture session. The audit log fails closed:
+  the session and its ROE are recorded before any frame is processed or any
+  probe is sent; if that record cannot be written (disk full, I/O error)
+  nothing starts. A write that fails later stops the capture and the active
+  sweep (no event is emitted and no new probe starts after it), then silmap writes the report with
+  what it already captured, says so on stderr and exits 1.
 
 ## Architecture
 

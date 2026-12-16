@@ -17,6 +17,16 @@ version may change flags or report formats.
 
 ### Changed
 
+- **The audit log fails closed (behaviour change).** A failed write to
+  `silmap-audit.jsonl` (disk full, an I/O error) used to be ignored, and the
+  capture, or the active ARP sweep, went on without a trail. Now silmap stops
+  instead. The session start, with the ROE, is recorded before any frame
+  is processed or any probe is sent (it used to be written after the active
+  sweep had started); if it cannot be written, silmap exits 1 without capturing. If the
+  sweep start cannot be recorded, no probe is sent. A write that fails later
+  stops the capture and the sweep: no event is emitted and no new probe
+  starts after it. The report is still written with what was captured, a warning
+  goes to stderr, and silmap exits 1.
 - **A missing Rules of Engagement file explains itself.** Besides the
   "file not found" error, silmap now says to check the `-roe` path or to
   write a file from `configs/roe.example.json` and pass it with
