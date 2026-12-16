@@ -51,6 +51,7 @@ func fuzzCases(tb testing.TB) []fuzzCase {
 		{name: "rip", parser: RIP{}, seeds: ripSeeds(tb)},
 		{name: "dtp", parser: DTP{}, seeds: dtpSeeds(tb)},
 		{name: "vtp", parser: VTP{}, seeds: vtpSeeds(tb)},
+		{name: "ndp", parser: NDP{}, seeds: ndpSeeds(tb)},
 	}
 }
 
@@ -712,14 +713,15 @@ func checkEventCommon(t *testing.T, name string, p sensor.Parser, data []byte, e
 	owner("VLANs", len(ev.VLANs) > 0, "vtp")
 	owner("VTPDomain", ev.VTPDomain != "", "vtp")
 	owner("VTPUpdater", ev.VTPUpdater != "", "vtp")
-	owner("Routers", len(ev.Routers) > 0, "hsrp", "vrrp", "dhcp")
+	owner("Routers", len(ev.Routers) > 0, "hsrp", "vrrp", "dhcp", "ndp")
 	owner("Routes", len(ev.Routes) > 0, "rip")
-	owner("Resolvers", len(ev.Resolvers) > 0, "dhcp")
-	owner("NetDomain", ev.NetDomain != "", "dhcp")
+	owner("Resolvers", len(ev.Resolvers) > 0, "dhcp", "ndp")
+	owner("NetDomain", ev.NetDomain != "", "dhcp", "ndp")
 	owner("DHCPServer", ev.DHCPServer != "", "dhcp")
 	owner("STPRoot", ev.STPRoot != "", "stp")
 	owner("MgmtIP", ev.MgmtIP != "", "cdp", "lldp")
-	owner("WantedIP", ev.WantedIP != "", "arp")
+	owner("WantedIP", ev.WantedIP != "", "arp", "ndp")
+	owner("Prefixes", len(ev.Prefixes) > 0, "ndp")
 	owner("Query", ev.Query != "", "llmnr", "nbtns", "mdns")
 	owner("Domain", ev.Domain != "", "nbtns", "browser")
 	// A routing or DTP service label drives a finding: no other protocol may
@@ -794,6 +796,7 @@ var fuzzProps = map[string]func(t *testing.T, data []byte, ev *model.Event){
 	"rip":     propRIP,
 	"dtp":     propDTP,
 	"vtp":     propVTP,
+	"ndp":     propNDP,
 }
 
 // arpName reports whether name lies under the ".arpa" reverse-mapping tree.
@@ -1297,6 +1300,118 @@ func propRIP(t *testing.T, data []byte, ev *model.Event) {
 	}
 }
 
+// ndpMessage returns the IPv6 header and the ICMPv6 message of data as the
+// NDP parser reads them, or ok=false.
+func ndpMessage(data []byte) (ip6 *layers.IPv6, msg []byte, ok bool) {
+	return icmp6Message(decodeFrame(data))
+}
+
+func propNDP(t *testing.T, data []byte, ev *model.Event) {
+	ip6, msg, ok := ndpMessage(data)
+	if !ok || ip6.HopLimit != 255 || msg[1] != 0 || msg[0] < 133 || msg[0] > 137 {
+		t.Fatalf("ndp: event for a frame that is no NDP message (ok=%v)", ok)
+	}
+	typ, body := msg[0], msg[4:]
+	isV6 := func(v string) bool { return strings.Contains(v, ":") && net.ParseIP(v) != nil }
+	if ev.SrcIP != "" && !isV6(ev.SrcIP) {
+		t.Errorf("ndp: SrcIP = %q is not an IPv6 address", ev.SrcIP)
+	}
+	if ev.WantedIP != "" {
+		if typ != 135 || !isV6(ev.WantedIP) || ev.WantedIP == ev.SrcIP {
+			t.Errorf("ndp: WantedIP %q from a type-%d message (SrcIP %q)", ev.WantedIP, typ, ev.SrcIP)
+		}
+	}
+	if !strings.HasPrefix(ev.Summary, "ndp ") {
+		t.Errorf("ndp: Summary = %q", ev.Summary)
+	}
+	if ev.Role != "" && ev.Role != "network-device" {
+		t.Errorf("ndp: Role = %q", ev.Role)
+	}
+	// The sender's MAC is the Ethernet source.
+	if eth := decodeFrame(data).Layer(layers.LayerTypeEthernet); eth == nil || ev.SrcMAC != eth.(*layers.Ethernet).SrcMAC.String() {
+		t.Errorf("ndp: SrcMAC = %q is not the Ethernet source", ev.SrcMAC)
+	}
+	// Only a Router Advertisement carries network-wide facts.
+	if typ != 134 && (len(ev.Routers) > 0 || len(ev.Prefixes) > 0 || len(ev.Resolvers) > 0 || ev.NetDomain != "" || ev.Service != "") {
+		t.Errorf("ndp: type %d carries router advertisement facts: %+v", typ, ev)
+	}
+	// An unspecified source (RS, DAD) is no host; any other event from it is
+	// about a target address only in DAD.
+	if ip6.SrcIP.IsUnspecified() && typ != 135 && ev.SrcIP != "" {
+		t.Errorf("ndp: type %d from :: attributed to %q", typ, ev.SrcIP)
+	}
+	switch typ {
+	case 134:
+		if len(body) < 12 {
+			t.Fatalf("ndp: RA event for a %d-byte body", len(body))
+		}
+		if ev.Role != "network-device" || ev.SrcIP != ip6.SrcIP.String() {
+			t.Errorf("ndp: RA Role %q SrcIP %q, want the sender as a network device", ev.Role, ev.SrcIP)
+		}
+		want := "ndp-ra"
+		if body[1]&0x80 != 0 {
+			want += "/managed"
+		}
+		if body[1]&0x40 != 0 {
+			want += "/other"
+		}
+		if ev.Service != want {
+			t.Errorf("ndp: RA Service = %q, want %q", ev.Service, want)
+		}
+		// A router (lifetime > 0) is only ever the IPv6 source.
+		if lifetime := int(body[2])<<8 | int(body[3]); lifetime > 0 {
+			if !reflect.DeepEqual(ev.Routers, []string{ip6.SrcIP.String()}) {
+				t.Errorf("ndp: RA lifetime %d, Routers = %v, want the IPv6 source", lifetime, ev.Routers)
+			}
+		} else if len(ev.Routers) != 0 {
+			t.Errorf("ndp: RA lifetime 0 names routers %v", ev.Routers)
+		}
+		if len(ev.Prefixes) > 16 || len(ev.Resolvers) > 8 {
+			t.Errorf("ndp: %d prefixes, %d resolvers (maximum 16 and 8)", len(ev.Prefixes), len(ev.Resolvers))
+		}
+		seen := map[string]bool{}
+		for _, p := range ev.Prefixes {
+			ip, n, err := net.ParseCIDR(p)
+			ones, _ := n.Mask.Size()
+			if err != nil || !strings.Contains(p, ":") || ip.Equal(net.IPv6zero) && ones == 0 || !ip.Equal(n.IP) || n.String() != p || ones < 1 || seen[p] {
+				t.Errorf("ndp: prefix %q is not a distinct canonical IPv6 prefix of length 1..128", p)
+			}
+			seen[p] = true
+		}
+		for _, r := range ev.Resolvers {
+			if !isV6(r) {
+				t.Errorf("ndp: resolver %q is not an IPv6 address", r)
+			}
+		}
+		if len(ev.NetDomain) > 255 || ev.NetDomain != strings.TrimSpace(ev.NetDomain) {
+			t.Errorf("ndp: NetDomain = %q", ev.NetDomain)
+		}
+		for _, c := range []byte(ev.NetDomain) {
+			if c < 0x20 || c > 0x7e {
+				t.Errorf("ndp: NetDomain = %q holds a non-printable byte", ev.NetDomain)
+				break
+			}
+		}
+	case 136:
+		// The advertised target only becomes the host when the sender is that
+		// host; otherwise the host is the IPv6 source.
+		if ev.SrcIP != ip6.SrcIP.String() && (len(body) < 20 || ev.SrcIP != net.IP(body[4:20]).String()) {
+			t.Errorf("ndp: NA SrcIP = %q is neither the source nor the target", ev.SrcIP)
+		}
+		if (body[0]&0x80 != 0) != (ev.Role == "network-device") {
+			t.Errorf("ndp: NA flags %#02x with Role %q", body[0], ev.Role)
+		}
+	case 137:
+		if ev.Role != "network-device" || ev.SrcIP != ip6.SrcIP.String() {
+			t.Errorf("ndp: Redirect Role %q SrcIP %q", ev.Role, ev.SrcIP)
+		}
+	default:
+		if ev.Role != "" {
+			t.Errorf("ndp: type %d has Role %q", typ, ev.Role)
+		}
+	}
+}
+
 func propDTP(t *testing.T, data []byte, ev *model.Event) {
 	m := dtpLabelRe.FindStringSubmatch(ev.Service)
 	if m == nil {
@@ -1467,3 +1582,4 @@ func FuzzMNDP(f *testing.F)    { fuzzOne(f, "mndp") }
 func FuzzRIP(f *testing.F)     { fuzzOne(f, "rip") }
 func FuzzDTP(f *testing.F)     { fuzzOne(f, "dtp") }
 func FuzzVTP(f *testing.F)     { fuzzOne(f, "vtp") }
+func FuzzNDP(f *testing.F)     { fuzzOne(f, "ndp") }

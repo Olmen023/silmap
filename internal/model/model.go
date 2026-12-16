@@ -31,6 +31,7 @@ const (
 	ProtoRIP     Protocol = "rip"
 	ProtoDTP     Protocol = "dtp"
 	ProtoVTP     Protocol = "vtp"
+	ProtoNDP     Protocol = "ndp"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows
@@ -74,6 +75,10 @@ type Event struct {
 	Routes    []string
 	Resolvers []string
 	NetDomain string
+	// Prefixes are the IPv6 on-link prefixes a router advertises (NDP Router
+	// Advertisement Prefix Information), in "2001:db8:1::/64" form: network-wide
+	// intel like Routes.
+	Prefixes []string
 	// DHCPServer is the DHCP server's own IP (option 54), a high-value target
 	// (often the domain controller) distinct from the gateway it hands out.
 	DHCPServer string

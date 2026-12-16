@@ -255,10 +255,10 @@ func (s *Sensor) Run(ctx context.Context) (err error) {
 
 // scopeFacts removes from an event's network facts every address outside the
 // ROE scope, or that does not parse (fail closed): the ARP who-has target, the
-// DHCP server, the gateways, the DNS resolvers, the VTP updater and the RIP
-// routes (a prefix stays only when it lies wholly inside an in-scope network,
-// and the RIP summary's route count is recomputed; the RIP parser does not
-// read next hops, so none can leak). Unlike
+// DHCP server, the gateways, the DNS resolvers, the VTP updater, the RIP
+// routes and the NDP prefixes (a prefix stays only when it lies wholly inside
+// an in-scope network, and the RIP summary's route count is recomputed; the
+// RIP parser does not read next hops, so none can leak). Unlike
 // SrcIP and MgmtIP, which describe the sender and drop the whole event, these
 // name other machines, so only the offending address goes and the rest of the
 // event (and the in-scope addresses of a list) is kept. In the free-text
@@ -280,6 +280,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	ev.VTPUpdater = s.scoped(ev.VTPUpdater)
 	ev.Routers = s.scopedList(ev.Routers)
 	ev.Resolvers = s.scopedList(ev.Resolvers)
+	ev.Prefixes = s.scopedPrefixes(ev.Prefixes)
 	if n := len(ev.Routes); n > 0 {
 		ev.Routes = s.scopedRoutes(ev.Routes)
 		// The per-event count of routes, out-of-scope ones included, would
@@ -443,6 +444,7 @@ func (s *Sensor) countScope(before, after *model.Event) {
 	s.countRemoved("gateway", len(before.Routers)-len(after.Routers))
 	s.countRemoved("dns", len(before.Resolvers)-len(after.Resolvers))
 	s.countRemoved("route", len(before.Routes)-len(after.Routes))
+	s.countRemoved("prefix", len(before.Prefixes)-len(after.Prefixes))
 }
 
 // scrubName cleans an untrusted name the way the correlator will
@@ -893,6 +895,20 @@ func (s *Sensor) scopedRoutes(routes []string) []string {
 	for _, r := range routes {
 		if _, n, err := net.ParseCIDR(r); err == nil && s.roe.PrefixInScope(n) {
 			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// scopedPrefixes keeps the advertised IPv6 prefixes ("2001:db8:1::/64") that
+// lie wholly inside an in-scope network, in order: a supernet of the scope, or
+// one that does not parse, goes (fail closed). The same prefix rule as
+// scopedRoutes, applied to the NDP Router Advertisement Prefixes field.
+func (s *Sensor) scopedPrefixes(prefixes []string) []string {
+	var out []string
+	for _, p := range prefixes {
+		if _, n, err := net.ParseCIDR(p); err == nil && s.roe.PrefixInScope(n) {
+			out = append(out, p)
 		}
 	}
 	return out

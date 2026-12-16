@@ -119,6 +119,11 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		for _, r := range e.Routes {
 			_ = c.store.AddNetFact("route", cleanText(r))
 		}
+		// Advertised IPv6 on-link prefixes (NDP Router Advertisement), likewise
+		// network-wide. The report renders this fact kind in a later commit.
+		for _, p := range e.Prefixes {
+			_ = c.store.AddNetFact("ipv6-prefix", cleanText(p))
+		}
 		if e.SrcIP == "" && e.SrcMAC == "" {
 			continue
 		}

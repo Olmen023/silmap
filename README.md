@@ -1,7 +1,7 @@
 # silmap
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
-![Parsers](https://img.shields.io/badge/passive%20parsers-19-informational)
+![Parsers](https://img.shields.io/badge/passive%20parsers-20-informational)
 ![Packets sent](https://img.shields.io/badge/packets%20sent-0-success)
 
 **TL;DR** — run silmap on a host inside a network you are authorized to assess
@@ -14,7 +14,8 @@ Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
 Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF,
-EIGRP, MNDP, RIP, DTP, VTP and STP — and correlates it into a host graph, **without ever
+EIGRP, MNDP, RIP, DTP, VTP and STP, plus IPv6 Neighbor Discovery when the ROE
+opts in — and correlates it into a host graph, **without ever
 putting a packet on the wire**.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
@@ -45,7 +46,7 @@ the crashing inputs it has found kept as regression seeds.
 
 ## Features
 
-- Nineteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Nineteen passive parsers by default, plus IPv6 NDP when the ROE opts in: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
   CDP also carries the exact platform/model string), HSRP + VRRP (the virtual
@@ -188,7 +189,8 @@ the `PacketSource` seam:
   narrowed by a BPF filter. The default Windows build leaves it out, so offline
   analysis loads no DLL at all.
 
-Nineteen passive parsers feed the correlator:
+Nineteen passive parsers feed the correlator by default, and a twentieth (NDP)
+when the ROE opts in to IPv6 link-local scope:
 
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
@@ -244,6 +246,22 @@ Nineteen passive parsers feed the correlator:
   line, kept apart from the native VLAN CDP/LLDP report so a large or forged
   advert cannot crowd it out). VTPv3 Summary/Subset adverts are not decoded beyond marking
   the sender a VTPv3 switch. The MD5 digest is never read.
+- **NDP** (ICMPv6 133–137; only with `"ipv6_link_local": true` in the ROE) —
+  IPv6 Neighbor Discovery: Router Advertisements name the IPv6 default
+  gateway, whether hosts get addresses from DHCPv6 (`ndp-ra/managed`) or other
+  settings from it (`/other`), the advertised on-link prefixes (kept only when
+  they lie inside an in-scope network; stored in the inventory database, not
+  yet shown in the reports), RDNSS resolvers and the DNSSL search
+  domain; Neighbor Solicitations and Duplicate Address Detection reveal hosts
+  and the addresses they are about to use; Neighbor Advertisements bind a MAC
+  to its link-local, global and privacy addresses, but only when the
+  advertisement is backed by the frame's own MAC and is authoritative (a
+  proxy's advertisement binds nothing). Messages with a hop limit other than
+  255 (possibly from off-link), Router Advertisements and Redirects not sent
+  from a link-local address, fragmented ones, and unspecified, multicast,
+  loopback or IPv4-mapped addresses where a host's own address belongs are
+  dropped; the extension-header chain and options are parsed by hand, with
+  caps on headers, options, prefixes and resolvers.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS
@@ -352,8 +370,8 @@ and Npcap on Windows (loaded at runtime — no SDK or cgo needed); `-list-ifaces
 (on a build with a live backend) shows the local
 interface names (`\Device\NPF_{...}` on Windows).
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
-`make demo` (the one-command showcase above, which exercises all nineteen
-parsers) and `make fuzz` (fuzz the parsers).
+`make demo` (the one-command showcase above, which exercises the nineteen
+parsers that run by default) and `make fuzz` (fuzz the parsers).
 
 ### Rules of Engagement file
 
@@ -367,7 +385,7 @@ unknown key is an error, so a typo can never widen the scope silently.
 | `in_scope_cidrs` | The authorized networks, IPv4 or IPv6; anything outside is dropped or scrubbed, unless `ipv6_link_local` admits it |
 | `max_capture_minutes` | Time-box of one capture session |
 | `expires_at` | End of the engagement; silmap refuses to start after it |
-| `ipv6_link_local` | Optional, default `false`. `true` also authorizes IPv6 link-local addresses (`fe80::/10`) seen through an authorized interface, so what the existing parsers see over IPv6 link-local (mDNS, SSDP, LLDP management addresses) is kept instead of dropped. Global IPv6 addresses still need an IPv6 entry in `in_scope_cidrs` |
+| `ipv6_link_local` | Optional, default `false`. `true` also authorizes IPv6 link-local addresses (`fe80::/10`) seen through an authorized interface, so what the parsers see over IPv6 link-local (mDNS, SSDP, LLDP management addresses) is kept instead of dropped, and turns on the NDP parser. Global IPv6 addresses still need an IPv6 entry in `in_scope_cidrs` |
 
 Every `session_start` record in the audit log repeats these fields, including
 `ipv6_link_local` (true or false), so the trail shows the scope each capture

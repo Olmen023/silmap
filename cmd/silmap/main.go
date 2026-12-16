@@ -185,13 +185,20 @@ func run(o options) (err error) {
 	}
 	defer closeInto(&err, "inventory store", st)
 
-	s := sensor.New(r, src, audit,
+	parsers := []sensor.Parser{
 		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
 		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
 		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.VRRP{},
 		protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{}, protocols.RIP{},
 		protocols.DTP{}, protocols.VTP{},
-	)
+	}
+	// The IPv6 parsers run only when the ROE opts in to link-local scope (the
+	// only IPv6 addresses otherwise reachable without a global in_scope_cidrs
+	// entry). With the field off, behaviour is exactly as before.
+	if r.IPv6LinkLocal {
+		parsers = append(parsers, protocols.NDP{})
+	}
+	s := sensor.New(r, src, audit, parsers...)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

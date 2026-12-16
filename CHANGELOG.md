@@ -18,6 +18,18 @@ version may change flags or report formats.
   does not replace `in_scope_cidrs`, which still scopes global IPv6. The
   `session_start` audit record now always includes `ipv6_link_local` (true
   or false). The README documents every ROE field.
+- **IPv6 Neighbor Discovery parser (NDP), opt-in.** With `ipv6_link_local`
+  set, silmap decodes Router and Neighbor Solicitations and Advertisements,
+  Duplicate Address Detection and Redirects: the IPv6 default gateway, the
+  DHCPv6 managed/other flags, RDNSS resolvers, the DNSSL domain, and hosts
+  with their link-local, global and privacy addresses, bound to a MAC only
+  when the advertisement carries that evidence. Advertised on-link prefixes
+  are stored as a new network fact (`ipv6-prefix`, not yet shown in the
+  reports) when they lie inside an in-scope network. Messages with a hop
+  limit other than 255, Router Advertisements and Redirects not sent from a
+  link-local address, fragmented ones, and unspecified, multicast, loopback
+  or IPv4-mapped host addresses are dropped; the parser has its own fuzz
+  target (also in `make fuzz`). Without the ROE field nothing changes.
 
 - **Security policy and issue templates.** `SECURITY.md` lists the supported
   versions and asks for vulnerabilities to be reported privately through
