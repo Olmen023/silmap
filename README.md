@@ -389,7 +389,11 @@ unknown key is an error, so a typo can never widen the scope silently.
 
 Every `session_start` record in the audit log repeats these fields, including
 `ipv6_link_local` (true or false), so the trail shows the scope each capture
-ran under.
+ran under. The report metadata carries `ipv6_link_local` too, true or false:
+the `meta` object of the JSON report and of the JSON graph, a `<graph>`
+attribute in GraphML, and the header line of the Markdown report ("IPv6
+link-local in scope: yes/no"). The text and CSV formats have no metadata and
+are unchanged.
 
 ## Example output
 

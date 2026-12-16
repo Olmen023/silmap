@@ -30,6 +30,12 @@ version may change flags or report formats.
   link-local address, fragmented ones, and unspecified, multicast, loopback
   or IPv4-mapped host addresses are dropped; the parser has its own fuzz
   target (also in `make fuzz`). Without the ROE field nothing changes.
+- **Report metadata records `ipv6_link_local`.** The JSON report and the JSON
+  graph gain `meta.ipv6_link_local` (always present, true or false), GraphML
+  a boolean `ipv6_link_local` attribute on the `<graph>`, and the Markdown
+  header line ends with "IPv6 link-local in scope: yes/no". The output
+  format is only extended: no field is renamed or removed, so consumers that
+  ignore unknown fields keep working. Text and CSV have no metadata and are unchanged.
 
 - **Security policy and issue templates.** `SECURITY.md` lists the supported
   versions and asks for vulnerabilities to be reported privately through

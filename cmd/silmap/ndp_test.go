@@ -77,6 +77,9 @@ func TestNDPParserOnlyWithIPv6LinkLocal(t *testing.T) {
 				t.Fatal(rerr)
 			}
 			var inv struct {
+				Meta struct {
+					IPv6LinkLocal *bool `json:"ipv6_link_local"`
+				} `json:"meta"`
 				Hosts []struct {
 					IP      string   `json:"ip"`
 					Sources []string `json:"sources"`
@@ -84,6 +87,10 @@ func TestNDPParserOnlyWithIPv6LinkLocal(t *testing.T) {
 			}
 			if err := json.Unmarshal(b, &inv); err != nil {
 				t.Fatalf("output is not valid JSON: %v\n%s", err, b)
+			}
+			// The report records the ROE's scope, false included.
+			if m := inv.Meta.IPv6LinkLocal; m == nil || *m != c.want {
+				t.Errorf("meta.ipv6_link_local = %v, want %v", m, c.want)
 			}
 			sawProto := strings.Contains(stderr, "ndp:1")
 			var sawHost bool

@@ -275,7 +275,7 @@ func run(o options) (err error) {
 		fmt.Fprintf(os.Stderr, "silmap: warning: capture source error (results may be incomplete): %v\n", cerr)
 	}
 
-	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC()}
+	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC(), IPv6LinkLocal: r.IPv6LinkLocal}
 	// The store may hold more than this run's ROE allows (-db reuses a
 	// database filled under a wider one): nothing outside the ROE reaches
 	// the report, so what it reads passes through the ROE filter again. Only

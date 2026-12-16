@@ -1127,6 +1127,10 @@ type Meta struct {
 	Engagement string    `json:"engagement,omitempty"`
 	Operator   string    `json:"operator,omitempty"`
 	Generated  time.Time `json:"generated_at,omitempty"`
+	// IPv6LinkLocal is the ROE's ipv6_link_local: whether IPv6 link-local
+	// addresses were in scope (and the NDP parser ran). Always written, true
+	// or false, so a report shows the scope it was produced under.
+	IPv6LinkLocal bool `json:"ipv6_link_local"`
 }
 
 // BuildInventory assembles an Inventory from a store snapshot. queriers maps
@@ -1330,9 +1334,10 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
 
 	p("# Passive network inventory\n\n")
-	if m := inv.Meta; m != nil && (m.Engagement != "" || m.Operator != "" || m.Tool != "" || !m.Generated.IsZero()) {
-		p("_%s · engagement %s · operator %s · generated %s_\n\n",
-			dashIfEmpty(mdText(m.Tool)), dashIfEmpty(mdText(m.Engagement)), dashIfEmpty(mdText(m.Operator)), m.Generated.UTC().Format(time.RFC3339))
+	if m := inv.Meta; m != nil && (m.Engagement != "" || m.Operator != "" || m.Tool != "" || !m.Generated.IsZero() || m.IPv6LinkLocal) {
+		p("_%s · engagement %s · operator %s · generated %s · IPv6 link-local in scope: %s_\n\n",
+			dashIfEmpty(mdText(m.Tool)), dashIfEmpty(mdText(m.Engagement)), dashIfEmpty(mdText(m.Operator)), m.Generated.UTC().Format(time.RFC3339),
+			yesNo(m.IPv6LinkLocal))
 	}
 	p("%d host(s) observed, without transmitting.\n", len(inv.Hosts))
 	if from, to, ok := captureWindow(inv.Hosts); ok {
@@ -1657,4 +1662,12 @@ func csvSafe(s string) string {
 		return "'" + s
 	}
 	return s
+}
+
+// yesNo renders a boolean for a human reader.
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
 }

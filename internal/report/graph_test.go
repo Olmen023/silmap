@@ -166,6 +166,9 @@ func TestGraphMLParses(t *testing.T) {
 	if keys["os_confidence"] != "double" {
 		t.Errorf("os_confidence attr.type = %q, want double", keys["os_confidence"])
 	}
+	if keys["ipv6_link_local"] != "boolean" {
+		t.Errorf("ipv6_link_local attr.type = %q, want boolean", keys["ipv6_link_local"])
+	}
 	if keys["type"] != "string" || keys["gateway"] != "string" {
 		t.Errorf("type/gateway keys should be string: type=%q gateway=%q", keys["type"], keys["gateway"])
 	}
@@ -238,6 +241,7 @@ func TestGraphJSON(t *testing.T) {
 	if out.Meta.Engagement != "ACME" || out.Meta.Operator != "analyst" {
 		t.Errorf("meta = %+v, want engagement ACME / operator analyst", out.Meta)
 	}
+
 	if out.Meta.GeneratedAt != "2026-11-30T12:00:00Z" {
 		t.Errorf("meta.generated_at = %q, want RFC3339", out.Meta.GeneratedAt)
 	}

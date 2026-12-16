@@ -291,7 +291,7 @@ func TestReportMetadata(t *testing.T) {
 	if err := Markdown(&md, inv); err != nil {
 		t.Fatal(err)
 	}
-	if want := "_silmap v1.2.3 · engagement ACME-2026 · operator analyst · generated 2026-11-19T10:00:00Z_"; !strings.Contains(md.String(), want) {
+	if want := "_silmap v1.2.3 · engagement ACME-2026 · operator analyst · generated 2026-11-19T10:00:00Z · IPv6 link-local in scope: no_"; !strings.Contains(md.String(), want) {
 		t.Errorf("markdown missing metadata header %q in:\n%s", want, md.String())
 	}
 
@@ -305,6 +305,59 @@ func TestReportMetadata(t *testing.T) {
 	}
 	if got.Meta == nil || got.Meta.Engagement != "ACME-2026" || got.Meta.Operator != "analyst" {
 		t.Errorf("json meta = %+v, want engagement ACME-2026 / operator analyst", got.Meta)
+	}
+}
+
+// TestReportMetadataIPv6LinkLocal: the ROE's ipv6_link_local reaches every
+// format that carries metadata, false included, so a report shows its scope.
+func TestReportMetadataIPv6LinkLocal(t *testing.T) {
+	gen := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
+	for _, on := range []bool{false, true} {
+		inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil, nil, nil)
+		inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "E", Operator: "analyst", Generated: gen, IPv6LinkLocal: on}
+		word := map[bool]string{false: "no", true: "yes"}[on]
+
+		var md bytes.Buffer
+		if err := Markdown(&md, inv); err != nil {
+			t.Fatal(err)
+		}
+		if want := "IPv6 link-local in scope: " + word + "_"; !strings.Contains(md.String(), want) {
+			t.Errorf("on=%v: markdown missing %q", on, want)
+		}
+
+		var js bytes.Buffer
+		if err := JSON(&js, inv); err != nil {
+			t.Fatal(err)
+		}
+		var raw struct {
+			Meta map[string]any `json:"meta"`
+		}
+		if err := json.Unmarshal(js.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := raw.Meta["ipv6_link_local"].(bool); !ok || v != on {
+			t.Errorf("on=%v: json meta ipv6_link_local = %#v, want the boolean %v", on, raw.Meta["ipv6_link_local"], on)
+		}
+
+		var gj bytes.Buffer
+		if err := GraphJSON(&gj, inv); err != nil {
+			t.Fatal(err)
+		}
+		raw.Meta = nil
+		if err := json.Unmarshal(gj.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := raw.Meta["ipv6_link_local"].(bool); !ok || v != on {
+			t.Errorf("on=%v: graph json meta ipv6_link_local = %#v, want the boolean %v", on, raw.Meta["ipv6_link_local"], on)
+		}
+
+		var gml bytes.Buffer
+		if err := GraphML(&gml, inv); err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf(`<data key="g_ipv6_link_local">%v</data>`, on); !strings.Contains(gml.String(), want) {
+			t.Errorf("on=%v: graphml missing %s", on, want)
+		}
 	}
 }
 
