@@ -7,6 +7,17 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
+Adds Linux arm64 binaries and signed build provenance for every released
+binary.
+
+**Upgrade note:** write a boolean flag as `-active-arp` or
+`-active-arp=true`, never `-active-arp true`. In 0.1.0 the separate `true`
+silently ended flag parsing, so every flag after it was ignored; 0.2.0
+rejects it as a usage error (exit 2). Scripts and service units that use the
+spaced form stop starting until they are fixed.
+
 ### Added
 
 - **Linux arm64 binaries.** Releases also carry `silmap_<v>_linux_arm64`
