@@ -110,7 +110,7 @@ func TestBuildGraphCountsAndTypes(t *testing.T) {
 // os_confidence as a double, and the graph-level metadata key).
 func TestGraphMLParses(t *testing.T) {
 	inv := testGraphInventory()
-	inv.Meta = &Meta{Engagement: "ACME", Operator: "hugo", Generated: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	inv.Meta = &Meta{Engagement: "ACME", Operator: "analyst", Generated: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
 
 	var b bytes.Buffer
 	if err := GraphML(&b, inv); err != nil {
@@ -204,7 +204,7 @@ func TestGraphMLHostileName(t *testing.T) {
 
 func TestGraphJSON(t *testing.T) {
 	inv := testGraphInventory()
-	inv.Meta = &Meta{Engagement: "ACME", Operator: "hugo", Generated: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	inv.Meta = &Meta{Engagement: "ACME", Operator: "analyst", Generated: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
 
 	var b bytes.Buffer
 	if err := GraphJSON(&b, inv); err != nil {
@@ -235,8 +235,8 @@ func TestGraphJSON(t *testing.T) {
 	if len(out.Nodes) != 8 || len(out.Edges) != 4 {
 		t.Errorf("graph json has %d nodes / %d edges, want 8 / 4", len(out.Nodes), len(out.Edges))
 	}
-	if out.Meta.Engagement != "ACME" || out.Meta.Operator != "hugo" {
-		t.Errorf("meta = %+v, want engagement ACME / operator hugo", out.Meta)
+	if out.Meta.Engagement != "ACME" || out.Meta.Operator != "analyst" {
+		t.Errorf("meta = %+v, want engagement ACME / operator analyst", out.Meta)
 	}
 	if out.Meta.GeneratedAt != "2026-11-30T12:00:00Z" {
 		t.Errorf("meta.generated_at = %q, want RFC3339", out.Meta.GeneratedAt)

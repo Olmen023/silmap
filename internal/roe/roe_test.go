@@ -22,7 +22,7 @@ func write(t *testing.T, content string) string {
 // A valid ROE that expires far in the future.
 const validROE = `{
   "engagement": "ACME-2026",
-  "operator": "hugo",
+  "operator": "analyst",
   "interfaces": ["eth0", "eth1"],
   "in_scope_cidrs": ["10.0.0.0/24", "192.168.1.0/24"],
   "max_capture_minutes": 30,
@@ -34,8 +34,8 @@ func TestLoadValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid ROE rejected: %v", err)
 	}
-	if r.Engagement != "ACME-2026" || r.Operator != "hugo" {
-		t.Errorf("fields = %q/%q, want ACME-2026/hugo", r.Engagement, r.Operator)
+	if r.Engagement != "ACME-2026" || r.Operator != "analyst" {
+		t.Errorf("fields = %q/%q, want ACME-2026/analyst", r.Engagement, r.Operator)
 	}
 	if r.MaxCaptureDuration() != 30*time.Minute {
 		t.Errorf("MaxCaptureDuration = %v, want 30m", r.MaxCaptureDuration())
@@ -169,7 +169,7 @@ func TestInScope(t *testing.T) {
 // so a dual-stack engagement works (mDNS/LLMNR can arrive over IPv6).
 func TestInScopeIPv6(t *testing.T) {
 	const dual = `{
-	  "engagement": "ACME-2026", "operator": "hugo",
+	  "engagement": "ACME-2026", "operator": "analyst",
 	  "interfaces": ["eth0"],
 	  "in_scope_cidrs": ["10.0.0.0/24", "fd00:dead:beef::/48"],
 	  "max_capture_minutes": 30, "expires_at": "2099-12-31T23:59:59Z"

@@ -285,13 +285,13 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 func TestReportMetadata(t *testing.T) {
 	gen := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil, nil, nil)
-	inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "ACME-2026", Operator: "hugo", Generated: gen}
+	inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "ACME-2026", Operator: "analyst", Generated: gen}
 
 	var md bytes.Buffer
 	if err := Markdown(&md, inv); err != nil {
 		t.Fatal(err)
 	}
-	if want := "_silmap v1.2.3 · engagement ACME-2026 · operator hugo · generated 2026-11-19T10:00:00Z_"; !strings.Contains(md.String(), want) {
+	if want := "_silmap v1.2.3 · engagement ACME-2026 · operator analyst · generated 2026-11-19T10:00:00Z_"; !strings.Contains(md.String(), want) {
 		t.Errorf("markdown missing metadata header %q in:\n%s", want, md.String())
 	}
 
@@ -303,8 +303,8 @@ func TestReportMetadata(t *testing.T) {
 	if err := json.Unmarshal(js.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Meta == nil || got.Meta.Engagement != "ACME-2026" || got.Meta.Operator != "hugo" {
-		t.Errorf("json meta = %+v, want engagement ACME-2026 / operator hugo", got.Meta)
+	if got.Meta == nil || got.Meta.Engagement != "ACME-2026" || got.Meta.Operator != "analyst" {
+		t.Errorf("json meta = %+v, want engagement ACME-2026 / operator analyst", got.Meta)
 	}
 }
 

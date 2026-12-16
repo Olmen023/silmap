@@ -100,7 +100,7 @@ func FuzzAuditLog(f *testing.F) {
 	// Past bufio.Scanner's default 64 KiB token, the limit around a reader
 	// of the log; audit.go itself has no size threshold.
 	long := strings.Repeat("A", 64<<10+1)
-	f.Add("ACME", "hugo", "eth0", "deadline", uint64(1), uint64(2), uint64(3), 4, 5, 30, false)
+	f.Add("ACME", "analyst", "eth0", "deadline", uint64(1), uint64(2), uint64(3), 4, 5, 30, false)
 	f.Add("a\nb", "c\rd", "e\r\nf", "g\n{\"event\":\"forged\"}", uint64(0), uint64(0), uint64(0), 0, 0, 1, false)
 	f.Add("x y", "x y", "\u0085", "  ", uint64(1<<63), uint64(1<<64-1), uint64(1<<53+1), -1, -1, 1, true)
 	f.Add("bad\xff\xfe", "\xc3\x28", "\xed\xa0\x80", "\xf0\x28\x8c\x28", uint64(1), uint64(1), uint64(1), 1, 1, 1, true)
