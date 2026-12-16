@@ -18,6 +18,14 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **An idle SQLite batch no longer waits indefinitely for its commit.**
+  With `-db`, writes are grouped in batches committed after 1,000 writes, by
+  the first write once the batch is a second old, before a read and on exit.
+  On a live segment that went quiet, the last batch stayed uncommitted until
+  the next write, however long that took, and a crash in that time lost it.
+  A timer now commits an idle batch about a second after it opened, so a
+  crash of silmap loses at most about the last second of writes (a power cut
+  can still also lose the last commits not yet synced to disk).
 - **A failed close of the inventory store or the audit log is no longer
   ignored.** If closing the SQLite database (`-db`) or the audit log failed,
   silmap still exited 0. The report is still written, but the run now fails

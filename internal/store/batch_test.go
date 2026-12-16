@@ -20,6 +20,7 @@ func openBatchSQLite(t *testing.T) (*SQLite, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.maxAge = time.Hour // the idle timer never fires in these tests
 	t.Cleanup(func() { _ = s.Close() })
 	return s, path
 }
@@ -209,7 +210,7 @@ func TestSQLiteBatchCommitsWhenOld(t *testing.T) {
 	if s.tx == nil {
 		t.Fatal("no batch open after one write")
 	}
-	s.started = time.Now().Add(-2 * batchMaxAge)
+	s.started = time.Now().Add(-2 * s.maxAge)
 	noErr(t, s.SaveObservation(batchObs(1)))
 	if s.tx != nil {
 		t.Error("an old batch stayed open after a write, want it committed")
@@ -217,6 +218,39 @@ func TestSQLiteBatchCommitsWhenOld(t *testing.T) {
 	if n := rawCount(t, path, "observations"); n != 2 {
 		t.Errorf("another connection sees %d observations, want 2", n)
 	}
+}
+
+// TestSQLiteBatchIdleTimerCommits: a batch left open with no further write is
+// committed by the idle timer about maxAge after it opened, and the timer
+// re-arms for the next batch.
+func TestSQLiteBatchIdleTimerCommits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "idle.db")
+	s, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Errorf("Close() = %v, want nil", err)
+		}
+	})
+	s.maxAge = 50 * time.Millisecond
+	noErr(t, s.SaveObservation(batchObs(0)))
+
+	wait := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for rawCount(t, path, "observations") < want {
+			if time.Now().After(deadline) {
+				t.Fatalf("another connection sees %d observations, want %d (idle timer did not commit within 5s)", rawCount(t, path, "observations"), want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	wait(1)
+
+	noErr(t, s.SaveObservation(batchObs(1)))
+	wait(2) // the timer re-armed for the second batch
 }
 
 // TestSQLiteBatchDropFailureKeepsBatch: a failing drop UPSERT (here, the
@@ -307,6 +341,9 @@ func TestSQLiteBatchCommitFailureSurfaces(t *testing.T) {
 // where a cgo toolchain is available.
 func TestSQLiteBatchConcurrent(t *testing.T) {
 	s, _ := openBatchSQLite(t)
+	// The idle timer commits under the same lock as the writers and readers
+	// below, so -race checks it against both.
+	s.maxAge = time.Millisecond
 	s.maxWrites = 7 // commit often, also in the middle of the run
 	const workers = 8
 	var wg sync.WaitGroup

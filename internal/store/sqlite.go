@@ -18,19 +18,18 @@ import (
 // than the in-memory one. The writes are therefore grouped in one open
 // transaction (the batch), committed:
 //   - after batchMaxWrites store writes (calls to a write method), or by the
-//     first write made once the batch is batchMaxAge old (there is no timer: an
-//     idle store keeps its batch open until the next write, read or Close);
+//     first write made once the batch is batchMaxAge old; a timer also commits
+//     a batch about batchMaxAge after it opened, if no write did;
 //   - always before any read (Hosts, Conflicts, NetFacts, WantedNames,
 //     WantedQueriers, WantedIPs, Truncated), so a read sees every write made
 //     before it, exactly as in autocommit and as in the in-memory store;
 //   - in Close, before the WAL checkpoint.
 //
-// Durability: a crash loses the open batch, up to batchMaxWrites writes (a few
-// hundred events). There is no time bound: on a quiet live segment an idle
-// batch stays open until the next write, read or Close, however long that
-// takes. A power cut can also lose the last committed transactions not yet
-// synced from the WAL (synchronous=NORMAL), as before. The file is never
-// corrupted, and a clean exit commits everything.
+// Durability: a crash loses at most the open batch, which is at most
+// batchMaxWrites writes (a few hundred events) and about batchMaxAge old (the
+// timer commits an idle one). A power cut can also lose the last committed
+// transactions not yet synced from the WAL (synchronous=NORMAL), as before.
+// The file is never corrupted, and a clean exit commits everything.
 //
 // Errors: a statement that fails is returned by its write method, as before,
 // and ends the batch at once (committed), because SQLite rolls the whole
@@ -73,6 +72,13 @@ type SQLite struct {
 	// stmtFailed is set (under wmu) when a statement whose error is swallowed
 	// (drop's UPSERT) failed, so the batch is ended like on a returned error.
 	stmtFailed bool
+	// idle is the timer that commits a batch left open for maxAge with no
+	// write to commit it (see batchMaxAge); closed is set by Close, so a timer
+	// that fired late does not touch a closed database (defensive: tx is
+	// already nil after Close, which idleCommit also checks). Both guarded by
+	// wmu.
+	idle   *time.Timer
+	closed bool
 
 	mu sync.Mutex // guards readErr and unsaved; taken after wmu, never before
 	// readErr is the first error a read hit (Store.ReadErr).
@@ -132,6 +138,11 @@ func (s *SQLite) write(f func(q execer) error) error {
 			return err
 		}
 		s.tx, s.pending, s.started = tx, 0, time.Now()
+		if s.idle == nil {
+			s.idle = time.AfterFunc(s.maxAge, s.idleCommit)
+		} else {
+			s.idle.Reset(s.maxAge)
+		}
 	}
 	err := f(s.tx)
 	s.pending++
@@ -153,6 +164,9 @@ func (s *SQLite) commitLocked() error {
 	n := s.pending
 	err := s.tx.Commit()
 	s.tx, s.pending = nil, 0
+	if s.idle != nil {
+		s.idle.Stop()
+	}
 	if err == nil {
 		return s.werr
 	}
@@ -166,6 +180,20 @@ func (s *SQLite) commitLocked() error {
 	}
 	s.noteRead(s.werr)
 	return s.werr
+}
+
+// idleCommit is the batch timer: it commits a batch that has been open for
+// maxAge with no write to commit it (see batchMaxAge).
+func (s *SQLite) idleCommit() {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if s.closed || s.tx == nil || time.Since(s.started) < s.maxAge {
+		return
+	}
+	// A failed commit is already sticky in werr and recorded for ReadErr, so
+	// the next write, ReadErr and Close report it; ignoring the return here is
+	// deliberate.
+	_ = s.commitLocked()
 }
 
 // flush commits the open batch before a direct statement (sqlDB).
@@ -469,6 +497,10 @@ func queryStrings(db *sql.DB, q string, args ...any) ([]string, error) {
 func (s *SQLite) Close() error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
+	s.closed = true
+	if s.idle != nil {
+		s.idle.Stop()
+	}
 	cerr := s.commitLocked()
 	_, _ = s.db.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	_, _ = s.db.DB.Exec(`PRAGMA journal_mode=DELETE`)
