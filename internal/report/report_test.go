@@ -1665,3 +1665,48 @@ func TestUnresolvedNamesFQDN(t *testing.T) {
 		t.Errorf("unseen names = %v, want %v", names, want)
 	}
 }
+
+// TestAdvertisedIPv6Prefixes checks the "ipv6-prefix" facts surface in the
+// inventory (sorted by address, then mask length, an unparseable value last),
+// the JSON, the text summary and the Markdown infrastructure list.
+func TestAdvertisedIPv6Prefixes(t *testing.T) {
+	facts := []store.NetFact{
+		{Kind: "ipv6-prefix", Value: "2001:db8:2::/64"},
+		{Kind: "ipv6-prefix", Value: "junk"},
+		{Kind: "ipv6-prefix", Value: "2001:db8:1::/64"},
+		{Kind: "ipv6-prefix", Value: "2001:db8:1::/48"},
+	}
+	inv := BuildInventory(nil, nil, nil, facts, nil, nil)
+	want := []string{"2001:db8:1::/48", "2001:db8:1::/64", "2001:db8:2::/64", "junk"}
+	if !equalStrings(inv.IPv6Prefixes, want) {
+		t.Fatalf("IPv6Prefixes = %v, want %v", inv.IPv6Prefixes, want)
+	}
+
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if w := "  Advertised IPv6 prefixes (NDP): 2001:db8:1::/48, 2001:db8:1::/64, 2001:db8:2::/64, junk"; !strings.Contains(sum.String(), w) {
+		t.Errorf("summary missing %q in:\n%s", w, sum.String())
+	}
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if w := "- **Advertised IPv6 prefixes (NDP):** 2001:db8:1::/48, 2001:db8:1::/64, 2001:db8:2::/64, junk"; !strings.Contains(md.String(), w) {
+		t.Errorf("markdown missing %q in:\n%s", w, md.String())
+	}
+	js, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), `"ipv6_prefixes":["2001:db8:1::/48","2001:db8:1::/64","2001:db8:2::/64","junk"]`) {
+		t.Errorf("json missing ipv6_prefixes: %s", js)
+	}
+	// Without the facts, nothing is rendered or serialised.
+	empty := BuildInventory(nil, nil, nil, nil, nil, nil)
+	var s2 bytes.Buffer
+	Summary(&s2, empty)
+	js, _ = json.Marshal(empty)
+	if strings.Contains(s2.String(), "IPv6 prefixes") || strings.Contains(string(js), "ipv6_prefixes") {
+		t.Errorf("empty inventory mentions IPv6 prefixes:\n%s\n%s", s2.String(), js)
+	}
+}

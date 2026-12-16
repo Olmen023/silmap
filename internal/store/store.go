@@ -833,10 +833,51 @@ func (m *Memory) Hosts() []model.Host {
 	defer m.mu.Unlock()
 	out := make([]model.Host, 0, len(m.byID))
 	for _, h := range m.byID {
-		out = append(out, *h)
+		c := *h
+		ipv4First(&c)
+		out = append(out, c)
 	}
 	sortHosts(out)
 	return out
+}
+
+// ipv4First makes a host's primary address an IPv4 one whenever it has any:
+// IPv4 addresses come first in IPs, in arrival order, then the IPv6 ones in
+// arrival order, and IP is IPs[0] if that is IPv4. A host that was first seen
+// over IPv6 (a Neighbor Discovery or DHCPv6 packet, a link-local address)
+// therefore reports the IPv4 it later answers ARP with as its address, and
+// keeps the IPv6 ones as secondary. A host with no IPv4 keeps the IPv6 address
+// it was first seen with. It is applied when hosts are read, by both backends,
+// so a database written before this rule reads the same as a new one, and the
+// stored first address (which the per-host cap and the IP-keyed lookups use)
+// never changes. IPs is replaced, not edited in place: the caller's slice may be
+// shared with the store.
+func ipv4First(h *model.Host) {
+	if len(h.IPs) < 2 {
+		return
+	}
+	out := make([]string, 0, len(h.IPs))
+	for _, ip := range h.IPs {
+		if isIPv4(ip) {
+			out = append(out, ip)
+		}
+	}
+	if len(out) == 0 {
+		return
+	}
+	for _, ip := range h.IPs {
+		if !isIPv4(ip) {
+			out = append(out, ip)
+		}
+	}
+	h.IPs = out
+	h.IP = out[0]
+}
+
+// isIPv4 reports whether s is a textual IPv4 address.
+func isIPv4(s string) bool {
+	ip := net.ParseIP(s)
+	return ip != nil && ip.To4() != nil
 }
 
 // sortHosts orders hosts numerically by IP, then by MAC. Hosts are keyed by

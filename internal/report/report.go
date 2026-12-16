@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -255,6 +256,9 @@ func Summary(w io.Writer, inv Inventory) {
 	}
 	if len(inv.Routes) > 0 {
 		fmt.Fprintf(w, "  Advertised routes (RIP): %s\n", strings.Join(tagValues(inv.Routes), ", "))
+	}
+	if len(inv.IPv6Prefixes) > 0 {
+		fmt.Fprintf(w, "  Advertised IPv6 prefixes (NDP): %s\n", strings.Join(tagValues(inv.IPv6Prefixes), ", "))
 	}
 	for _, a := range inv.WeakRoutingAuth {
 		fmt.Fprintf(w, "  Weak routing auth (route injection risk): %s %s\n", a.IP, a.Service)
@@ -879,6 +883,25 @@ func sortRoutes(routes []string) []string {
 	return out
 }
 
+// sortPrefixes orders CIDR prefixes (IPv6 ones, from NDP) by address, then by
+// mask length. A value that is not a prefix goes last, in text order. The input
+// is not mutated.
+func sortPrefixes(prefixes []string) []string {
+	out := append([]string(nil), prefixes...)
+	sort.SliceStable(out, func(i, j int) bool {
+		pi, erri := netip.ParsePrefix(out[i])
+		pj, errj := netip.ParsePrefix(out[j])
+		switch {
+		case erri != nil || errj != nil:
+			return erri == nil && errj != nil
+		case pi.Addr() != pj.Addr():
+			return pi.Addr().Less(pj.Addr())
+		}
+		return pi.Bits() < pj.Bits()
+	})
+	return out
+}
+
 // routeKey returns the numeric address and prefix length of a route string.
 func routeKey(prefix string) (uint32, int) {
 	ip, plen := prefix, 0
@@ -1088,18 +1111,21 @@ func group(w io.Writer, title string, hs []model.Host) {
 // (JSON) report: the host graph plus the network-wide intel that the text
 // summary surfaces — infrastructure, queried-but-unseen names and IP conflicts.
 type Inventory struct {
-	Meta            *Meta              `json:"meta,omitempty"`
-	Hosts           []model.Host       `json:"hosts"`
-	Gateways        []string           `json:"gateways,omitempty"`
-	DNSServers      []string           `json:"dns_servers,omitempty"`
-	DHCPServers     []string           `json:"dhcp_servers,omitempty"`
-	Domains         []string           `json:"domains,omitempty"`
-	VLANs           []string           `json:"vlans,omitempty"`
-	VTPVLANs        []string           `json:"vtp_vlans,omitempty"`
-	VTPDomains      []string           `json:"vtp_domains,omitempty"`
-	STPRoots        []string           `json:"stp_roots,omitempty"`
-	MgmtIPs         []MgmtAddr         `json:"mgmt_ips,omitempty"`
-	Routes          []string           `json:"routes,omitempty"`
+	Meta        *Meta        `json:"meta,omitempty"`
+	Hosts       []model.Host `json:"hosts"`
+	Gateways    []string     `json:"gateways,omitempty"`
+	DNSServers  []string     `json:"dns_servers,omitempty"`
+	DHCPServers []string     `json:"dhcp_servers,omitempty"`
+	Domains     []string     `json:"domains,omitempty"`
+	VLANs       []string     `json:"vlans,omitempty"`
+	VTPVLANs    []string     `json:"vtp_vlans,omitempty"`
+	VTPDomains  []string     `json:"vtp_domains,omitempty"`
+	STPRoots    []string     `json:"stp_roots,omitempty"`
+	MgmtIPs     []MgmtAddr   `json:"mgmt_ips,omitempty"`
+	Routes      []string     `json:"routes,omitempty"`
+	// IPv6Prefixes are the on-link prefixes Router Advertisements announced
+	// (NDP, when the ROE enables ipv6_link_local), sorted by address.
+	IPv6Prefixes    []string           `json:"ipv6_prefixes,omitempty"`
 	QueriedUnseen   []UnseenName       `json:"queried_unseen,omitempty"`
 	SilentHosts     []string           `json:"silent_hosts,omitempty"`
 	Conflicts       []store.IPConflict `json:"conflicts,omitempty"`
@@ -1187,6 +1213,7 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		STPRoots:        factValues(facts, "stp-root"),
 		MgmtIPs:         mgmtAddrs(factValues(facts, "mgmt-ip")),
 		Routes:          sortRoutes(factValues(facts, "route")),
+		IPv6Prefixes:    sortPrefixes(factValues(facts, "ipv6-prefix")),
 		QueriedUnseen:   unresolvedNames(hosts, queriers),
 		SilentHosts:     sortIPs(silentHosts(hosts, wantedIPs)),
 		Conflicts:       out,
@@ -1384,7 +1411,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("\n")
 
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
-	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.MgmtIPs) > 0 || len(inv.Routes) > 0 {
+	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.MgmtIPs) > 0 || len(inv.Routes) > 0 || len(inv.IPv6Prefixes) > 0 {
 		p("## Infrastructure\n\n")
 		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv, mdText, mdText))
 		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv, mdText, mdText))
@@ -1415,6 +1442,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 			mdList(w, "Management IPs (CDP/LLDP)", labels)
 		}
 		mdList(w, "Advertised routes", mdTexts(inv.Routes))
+		mdList(w, "Advertised IPv6 prefixes (NDP)", mdTexts(inv.IPv6Prefixes))
 		p("\n")
 	}
 

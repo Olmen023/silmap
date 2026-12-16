@@ -17,3 +17,6 @@ configs/roe.json
 
 # Go
 /vendor/
+
+# Generated IPv6 sample capture (reproduce with `go run ./cmd/gendemo -ipv6`)
+/testdata/demo-ipv6.pcap

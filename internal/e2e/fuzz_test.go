@@ -72,43 +72,71 @@ func decodeFrames(data []byte) []sensor.Frame {
 }
 
 // FuzzCaptureToReport runs arbitrary frame sequences, seeded with the demo
-// capture, through the whole offline pipeline: the ROE guard and all 19
-// parsers, the correlator, the in-memory store, and every report format. No
+// capture and the IPv6 sample capture, through the whole offline pipeline: the
+// ROE guard (IPv4 only with 19 parsers, and with ipv6_link_local and all 21),
+// the correlator, the in-memory store, and every report format. No
 // stage may error or panic; every address in the inventory (hosts, ARP
-// who-has targets, queriers, conflicts and the address facts) must be inside
-// the ROE scope; and the structured formats must parse (JSON, graph JSON,
+// who-has targets, queriers, conflicts, the address facts and the advertised
+// IPv6 prefixes) must be inside the ROE scope, and a host with an IPv4 address
+// has an IPv4 primary address (with the IPv4-only ROE, no IPv6 address may
+// appear at all); and the structured formats must parse (JSON, graph JSON,
 // GraphML, and a CSV with one row per host and a fixed number of columns).
 func FuzzCaptureToReport(f *testing.F) {
 	f.Add(encodeFrames(demo.Frames()))
 	f.Add([]byte{})
+	// The IPv6 sample, and its frames on their own (the DAD, the NA, the ARP
+	// reply, the DHCPv6 Solicit and Advertise), and Router Advertisements with
+	// an in-scope and an out-of-scope prefix and DNS server, one with only
+	// out-of-scope ones.
+	v6 := demo.IPv6Frames()
+	f.Add(encodeFrames(v6))
+	for _, fr := range v6[1:] {
+		f.Add(encodeFrames([][]byte{fr}))
+	}
+	f.Add(encodeFrames([][]byte{demo.IPv6RouterAdvertisement(
+		[]string{"2001:db8:1::/64", "2001:db8:2::/64", "2001:db8::/32"}, "2001:db8:1::53", "2001:db8:2::53")}))
+	f.Add(encodeFrames([][]byte{demo.IPv6RouterAdvertisement([]string{"2001:db8:2::/64"}, "2001:db8:2::53"), v6[2]}))
 
+	// Every input runs under two ROEs: the default one (IPv4 only, the IPv6
+	// parsers not registered, as main.go does when ipv6_link_local is off), where
+	// no IPv6 address may reach the inventory, and one with ipv6_link_local and
+	// an IPv6 network in scope.
 	dir := f.TempDir()
-	p := filepath.Join(dir, "roe.json")
-	const roeJSON = `{"engagement":"FUZZ","operator":"t","interfaces":["eth0"],` +
-		`"in_scope_cidrs":["10.0.0.0/23"],"max_capture_minutes":30,` +
-		`"expires_at":"2099-12-31T23:59:59Z"}`
-	if err := os.WriteFile(p, []byte(roeJSON), 0o600); err != nil {
-		f.Fatal(err)
+	load := func(name, cidrs, extra string) (*roe.ROE, *sensor.AuditLog) {
+		p := filepath.Join(dir, name+"-roe.json")
+		roeJSON := `{"engagement":"FUZZ","operator":"t","interfaces":["eth0"],` +
+			`"in_scope_cidrs":` + cidrs + extra + `,"max_capture_minutes":30,` +
+			`"expires_at":"2099-12-31T23:59:59Z"}`
+		if err := os.WriteFile(p, []byte(roeJSON), 0o600); err != nil {
+			f.Fatal(err)
+		}
+		r, err := roe.Load(p)
+		if err != nil {
+			f.Fatal(err)
+		}
+		audit, err := sensor.NewAuditLog(filepath.Join(dir, name+"-audit.jsonl"))
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Cleanup(func() { audit.Close() })
+		return r, audit
 	}
-	r, err := roe.Load(p)
-	if err != nil {
-		f.Fatal(err)
-	}
-	audit, err := sensor.NewAuditLog(filepath.Join(dir, "audit.jsonl"))
-	if err != nil {
-		f.Fatal(err)
-	}
-	f.Cleanup(func() { audit.Close() })
+	r4, audit4 := load("v4", `["10.0.0.0/23"]`, "")
+	r6, audit6 := load("v6", `["10.0.0.0/23","2001:db8:1::/48"]`, `,"ipv6_link_local":true`)
 
-	f.Fuzz(func(t *testing.T, data []byte) {
-		st := store.NewMemory()
-		s := sensor.New(r, newSliceSource(decodeFrames(data)), audit,
+	check := func(t *testing.T, data []byte, r *roe.ROE, audit *sensor.AuditLog, withIPv6 bool) {
+		parsers := []sensor.Parser{
 			protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
 			protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
 			protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.VRRP{},
 			protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{}, protocols.RIP{},
 			protocols.DTP{}, protocols.VTP{},
-		)
+		}
+		if withIPv6 {
+			parsers = append(parsers, protocols.NDP{}, protocols.DHCPv6{})
+		}
+		st := store.NewMemory()
+		s := sensor.New(r, newSliceSource(decodeFrames(data)), audit, parsers...)
 		runErr := make(chan error, 1)
 		go func() { runErr <- s.Run(context.Background()) }()
 		if err := core.New(st).Consume(s.Events()); err != nil {
@@ -126,6 +154,9 @@ func FuzzCaptureToReport(f *testing.F) {
 			if ip := net.ParseIP(addr); ip == nil || !r.InScope(ip) {
 				t.Fatalf("%s %q is outside the ROE scope", what, addr)
 			}
+			if ip := net.ParseIP(addr); !withIPv6 && ip.To4() == nil {
+				t.Fatalf("%s %q is an IPv6 address with ipv6_link_local off", what, addr)
+			}
 		}
 		hosts := st.Hosts()
 		for _, h := range hosts {
@@ -142,6 +173,16 @@ func FuzzCaptureToReport(f *testing.F) {
 			}
 			if len(h.IPs) > 0 && h.IPs[0] != h.IP {
 				t.Fatalf("host %s: IPs %v do not start with IP %q", h.MAC, h.IPs, h.IP)
+			}
+			// IPv4 first: a host with an IPv4 address has an IPv4 primary, and no
+			// IPv6 address precedes an IPv4 one.
+			seenV6 := false
+			for _, ip := range h.IPs {
+				if p := net.ParseIP(ip); p != nil && p.To4() == nil {
+					seenV6 = true
+				} else if seenV6 {
+					t.Fatalf("host %s: IPv4 address %s after an IPv6 one in %v", h.MAC, ip, h.IPs)
+				}
 			}
 		}
 		for _, ip := range st.WantedIPs() {
@@ -168,6 +209,10 @@ func FuzzCaptureToReport(f *testing.F) {
 				if _, n, err := net.ParseCIDR(v); err != nil || !r.PrefixInScope(n) {
 					t.Fatalf("route %q is not wholly in scope", v)
 				}
+			case "ipv6-prefix": // an NDP prefix, wholly inside one in-scope network
+				if _, n, err := net.ParseCIDR(v); err != nil || !r.PrefixInScope(n) {
+					t.Fatalf("ipv6-prefix %q is not wholly in scope", v)
+				}
 			case "mgmt-ip": // "ip (device)"
 				inScope(fact.Kind, strings.SplitN(v, " ", 2)[0])
 			case "vtp-domain": // "domain (revision n[, updater ip])"
@@ -182,6 +227,18 @@ func FuzzCaptureToReport(f *testing.F) {
 		}
 
 		inv := report.BuildInventory(hosts, st.WantedQueriers(), st.WantedIPs(), st.NetFacts(), st.Conflicts(), st.Truncated())
+		for _, p := range inv.IPv6Prefixes {
+			if _, n, err := net.ParseCIDR(p); err != nil || !r.PrefixInScope(n) {
+				t.Fatalf("inventory ipv6 prefix %q is not wholly in scope", p)
+			}
+		}
+		if !withIPv6 {
+			// IPv4-only ROE: no IPv6 prefix in the inventory (the addresses are
+			// checked where they are read, in inScope above).
+			if len(inv.IPv6Prefixes) > 0 {
+				t.Fatalf("IPv6 prefixes %v with ipv6_link_local off", inv.IPv6Prefixes)
+			}
+		}
 		out := map[string][]byte{}
 		for _, format := range []string{"text", "json", "md", "csv", "graph", "graphml"} {
 			var b bytes.Buffer
@@ -211,5 +268,9 @@ func FuzzCaptureToReport(f *testing.F) {
 		if len(rows) != len(hosts)+1 {
 			t.Fatalf("csv has %d rows, want a header and %d hosts", len(rows), len(hosts))
 		}
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		check(t, data, r4, audit4, false)
+		check(t, data, r6, audit6, true)
 	})
 }

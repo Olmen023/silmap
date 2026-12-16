@@ -102,10 +102,12 @@ type Event struct {
 type Host struct {
 	ID int64  `json:"-"` // internal store id, not part of the report
 	IP string `json:"ip"`
-	// IPs is every address seen for the host, in order of arrival and without
-	// duplicates (bounded like the other per-host lists): a MAC that answers
-	// for several addresses keeps them all. IPs[0] is IP, kept on its own for
-	// compatibility.
+	// IPs is every address seen for the host, without duplicates (bounded like
+	// the other per-host lists): a MAC that answers for several addresses keeps
+	// them all. IPv4 addresses come first, then IPv6 ones (link-local or
+	// global), each group in order of arrival. IPs[0] is IP, kept on its own for
+	// compatibility: a host with any IPv4 address has an IPv4 IP, whatever it
+	// was first seen with; the IPv6 addresses are secondary.
 	IPs          []string `json:"ips,omitempty"`
 	MAC          string   `json:"mac"`
 	Hostnames    []string `json:"hostnames,omitempty"`

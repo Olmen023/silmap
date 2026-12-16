@@ -20,7 +20,11 @@ import (
 
 // Write writes the demo capture to path as a pcap file, creating its parent
 // directory if needed.
-func Write(path string) error {
+func Write(path string) error { return writeFrames(path, Frames()) }
+
+// writeFrames writes frames to path as a pcap file, creating its parent
+// directory if needed.
+func writeFrames(path string, frames [][]byte) error {
 	if dir := dirOf(path); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -36,7 +40,7 @@ func Write(path string) error {
 	if err := w.WriteFileHeader(65536, layers.LinkTypeEthernet); err != nil {
 		return err
 	}
-	for _, fr := range Frames() {
+	for _, fr := range frames {
 		ci := gopacket.CaptureInfo{Timestamp: time.Now(), CaptureLength: len(fr), Length: len(fr)}
 		if err := w.WritePacket(ci, fr); err != nil {
 			return err

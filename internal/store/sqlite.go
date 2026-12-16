@@ -1157,7 +1157,9 @@ func (s *SQLite) Hosts() []model.Host {
 
 	out := make([]model.Host, 0, len(order))
 	for _, id := range order {
-		out = append(out, *hosts[id])
+		h := hosts[id]
+		ipv4First(h)
+		out = append(out, *h)
 	}
 	// Order numerically by IP (SQL ORDER BY ip is a lexical TEXT sort, which puts
 	// 10.0.0.20 before 10.0.0.3), then by MAC, matching the in-memory store.

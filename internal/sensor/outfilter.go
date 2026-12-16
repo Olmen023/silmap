@@ -49,6 +49,8 @@ type ReportData struct {
 //	gateway, dns, dhcp-server, route, mgmt-ip, vtp-updater
 //	              an address or prefix of a network fact taken out (a mgmt-ip
 //	              fact is dropped whole, as its event is at ingest)
+//	prefix        an out-of-scope NDP prefix ("ipv6-prefix" fact) taken out,
+//	              under the key the capture-time filter counts it
 //	net-domain, vtp-domain, stp-root, fact
 //	              a text fact redacted or dropped ("fact": any other kind)
 //	conflict      an IP conflict dropped for its out-of-scope IP
@@ -273,6 +275,13 @@ func (s *Sensor) filterFact(f store.NetFact) (store.NetFact, bool) {
 	case "route":
 		if _, n, err := net.ParseCIDR(f.Value); err != nil || !s.roe.PrefixInScope(n) {
 			s.countRemoved("route", 1)
+			return f, false
+		}
+	case "ipv6-prefix":
+		// An NDP prefix is kept like a route, by the ROE's prefix rule, and
+		// counted under the key the capture-time filter uses for it.
+		if _, n, err := net.ParseCIDR(f.Value); err != nil || !s.roe.PrefixInScope(n) {
+			s.countRemoved("prefix", 1)
 			return f, false
 		}
 	case "mgmt-ip":

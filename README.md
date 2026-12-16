@@ -94,6 +94,14 @@ the crashing inputs it has found kept as regression seeds.
   keeps no sender or interface for a fact, a wanted name or IP or a conflict,
   so those are judged by their content only, and a host's interface is the
   first one its MAC was seen on.
+- Primary address: a host seen at both IPv4 and IPv6 addresses is listed by
+  its first IPv4 address; its IPv6 addresses (link-local `fe80::` and global)
+  follow as secondary addresses (`ips` in JSON and graph outputs), whichever
+  family was seen first. A host seen only over IPv6 keeps its first IPv6
+  address, and so does a host whose address list filled up with IPv6
+  addresses before any IPv4 one was seen (the cap below refuses the IPv4
+  address). The order is applied when the inventory is read, so databases
+  written by earlier versions are reported the same way.
 - Per-host address cap: a host keeps at most 64 addresses. Once full, it
   takes no new address, and the event that brought the refused address adds
   nothing else to the host (no name, service, OS hint, timestamps), so all of
@@ -266,8 +274,9 @@ DHCPv6) when the ROE opts in to IPv6 link-local scope:
   IPv6 Neighbor Discovery: Router Advertisements name the IPv6 default
   gateway, whether hosts get addresses from DHCPv6 (`ndp-ra/managed`) or other
   settings from it (`/other`), the advertised on-link prefixes (kept only when
-  they lie inside an in-scope network; stored in the inventory database, not
-  yet shown in the reports), RDNSS resolvers and the DNSSL search
+  they lie inside an in-scope network; listed as "Advertised IPv6 prefixes
+  (NDP)" in the summary and Markdown report and as `ipv6_prefixes` in the
+  JSON inventory), RDNSS resolvers and the DNSSL search
   domain; Neighbor Solicitations and Duplicate Address Detection reveal hosts
   and the addresses they are about to use; Neighbor Advertisements bind a MAC
   to its link-local, global and privacy addresses, but only when the
@@ -404,6 +413,10 @@ interface names (`\Device\NPF_{...}` on Windows).
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
 `make demo` (the one-command showcase above, which exercises the nineteen
 parsers that run by default) and `make fuzz` (fuzz the parsers).
+`go run ./cmd/gendemo -ipv6 <file>` writes a second synthetic capture with
+IPv6 traffic (a Router Advertisement, Duplicate Address Detection, a Neighbor
+Advertisement and a DHCPv6 exchange) for an ROE with `"ipv6_link_local":
+true` and an IPv6 network such as `2001:db8:1::/48` in `in_scope_cidrs`.
 
 ### Rules of Engagement file
 

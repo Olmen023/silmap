@@ -54,8 +54,28 @@ version may change flags or report formats.
   reporters to keep engagement data out of public issues; blank issues are
   disabled and the issue chooser links to the private channel.
 
+- **Advertised IPv6 prefixes in the reports.** The on-link prefixes NDP
+  Router Advertisements announce (kept only inside an in-scope network) are
+  now listed as "Advertised IPv6 prefixes (NDP)" in the summary and Markdown
+  report and as `ipv6_prefixes` in the JSON inventory (a new, omitted-when-
+  empty field). With a reused `-db`, the report filters them again by the
+  current ROE and counts removals under `prefix`.
+- **Synthetic IPv6 sample capture.** `go run ./cmd/gendemo -ipv6 <file>`
+  writes a capture of fixed, synthetic frames with a Router Advertisement, Duplicate
+  Address Detection, a Neighbor Advertisement, an ARP reply and a DHCPv6
+  Solicit/Advertise; a test runs it end to end with IPv6 link-local scope on
+  and off. The end-to-end fuzz test now runs NDP and DHCPv6 too.
+
 ### Changed
 
+- **IPv4 is a host's primary address.** A host seen at IPv4 and IPv6
+  addresses is now listed by its first IPv4 address, with its IPv6 addresses
+  after the IPv4 ones in `ips`, even when an IPv6 frame (NDP, DHCPv6, mDNS
+  over link-local) was seen first; before, the first address seen became the
+  primary one. IPv6-only hosts are unchanged. Graph node ids
+  (`host:<ip>|<mac>`) follow the primary address, so a dual-stack host's id
+  now carries its IPv4 address. Applied when the inventory is read, so it
+  also holds for databases written by earlier versions.
 - **A host with a full address list stays in the report (behaviour
   change).** Each host keeps at most 64 addresses. A full host used to be
   dropped whole from the report, so a flood of forged ARP replies or IPv6

@@ -210,3 +210,17 @@ func TestDemoROEFilterShowcase(t *testing.T) {
 		}
 	}
 }
+
+// TestIPv6FramesDeterministic: the IPv6 sample capture is byte-identical on
+// every call.
+func TestIPv6FramesDeterministic(t *testing.T) {
+	a, b := IPv6Frames(), IPv6Frames()
+	if len(a) == 0 || len(a) != len(b) {
+		t.Fatalf("frames = %d and %d", len(a), len(b))
+	}
+	for i := range a {
+		if len(a[i]) == 0 || !bytes.Equal(a[i], b[i]) {
+			t.Errorf("frame %d is empty or differs between calls", i)
+		}
+	}
+}
