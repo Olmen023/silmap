@@ -121,7 +121,7 @@ func FuzzAuditLog(f *testing.F) {
 			doc, err := json.Marshal(map[string]any{
 				"engagement": eng, "operator": op, "interfaces": []string{iface},
 				"in_scope_cidrs": []string{"10.0.0.0/24"}, "max_capture_minutes": mins,
-				"expires_at": expires.Format(time.RFC3339),
+				"expires_at": expires.Format(time.RFC3339), "ipv6_link_local": mins%2 == 0,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -137,6 +137,7 @@ func FuzzAuditLog(f *testing.F) {
 			r = &roe.ROE{
 				Engagement: eng, Operator: op, Interfaces: []string{iface, op},
 				InScopeCIDRs: []string{eng, iface}, MaxCaptureMinutes: mins, ExpiresAt: expires,
+				IPv6LinkLocal: mins%2 == 0,
 			}
 		}
 
@@ -186,7 +187,10 @@ func FuzzAuditLog(f *testing.F) {
 		}
 		for _, i := range []int{0, 4} {
 			s := recs[i]
-			auditKeys(t, s, "event", "engagement", "operator", "interfaces", "in_scope_cidrs", "max_capture_minutes", "expires_at")
+			auditKeys(t, s, "event", "engagement", "operator", "interfaces", "in_scope_cidrs", "max_capture_minutes", "expires_at", "ipv6_link_local")
+			if s["ipv6_link_local"] != r.IPv6LinkLocal {
+				t.Fatalf("ipv6_link_local = %v, want %v", s["ipv6_link_local"], r.IPv6LinkLocal)
+			}
 			if s["engagement"] != auditWant(r.Engagement) || s["operator"] != auditWant(r.Operator) {
 				t.Fatalf("session_start strings changed: %v", s)
 			}

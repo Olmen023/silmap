@@ -25,8 +25,31 @@ type ROE struct {
 	InScopeCIDRs      []string  `json:"in_scope_cidrs"`
 	MaxCaptureMinutes int       `json:"max_capture_minutes"`
 	ExpiresAt         time.Time `json:"expires_at"`
+	// IPv6LinkLocal (opt-in, off by default) authorizes IPv6 link-local
+	// addresses (fe80::/10) seen through an authorized interface, in addition
+	// to InScopeCIDRs. A link-local source address never leaves its link, so
+	// it names a machine on that interface's segment; one carried inside a
+	// payload (an LLDP management address, an mDNS record) may belong to
+	// another link of the same device. The ROE does not bind addresses to
+	// interfaces, so the same fe80:: address seen on two authorized segments is
+	// one address to it. Global IPv6 addresses stay in scope only through an
+	// IPv6 entry in InScopeCIDRs. Off, the ROE behaves as before this field
+	// existed.
+	IPv6LinkLocal bool `json:"ipv6_link_local,omitempty"`
 
 	nets []*net.IPNet
+}
+
+// linkLocal6 is fe80::/10, the IPv6 link-local unicast range.
+var linkLocal6 = &net.IPNet{IP: net.ParseIP("fe80::"), Mask: net.CIDRMask(10, 128)}
+
+// isLinkLocal6 reports whether ip is an IPv6 (not IPv4 or IPv4-mapped)
+// link-local unicast address. net.IP.IsLinkLocalUnicast is not used: it is
+// also true for IPv4 169.254.0.0/16, which the ROE must not authorize here.
+// The length and To4 checks are defence in depth: linkLocal6.Contains already
+// refuses IPv4 and IPv4-mapped addresses.
+func isLinkLocal6(ip net.IP) bool {
+	return len(ip) == net.IPv6len && ip.To4() == nil && linkLocal6.Contains(ip)
 }
 
 // Load reads, compiles and validates an ROE file. A returned ROE is safe
@@ -122,8 +145,12 @@ func (r *ROE) InterfaceAllowed(iface string) bool {
 	return false
 }
 
-// InScope reports whether ip falls inside any authorized network.
+// InScope reports whether ip falls inside any authorized network, or is an
+// IPv6 link-local address when IPv6LinkLocal is set.
 func (r *ROE) InScope(ip net.IP) bool {
+	if r.IPv6LinkLocal && isLinkLocal6(ip) {
+		return true
+	}
 	for _, n := range r.nets {
 		if n.Contains(ip) {
 			return true
@@ -137,9 +164,13 @@ func (r *ROE) InScope(ip net.IP) bool {
 // "10.0.0.0/8" does not, although its address is in scope. A prefix that
 // spans two adjacent authorized networks is not inside either one and is
 // refused (fail closed), as is an IPv4 prefix under an IPv4-mapped IPv6 ROE
-// entry ("::ffff:10.0.0.0/120"), whose mask is 128 bits long.
+// entry ("::ffff:10.0.0.0/120"), whose mask is 128 bits long. With
+// IPv6LinkLocal, a prefix inside fe80::/10 is in scope too.
 func (r *ROE) PrefixInScope(prefix *net.IPNet) bool {
 	pOnes, pBits := prefix.Mask.Size()
+	if r.IPv6LinkLocal && pBits == 8*net.IPv6len && pOnes >= 10 && isLinkLocal6(prefix.IP) {
+		return true
+	}
 	for _, n := range r.nets {
 		nOnes, nBits := n.Mask.Size()
 		if nBits == pBits && nOnes <= pOnes && n.Contains(prefix.IP) {

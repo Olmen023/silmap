@@ -50,10 +50,12 @@ func TestValidateFailClosed(t *testing.T) {
 		"missing operator":   `{"engagement":"E","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`,
 		"no interfaces":      `{"engagement":"E","operator":"h","interfaces":[],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`,
 		"no cidrs":           `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":[],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`,
-		"zero minutes":       `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":0,"expires_at":"2099-12-31T23:59:59Z"}`,
-		"no expiry":          `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30}`,
-		"expired":            `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2000-01-01T00:00:00Z"}`,
-		"time-box overflow":  `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":153722868,"expires_at":"2099-12-31T23:59:59Z"}`,
+		// ipv6_link_local adds to a scope, it is not one.
+		"no cidrs, link-local on": `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":[],"ipv6_link_local":true,"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`,
+		"zero minutes":            `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":0,"expires_at":"2099-12-31T23:59:59Z"}`,
+		"no expiry":               `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30}`,
+		"expired":                 `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2000-01-01T00:00:00Z"}`,
+		"time-box overflow":       `{"engagement":"E","operator":"h","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":153722868,"expires_at":"2099-12-31T23:59:59Z"}`,
 	}
 	for name, body := range cases {
 		if _, err := Load(write(t, body)); err == nil {
@@ -233,6 +235,68 @@ func TestPrefixInScope(t *testing.T) {
 		}
 		if got := r.PrefixInScope(n); got != want {
 			t.Errorf("PrefixInScope(%s) = %v, want %v", prefix, got, want)
+		}
+	}
+}
+
+// TestIPv6LinkLocalOptIn: ipv6_link_local is off by default (an existing ROE
+// keeps its scope) and, when set, authorizes fe80::/10 only — not IPv4
+// link-local, not IPv4-mapped addresses, not other IPv6 — while the CIDRs
+// still apply.
+func TestIPv6LinkLocalOptIn(t *testing.T) {
+	const base = `{
+	  "engagement": "ACME-2026", "operator": "analyst",
+	  "interfaces": ["eth0"],
+	  "in_scope_cidrs": ["10.0.0.0/24"],
+	  "max_capture_minutes": 30, "expires_at": "2099-12-31T23:59:59Z"%s
+	}`
+	off, err := Load(write(t, strings.Replace(base, "%s", "", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := Load(write(t, strings.Replace(base, "%s", `, "ipv6_link_local": true`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.IPv6LinkLocal || !on.IPv6LinkLocal {
+		t.Fatalf("IPv6LinkLocal = %v/%v, want false (absent) / true", off.IPv6LinkLocal, on.IPv6LinkLocal)
+	}
+	for _, s := range []string{"fe80::1", "fe80::200:5eff:fe00:53", "febf:ffff::1"} {
+		if off.InScope(net.ParseIP(s)) {
+			t.Errorf("off: InScope(%s) = true, want false", s)
+		}
+		if !on.InScope(net.ParseIP(s)) {
+			t.Errorf("on: InScope(%s) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"169.254.1.1", "::ffff:169.254.1.1", "fec0::1", "fe7f::1", "2001:db8::1", "ff02::1", "::1", "10.0.1.1"} {
+		if on.InScope(net.ParseIP(s)) {
+			t.Errorf("on: InScope(%s) = true, want false", s)
+		}
+	}
+	if !on.InScope(net.ParseIP("10.0.0.7")) {
+		t.Error("on: an address in in_scope_cidrs is no longer in scope")
+	}
+	for _, c := range []struct {
+		cidr   string
+		on, in bool
+	}{
+		{"fe80::/64", true, true},
+		{"fe80::/10", true, true},
+		{"fe80::/9", true, false}, // wider than fe80::/10
+		{"fe80::/64", false, false},
+		{"2001:db8::/64", true, false},
+	} {
+		_, n, err := net.ParseCIDR(c.cidr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := off
+		if c.on {
+			r = on
+		}
+		if got := r.PrefixInScope(n); got != c.in {
+			t.Errorf("PrefixInScope(%s) with ipv6_link_local=%v = %v, want %v", c.cidr, c.on, got, c.in)
 		}
 	}
 }

@@ -355,6 +355,24 @@ A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
 `make demo` (the one-command showcase above, which exercises all nineteen
 parsers) and `make fuzz` (fuzz the parsers).
 
+### Rules of Engagement file
+
+The ROE (`configs/roe.example.json` is a starting point) is strict JSON: an
+unknown key is an error, so a typo can never widen the scope silently.
+
+| Field | Meaning |
+|---|---|
+| `engagement`, `operator` | Who and what the capture is for; stamped into the audit log and the report |
+| `interfaces` | The only interfaces silmap may capture on (and the active sweep may transmit on) |
+| `in_scope_cidrs` | The authorized networks, IPv4 or IPv6; anything outside is dropped or scrubbed, unless `ipv6_link_local` admits it |
+| `max_capture_minutes` | Time-box of one capture session |
+| `expires_at` | End of the engagement; silmap refuses to start after it |
+| `ipv6_link_local` | Optional, default `false`. `true` also authorizes IPv6 link-local addresses (`fe80::/10`) seen through an authorized interface, so what the existing parsers see over IPv6 link-local (mDNS, SSDP, LLDP management addresses) is kept instead of dropped. Global IPv6 addresses still need an IPv6 entry in `in_scope_cidrs` |
+
+Every `session_start` record in the audit log repeats these fields, including
+`ipv6_link_local` (true or false), so the trail shows the scope each capture
+ran under.
+
 ## Example output
 
 ```

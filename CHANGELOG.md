@@ -9,6 +9,16 @@ version may change flags or report formats.
 
 ### Added
 
+- **Opt-in IPv6 link-local scope in the ROE.** The new optional field
+  `"ipv6_link_local": true` authorizes IPv6 link-local addresses
+  (`fe80::/10`) seen through an authorized interface, so what the existing
+  parsers see over IPv6 link-local (mDNS, SSDP, LLDP) is kept instead of
+  dropped. It is off by default, so existing ROE files keep their exact
+  scope; it never covers IPv4 link-local or IPv4-mapped addresses, and it
+  does not replace `in_scope_cidrs`, which still scopes global IPv6. The
+  `session_start` audit record now always includes `ipv6_link_local` (true
+  or false). The README documents every ROE field.
+
 - **Security policy and issue templates.** `SECURITY.md` lists the supported
   versions and asks for vulnerabilities to be reported privately through
   GitHub's private vulnerability reporting. Bug and feature templates remind

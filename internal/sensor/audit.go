@@ -114,6 +114,9 @@ func (a *AuditLog) SessionStart(r *roe.ROE) error {
 		"interfaces":          r.Interfaces,
 		"in_scope_cidrs":      r.InScopeCIDRs,
 		"max_capture_minutes": r.MaxCaptureMinutes,
+		// Always present, true or false: whether IPv6 link-local addresses
+		// were authorized.
+		"ipv6_link_local": r.IPv6LinkLocal,
 	}
 	if !r.ExpiresAt.IsZero() {
 		rec["expires_at"] = r.ExpiresAt.UTC().Format(time.RFC3339)
