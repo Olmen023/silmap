@@ -19,6 +19,10 @@ type ReportData struct {
 	WantedIPs []string
 	Facts     []store.NetFact
 	Conflicts []store.IPConflict
+	// LegacyHostIPs marks hosts read from a database written by a silmap that
+	// merged the data of an event whose address a full host refused (see
+	// store.LegacyHostIPs). Input only; not set in the filtered output.
+	LegacyHostIPs bool
 }
 
 // FilterReport is the report-time ROE filter. The sensor filters at ingest,
@@ -49,12 +53,16 @@ type ReportData struct {
 //	              a text fact redacted or dropped ("fact": any other kind)
 //	conflict      an IP conflict dropped for its out-of-scope IP
 //
-// A host seen at any out-of-scope IP, or whose IP list is at the store's cap
-// (it may have dropped one unseen), is dropped whole, not trimmed: the store
+// A host seen at any out-of-scope IP is dropped whole, not trimmed: the store
 // merges a host by MAC, so its names, services, sources, OS and signals,
-// domain, role and device accumulate whatever each event carried, whatever
-// the address, and the in-scope part cannot be told from what was learnt at
-// the out-of-scope one.
+// domain, role and device accumulate whatever each event carried, and the
+// in-scope part cannot be told from what was learnt at the out-of-scope one.
+// A host whose IP list is full keeps its data: the store refuses a new address
+// of a full host together with everything its event carried (store.ErrHostIPsFull),
+// so every piece of a host's data comes from an address it records, and the
+// scope check of those addresses covers it. Only for in.LegacyHostIPs, a
+// database written before that rule, is a full host still dropped whole (it
+// may hold data learnt at a dropped, possibly out-of-scope, address).
 // (Keeping the host with its in-scope IPs, MAC and vendor, and only the
 // attributes cleared, was weighed: it needs a per-host note in the model and in
 // every renderer, so that an empty host is not read as a quiet one; dropping
@@ -76,7 +84,7 @@ type ReportData struct {
 // owner's decision). A fact kind this version does not know goes through the
 // text scrub.
 func FilterReport(r *roe.ROE, in ReportData) (ReportData, map[string]uint64) {
-	s := &Sensor{roe: r}
+	s := &Sensor{roe: r, legacyHostIPs: in.LegacyHostIPs}
 	var out ReportData
 
 	for _, h := range in.Hosts {
@@ -169,9 +177,12 @@ func (s *Sensor) filterHost(h model.Host) (model.Host, bool) {
 		s.countRemoved("host", 1)
 		return h, false
 	}
-	// A full IP list may have dropped further addresses, an out-of-scope one
-	// among them, so the rule above cannot be checked: drop it (fail closed).
-	if len(h.IPs) >= store.MaxPerHost {
+	// In a database from before the store refused a full host's new address
+	// whole, a full IP list may have dropped further addresses, an out-of-scope
+	// one among them, whose data the host kept: the rule above cannot be
+	// checked, so drop it (fail closed). With the current store the full host's
+	// data all comes from addresses it records, and is checked above.
+	if s.legacyHostIPs && len(h.IPs) >= store.MaxPerHost {
 		s.countRemoved("host", 1)
 		return h, false
 	}

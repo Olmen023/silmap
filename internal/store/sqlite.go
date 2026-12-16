@@ -86,6 +86,11 @@ type SQLite struct {
 	// unsaved counts drops whose UPSERT into the truncated table failed, so
 	// the warning is not lost with it (Truncated adds them).
 	unsaved map[string]int
+
+	// legacyHostIPs is set at open (never changes afterwards) when the file
+	// holds hosts but not the hostIPCapMarker, or whose refusal counter and
+	// host-ips drop count differ: see LegacyHostIPs.
+	legacyHostIPs bool
 }
 
 var _ Store = (*SQLite)(nil)
@@ -255,6 +260,18 @@ func (s *SQLite) drop(q execer, key string) error {
 		}
 		s.unsaved[key]++
 		s.mu.Unlock()
+		return nil
+	}
+	if key == truncHostIPs {
+		// Same batch as the count above, so the two always move together. A
+		// silmap without this counter only moves the count: a database whose
+		// two disagree was written by one (see LegacyHostIPs). A failed write
+		// here leaves the counter behind, which reads as legacy: the safe side.
+		if _, err := q.Exec(
+			`INSERT INTO meta(key, value) VALUES(?, '1')
+			 ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1`, hostIPRefusals); err != nil {
+			s.stmtFailed = true
+		}
 	}
 	return nil
 }
@@ -307,21 +324,28 @@ func changed(res sql.Result) (bool, error) {
 // counts one drop against key. The extra query runs only on a no-op insert.
 // q is the batch (insertCapped runs inside write).
 func (s *SQLite) insertCapped(q execer, key, insert string, args []any, exists string, existsArgs ...any) error {
+	_, err := s.insertCappedDropped(q, key, insert, args, exists, existsArgs...)
+	return err
+}
+
+// insertCappedDropped is insertCapped that also reports whether the element
+// was refused by the cap (and counted as a drop).
+func (s *SQLite) insertCappedDropped(q execer, key, insert string, args []any, exists string, existsArgs ...any) (bool, error) {
 	res, err := q.Exec(insert, args...)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if ok, err := changed(res); ok || err != nil {
-		return err
+		return false, err
 	}
 	var dup bool
 	if err := q.QueryRow(exists, existsArgs...).Scan(&dup); err != nil {
-		return err
+		return false, err
 	}
 	if !dup {
-		return s.drop(q, key)
+		return true, s.drop(q, key)
 	}
-	return nil
+	return false, nil
 }
 
 // OpenSQLite opens (creating if needed) the engagement database at path and
@@ -366,10 +390,71 @@ func OpenSQLite(path string) (*SQLite, error) {
 		return nil, err
 	}
 	// The checks and the schema above run in autocommit, before any batch.
-	s := &SQLite{maxWrites: batchMaxWrites, maxAge: batchMaxAge}
+	legacy, err := hostIPCapLegacy(db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	s := &SQLite{maxWrites: batchMaxWrites, maxAge: batchMaxAge, legacyHostIPs: legacy}
 	s.db = &sqlDB{DB: db, flush: s.flush}
 	return s, nil
 }
+
+// hostIPCapMarker is the row of the meta table that says the database was
+// created by a silmap that refuses a full host's new address whole
+// (ErrHostIPsFull), so the data of a host comes only from addresses it
+// records. Older versions merged the names, services and OS of an event whose
+// address the cap refused, so a full host of such a database is not vouched
+// for by its recorded addresses.
+const hostIPCapMarker = "host_ip_cap"
+
+// hostIPRefusals is the meta row counting the refusals of a new host address,
+// moved in the same batch as Truncated()["host-ips"]. A silmap that predates
+// the refusal rule (or this counter) moves only the latter, so a difference
+// between the two shows the file was also written by one, even if it carries
+// the marker.
+const hostIPRefusals = "host_ip_refusals"
+
+// hostIPCapLegacy reports whether the opened database is legacy: it holds
+// hosts but not the marker, or its refusal counter and its stored host-ips
+// drop count differ. A database with no hosts yet (a new file, or an old one
+// that only held observations) gets the marker now, since every host it will
+// ever hold is written by this version; a legacy one is left as it is, so its
+// old rows stay unvouched on every later open.
+func hostIPCapLegacy(db *sql.DB) (bool, error) {
+	var marked, hosts bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)`, hostIPCapMarker).Scan(&marked); err != nil {
+		return false, err
+	}
+	if !marked {
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM hosts)`).Scan(&hosts); err != nil {
+			return false, err
+		}
+		if hosts {
+			return true, nil
+		}
+		if _, err := db.Exec(`INSERT OR IGNORE INTO meta(key,value) VALUES(?,'1')`, hostIPCapMarker); err != nil {
+			return false, err
+		}
+	}
+	var counted, dropped int64
+	if err := db.QueryRow(`SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key=?), 0)`, hostIPRefusals).Scan(&counted); err != nil {
+		return false, err
+	}
+	if err := db.QueryRow(`SELECT COALESCE((SELECT n FROM truncated WHERE key=?), 0)`, truncHostIPs).Scan(&dropped); err != nil {
+		return false, err
+	}
+	return counted != dropped, nil
+}
+
+// LegacyHostIPs reports whether this database was written, at least in part,
+// by a silmap that did not refuse a full host's new address whole: a host with
+// a full IP list read from it may hold data learnt at an address it dropped,
+// which the report filter cannot check (see sensor.FilterReport). Fixed at
+// open. A database created by this version and only ever written by it is
+// never legacy; one an older silmap also wrote is (see hostIPCapLegacy).
+// Hole: an older silmap whose count write failed leaves no trace.
+func (s *SQLite) LegacyHostIPs() bool { return s.legacyHostIPs }
 
 // schemaRequirement is a table shape the current Schema guarantees but that an
 // older silmap version created differently. CREATE TABLE IF NOT EXISTS leaves
@@ -567,6 +652,7 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 		q, arg = `SELECT id,ip,first_seen,last_seen FROM hosts WHERE mac=?`, mac
 	}
 	var id int64
+	var full bool
 	err := s.write(func(x execer) error {
 		var curIP string
 		var curFirst, curLast sql.NullString
@@ -577,6 +663,27 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 			if curIP == "" && ip != "" {
 				newIP = ip
 			}
+			if ip != "" && ip != curIP {
+				// A host from a database older than host_ips gets its first
+				// address recorded before any new one, so it keeps its place and
+				// counts against the cap.
+				if curIP != "" {
+					if _, err := s.addHostIP(x, id, curIP); err != nil {
+						return err
+					}
+				}
+				// The address goes first: when the cap refuses it, nothing of
+				// the host changes (not even last_seen), as in the in-memory
+				// store, and the caller skips the rest of the event.
+				refused, err := s.addHostIP(x, id, ip)
+				if err != nil {
+					return err
+				}
+				if refused {
+					full = true
+					return nil
+				}
+			}
 			first, last := ts(t), ts(t)
 			if ft, perr := time.Parse(time.RFC3339Nano, curFirst.String); perr == nil && !t.Before(ft) {
 				first = curFirst.String
@@ -584,19 +691,8 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 			if lt, perr := time.Parse(time.RFC3339Nano, curLast.String); perr == nil && !t.After(lt) {
 				last = curLast.String
 			}
-			if _, err = x.Exec(`UPDATE hosts SET ip=?, first_seen=?, last_seen=? WHERE id=?`, newIP, first, last, id); err != nil {
-				return err
-			}
-			if ip == "" || ip == curIP {
-				return nil // already recorded (or a MAC-only sighting)
-			}
-			// A host from a database older than host_ips gets its first
-			// address recorded before any new one, so it keeps its place and
-			// counts against the cap.
-			if err := s.addHostIP(x, id, newIP); err != nil {
-				return err
-			}
-			return s.addHostIP(x, id, ip)
+			_, err = x.Exec(`UPDATE hosts SET ip=?, first_seen=?, last_seen=? WHERE id=?`, newIP, first, last, id)
+			return err
 		case sql.ErrNoRows:
 			res, err := x.Exec(
 				`INSERT INTO hosts(ip,mac,iface,first_seen,last_seen) VALUES(?,?,?,?,?)`,
@@ -607,22 +703,27 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 			if id, err = res.LastInsertId(); err != nil {
 				return err
 			}
-			return s.addHostIP(x, id, ip)
+			_, err = s.addHostIP(x, id, ip)
+			return err
 		default:
 			id = 0
 			return err
 		}
 	})
+	if err == nil && full {
+		err = ErrHostIPsFull
+	}
 	return id, err
 }
 
 // addHostIP records one more address for a host, capped per host like the
 // hostnames; rowid keeps the arrival order.
-func (s *SQLite) addHostIP(q execer, hostID int64, ip string) error {
+// refused reports a NEW address the cap turned away (counted as a drop).
+func (s *SQLite) addHostIP(q execer, hostID int64, ip string) (refused bool, err error) {
 	if ip == "" {
-		return nil
+		return false, nil
 	}
-	return s.insertCapped(q, truncHostIPs,
+	return s.insertCappedDropped(q, truncHostIPs,
 		`INSERT OR IGNORE INTO host_ips(host_id,ip)
 		 SELECT ?,? WHERE (SELECT COUNT(*) FROM host_ips WHERE host_id=?) < ?`,
 		[]any{hostID, ip, hostID, maxPerHost},

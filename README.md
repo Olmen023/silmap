@@ -87,12 +87,28 @@ the crashing inputs it has found kept as regression seeds.
   the removed addresses are kept nowhere. With a reused `-db` database, the
   report is filtered again by the current ROE (its CIDRs and interfaces), and
   what that removes is counted under the same keys plus `host` (a host seen at
-  an out-of-scope IP, on an unauthorised interface, or with a full IP list is
-  dropped whole), `host-ip`, `querier`, `conflict`, `role`, `os`,
+  an out-of-scope IP or on an unauthorised interface is dropped whole; so is
+  a host with a full IP list in a database written, even in part, by an
+  earlier silmap, see below), `host-ip`, `querier`, `conflict`, `role`, `os`,
   `os-signal`, `host-source`, `stp-root` and `fact`. Limits: the database
   keeps no sender or interface for a fact, a wanted name or IP or a conflict,
   so those are judged by their content only, and a host's interface is the
   first one its MAC was seen on.
+- Per-host address cap: a host keeps at most 64 addresses. Once full, it
+  takes no new address, and the event that brought the refused address adds
+  nothing else to the host (no name, service, OS hint, timestamps), so all of
+  a host's data comes from addresses it records or from sightings with no
+  address, and the scope check covers it. What that event says about the
+  network (gateways, DNS servers, names it looked up) is still recorded. A
+  flood of forged ARP replies or IPv6 Neighbor Advertisements with a
+  victim's MAC therefore cannot erase the victim from the report, but if the
+  flood comes first the victim may be listed with forged addresses only and
+  without its real address or name: a full list (see the truncated line) is
+  a sign of exactly that. The refusals are counted in the
+  `Truncated (cap reached, oldest kept)` line (`host-ips`), with no address.
+  A database written, even in part, by an earlier silmap carries no proof
+  that it followed this rule, so a full host read from one is still dropped
+  whole and counted under `host`; use a new `-db` file to lift that.
 - Layer-2 and routing findings: routers whose OSPF/EIGRP/RIP authentication is
   `none` or cleartext (route injection) and switch ports whose DTP mode is
   `desirable` or `auto` (a host that answers gets a trunk to every VLAN), or

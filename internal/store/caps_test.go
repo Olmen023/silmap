@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -304,7 +305,10 @@ func TestHostIPsParity(t *testing.T) {
 		}
 		for i := 0; i < maxPerHost+2; i++ {
 			_, err := s.UpsertHost(fmt.Sprintf("10.0.1.%d", i), mac, "eth0", now)
-			noErr(t, err)
+			// The 3 addresses above leave room for 61 more: the rest are refused.
+			if full := i >= maxPerHost-3; full != errors.Is(err, ErrHostIPsFull) || (!full && err != nil) {
+				t.Fatalf("address %d: err = %v, want ErrHostIPsFull exactly once the list is full", i, err)
+			}
 		}
 		if h := s.Hosts()[0]; len(h.IPs) != maxPerHost || h.IP != "10.0.0.7" {
 			t.Errorf("IPs after a flood = %d (IP %q), want the cap %d", len(h.IPs), h.IP, maxPerHost)

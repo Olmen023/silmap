@@ -56,6 +56,20 @@ version may change flags or report formats.
 
 ### Changed
 
+- **A host with a full address list stays in the report (behaviour
+  change).** Each host keeps at most 64 addresses. A full host used to be
+  dropped whole from the report, so a flood of forged ARP replies or IPv6
+  Neighbor Advertisements carrying a victim's MAC could erase the victim.
+  Now a full host takes no new address, and the event that brought the
+  refused address adds nothing else to it (names, services, OS hints,
+  timestamps), so the host is kept and still fully checked against the
+  scope. If the flood comes first, the victim may be listed with forged
+  addresses only, without its real address or name. Refusals are counted
+  under `host-ips` in the truncated line, with no address; network-wide
+  facts and looked-up names of that event are still recorded. Both stores
+  behave the same. A database written, even in part, by an earlier silmap
+  carries no proof of this rule, so a full host read from it is still
+  dropped and counted under `host`; a new `-db` file lifts that.
 - **The audit log fails closed (behaviour change).** A failed write to
   `silmap-audit.jsonl` (disk full, an I/O error) used to be ignored, and the
   capture, or the active ARP sweep, went on without a trail. Now silmap stops

@@ -284,6 +284,7 @@ func run(o options) (err error) {
 	data, filtered := sensor.FilterReport(r, sensor.ReportData{
 		Hosts: st.Hosts(), Queriers: st.WantedQueriers(), WantedIPs: st.WantedIPs(),
 		Facts: st.NetFacts(), Conflicts: st.Conflicts(),
+		LegacyHostIPs: st.LegacyHostIPs(),
 	})
 	removed := mergeRemoved(st2.OutOfScope, filtered)
 	if err := emit(o, meta, data.Hosts, data.Queriers, data.WantedIPs, data.Facts, data.Conflicts, st.Truncated(), removed); err != nil {

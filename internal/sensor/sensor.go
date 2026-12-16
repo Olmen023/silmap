@@ -59,6 +59,8 @@ type Sensor struct {
 	// the "[out of scope]" labels the scrub of the current text inserts.
 	removed map[string]uint64
 	tally   int
+	// legacyHostIPs is set only by FilterReport (see ReportData.LegacyHostIPs).
+	legacyHostIPs bool
 	// started is set once Start has recorded session_start.
 	started bool
 }

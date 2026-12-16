@@ -5,6 +5,7 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"net"
 	"sort"
 	"strings"
@@ -130,6 +131,11 @@ CREATE TABLE IF NOT EXISTS vrrp_vips (
 CREATE TABLE IF NOT EXISTS truncated (
     key TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0
 );
+-- Facts about the database file itself. host_ip_cap: every host was written by a
+-- silmap that refuses a full host's new address whole (see OpenSQLite).
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY, value TEXT NOT NULL
+);
 -- UpsertHost looks a host up by mac, or by ip when the MAC is unknown;
 -- AddWantedName checks whether a name is already known.
 CREATE INDEX IF NOT EXISTS hosts_mac ON hosts(mac);
@@ -142,9 +148,21 @@ CREATE INDEX IF NOT EXISTS observations_ip_mac ON observations(src_ip, src_mac, 
   WHERE src_ip != '' AND src_mac != '';
 `
 
+// ErrHostIPsFull is returned by UpsertHost (with the host's id) when it
+// refused a new address because the host already holds MaxPerHost. It is not a
+// failure of the store: see Store.UpsertHost.
+var ErrHostIPsFull = errors.New("store: host IP list is full, address refused")
+
 // Store persists raw observations and the derived host graph.
 type Store interface {
 	SaveObservation(model.Event) error
+	// UpsertHost creates or refreshes a host and returns its id. A host holds at
+	// most MaxPerHost addresses: when ip is NEW and the list is full, it is
+	// refused, counted in Truncated()["host-ips"], NOTHING else of the host
+	// changes (not even its last_seen) and the host's id comes back with
+	// ErrHostIPsFull. The caller must then not attach anything the event
+	// carried to that host: it was learnt at an address the host does not
+	// record, so the report's per-address scope check cannot vouch for it.
 	UpsertHost(ip, mac, iface string, ts time.Time) (int64, error)
 	AddHostname(hostID int64, name string) error
 	AddService(hostID int64, proto model.Protocol, name string) error
@@ -177,6 +195,11 @@ type Store interface {
 	// one whose MACs were seen one after another is marked Sequential.
 	Conflicts() []IPConflict
 	Hosts() []model.Host
+	// LegacyHostIPs reports whether hosts read from this store may hold data
+	// learnt at an address a full host refused (a database written, even in
+	// part, by a silmap that merged it): the report then drops a full host.
+	// Always false for the in-memory store.
+	LegacyHostIPs() bool
 	// Truncated counts, per cap, the NEW elements dropped because the cap was
 	// already reached (first come, first kept): "facts:<kind>", "host-ips", "host-names",
 	// "host-services", "os-families", "os-signals", "wanted-names",
@@ -638,14 +661,28 @@ func (m *Memory) SaveObservation(e model.Event) error {
 	return nil
 }
 
-// UpsertHost creates or refreshes a host keyed by (IP, MAC). Sightings may
-// arrive out of order (several pcaps of one engagement), so LastSeen only moves
-// forward and FirstSeen only moves backward: LastSeen never precedes FirstSeen.
+// LegacyHostIPs is always false: the in-memory store is written only by this
+// version, within this run.
+func (m *Memory) LegacyHostIPs() bool { return false }
+
+// UpsertHost creates or refreshes a host keyed by (IP, MAC); a new address that
+// the host's full list refuses returns ErrHostIPsFull and changes nothing else.
+// Sightings may arrive out of order (several pcaps of one engagement), so
+// LastSeen only moves forward and FirstSeen only moves backward: LastSeen never
+// precedes FirstSeen.
 func (m *Memory) UpsertHost(ip, mac, iface string, ts time.Time) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := identityKey(ip, mac)
 	if h, ok := m.byKey[k]; ok {
+		// A new address the full list refuses is counted and nothing else of
+		// the host changes, not even LastSeen (see Store.UpsertHost).
+		ips, dropped := addCapped(h.IPs, ip)
+		if dropped {
+			m.trunc[truncHostIPs]++
+			return h.ID, ErrHostIPsFull
+		}
+		h.IPs = ips
 		if ts.After(h.LastSeen) {
 			h.LastSeen = ts
 		}
@@ -654,10 +691,6 @@ func (m *Memory) UpsertHost(ip, mac, iface string, ts time.Time) (int64, error) 
 		}
 		if h.IP == "" && ip != "" {
 			h.IP = ip
-		}
-		var dropped bool
-		if h.IPs, dropped = addCapped(h.IPs, ip); dropped {
-			m.trunc[truncHostIPs]++
 		}
 		// No MAC to fill in: a host found by a MAC key was created with that
 		// MAC, and one found by an IP key is only looked up without a MAC.
