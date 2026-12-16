@@ -7,6 +7,14 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+### Added
+
+- **Security policy and issue templates.** `SECURITY.md` lists the supported
+  versions and asks for vulnerabilities to be reported privately through
+  GitHub's private vulnerability reporting. Bug and feature templates remind
+  reporters to keep engagement data out of public issues; blank issues are
+  disabled and the issue chooser links to the private channel.
+
 ### Changed
 
 - **A missing Rules of Engagement file explains itself.** Besides the
