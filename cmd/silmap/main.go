@@ -113,7 +113,7 @@ func checkExclusiveFlags(set, args []string, list bool) error {
 	return nil
 }
 
-func run(o options) error {
+func run(o options) (err error) {
 	r, err := roe.Load(o.roePath)
 	if err != nil {
 		return err
@@ -170,13 +170,13 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
-	defer audit.Close()
+	defer closeInto(&err, "audit log", audit)
 
 	st, err := openStore(o.dbPath)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer closeInto(&err, "inventory store", st)
 
 	s := sensor.New(r, src, audit,
 		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
@@ -263,6 +263,16 @@ func run(o options) error {
 		return fmt.Errorf("reading the inventory store failed, the report may be incomplete: %w", rerr)
 	}
 	return nil
+}
+
+// closeInto closes c and, if that fails, joins the error into *err with
+// what as context, so a deferred close can't drop it. An error *err already
+// carries (the SQLite store returns its sticky commit error from reads and
+// from Close alike) is not added twice.
+func closeInto(err *error, what string, c io.Closer) {
+	if cerr := c.Close(); cerr != nil && !errors.Is(*err, cerr) {
+		*err = errors.Join(*err, fmt.Errorf("closing the %s failed: %w", what, cerr))
+	}
 }
 
 // mergeRemoved adds the removal counts of the report-time filter to those of

@@ -7,6 +7,14 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A failed close of the inventory store or the audit log is no longer
+  ignored.** If closing the SQLite database (`-db`) or the audit log failed,
+  silmap still exited 0. The report is still written, but the run now fails
+  (exit 1) with the close error, so the exit status shows that the database
+  or the audit trail may not have been saved cleanly.
+
 ## [0.2.0] - 2026-12-16
 
 Adds Linux arm64 binaries and signed build provenance for every released
