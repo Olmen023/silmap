@@ -1,8 +1,10 @@
 # Publish a GitHub release when a version tag (v*) is pushed: run every CI
-# gate, build all binaries with scripts/build-release.sh, and attach them with
-# their SHA256SUMS. The release notes are the tag's section of CHANGELOG.md;
-# the job fails if that section is missing. Only the publishing job may write.
-# A failed publish is retried by deleting the partial release, then rerunning.
+# gate, build all binaries with scripts/build-release.sh (amd64 and, natively,
+# linux/arm64), attach them with one SHA256SUMS, and record a signed build
+# provenance attestation for each binary. The release notes are the tag's
+# section of CHANGELOG.md; the job fails if that section is missing. Only the
+# attesting job may sign and only the publishing job may write. A failed
+# publish is retried by deleting the partial release, then rerunning.
 name: release
 
 on:
@@ -16,13 +18,19 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  release:
+  build:
     needs: ci
-    # Pinned, not -latest: the cgo live binary links against this glibc (2.39).
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          # Pinned, not -latest: the cgo live binaries link against this
+          # glibc (2.39). The arm64 set is built natively, cgo included.
+          - set: amd64
+            runner: ubuntu-24.04
+          - set: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    permissions:
-      contents: write # create the release and upload its assets
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,6 +40,57 @@ jobs:
           go-version-file: go.mod
       - name: install libpcap headers
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpcap-dev
+      - name: build binaries
+        env:
+          TAG: ${{ github.ref_name }}
+          SET: ${{ matrix.set }}
+        run: ./scripts/build-release.sh "$TAG" "dist/$SET" "$SET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-${{ matrix.set }}
+          path: dist/${{ matrix.set }}/
+          if-no-files-found: error
+          retention-days: 7 # long enough to rerun a failed publish
+
+  attest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write # sign the provenance attestations (Sigstore)
+      attestations: write # store them with the repository
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binaries-*
+          path: parts
+      # Check every part against the sums its build job wrote, then lay the
+      # binaries side by side with one combined SHA256SUMS.
+      - name: verify and merge the checksums
+        run: |
+          mkdir dist
+          for d in parts/*/; do
+            (cd "$d" && sha256sum -c --strict SHA256SUMS)
+            find "$d" -maxdepth 1 -type f -name 'silmap_*' -exec mv -n -t dist {} +
+          done
+          n=$(find dist -maxdepth 1 -type f -name 'silmap_*' | wc -l)
+          if [ "$n" -ne 6 ]; then echo "expected 6 binaries, got $n" >&2; exit 1; fi
+          (cd dist && sha256sum silmap_* > SHA256SUMS)
+          ls -l dist && cat dist/SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/silmap_*
+
+  release:
+    needs: [build, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the release and upload its assets
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: release notes from CHANGELOG.md
         env:
           TAG: ${{ github.ref_name }}
@@ -45,10 +104,23 @@ jobs:
           if ! grep -q '[^[:space:]]' notes.md; then
             echo "CHANGELOG.md has no section for $v" >&2; exit 1
           fi
-      - name: build binaries
-        env:
-          TAG: ${{ github.ref_name }}
-        run: ./scripts/build-release.sh "$TAG" dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binaries-*
+          path: parts
+      # Check every part against the sums its build job wrote, then lay the
+      # binaries side by side with one combined SHA256SUMS.
+      - name: verify and merge the checksums
+        run: |
+          mkdir dist
+          for d in parts/*/; do
+            (cd "$d" && sha256sum -c --strict SHA256SUMS)
+            find "$d" -maxdepth 1 -type f -name 'silmap_*' -exec mv -n -t dist {} +
+          done
+          n=$(find dist -maxdepth 1 -type f -name 'silmap_*' | wc -l)
+          if [ "$n" -ne 6 ]; then echo "expected 6 binaries, got $n" >&2; exit 1; fi
+          (cd dist && sha256sum silmap_* > SHA256SUMS)
+          ls -l dist && cat dist/SHA256SUMS
       - name: create the release
         env:
           GH_TOKEN: ${{ github.token }}

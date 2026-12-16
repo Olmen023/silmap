@@ -280,6 +280,28 @@ flow back through the normal passive pipeline.
 sudo ./silmap -roe configs/roe.json -live eth0 -active-arp -active-delay 300ms
 ```
 
+## Download
+
+Each tagged release on GitHub carries ready-made binaries and a
+`SHA256SUMS` file (the arm64 binaries and the provenance attestations start
+with the first release after 0.1.0):
+
+| Binary | Runs on | Can do |
+|---|---|---|
+| `silmap_<v>_linux_amd64`, `silmap_<v>_linux_arm64` | Linux | offline analysis (`-pcap`) |
+| `silmap_<v>_linux_amd64_live`, `silmap_<v>_linux_arm64_live` | Linux with libpcap, glibc 2.39+ | also live capture and the opt-in ARP sweep |
+| `silmap_<v>_windows_amd64.exe` | Windows | offline analysis; loads no DLL |
+| `silmap_<v>_windows_amd64_npcap.exe` | Windows with Npcap | also live capture |
+
+Check a download against the checksums, and against the signed build
+provenance that ties it to the release workflow and the tagged commit
+(needs the GitHub CLI; `<owner>` is the account hosting the repository):
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+gh attestation verify silmap_<v>_linux_amd64 --repo <owner>/silmap
+```
+
 ## Build & run
 
 ```sh
@@ -458,7 +480,7 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-roe` | `configs/roe.json` | Rules of Engagement file (must be valid and unexpired) |
 | `-pcap` | | Analyze a capture file offline |
 | `-live` | | Capture live on an interface (linux + cgo build, or a Windows `-tags npcap` build with Npcap) |
-| `-list-ifaces` | | List the local capture interfaces and exit (no ROE or audit) |
+| `-list-ifaces` | | List the local capture interfaces and exit (no ROE or audit); takes no other flag |
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
 | `-db` | | SQLite file to persist the inventory (default: in-memory); a reused file is never modified, and the report is re-filtered by the current ROE (CIDRs and interfaces) |
 | `-out` | `.` | Directory for the SQLite store and the audit log |

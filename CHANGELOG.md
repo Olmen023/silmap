@@ -7,6 +7,28 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+### Added
+
+- **Linux arm64 binaries.** Releases also carry `silmap_<v>_linux_arm64`
+  (offline) and `silmap_<v>_linux_arm64_live` (live capture and the ARP
+  sweep), built natively on an arm64 runner, for sensors on ARM boards; CI
+  runs the short test suite on arm64 too.
+- **Signed build provenance.** Each released binary gets a build provenance
+  attestation (Sigstore-signed, stored with the repository) that ties it to
+  the release workflow and the tagged commit; `gh attestation verify` checks
+  it. The release job also checks every build's checksums before merging
+  them into one `SHA256SUMS`.
+- **Dependabot.** Weekly grouped update pull requests for the SHA-pinned
+  GitHub Actions and the Go modules, gated by CI.
+
+### Changed
+
+- **No more silently ignored command-line parts.** `-list-ifaces` combined
+  with other flags, and stray positional arguments (`silmap -pcap a.pcap
+  extra`, or the `true` in `-active-arp true`, which also stopped flag
+  parsing) are now usage errors (exit 2) instead of being ignored.
+  `-version` still ignores other flags.
+
 ## [0.1.0] - 2026-12-15
 
 First tagged release. Binaries for Linux and Windows (amd64), with their

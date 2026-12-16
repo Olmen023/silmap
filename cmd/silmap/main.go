@@ -66,6 +66,12 @@ func main() {
 		fmt.Println("silmap", version)
 		return
 	}
+	var set []string
+	flag.Visit(func(f *flag.Flag) { set = append(set, f.Name) })
+	if err := checkExclusiveFlags(set, flag.Args(), *listIfaces); err != nil {
+		fmt.Fprintln(os.Stderr, "silmap:", err)
+		os.Exit(2)
+	}
 	if *asJSON {
 		o.format = "json"
 	}
@@ -81,6 +87,30 @@ func main() {
 		fmt.Fprintln(os.Stderr, "silmap:", err)
 		os.Exit(1)
 	}
+}
+
+// checkExclusiveFlags rejects command lines whose extra parts would otherwise
+// be silently ignored: positional arguments (silmap takes none), and
+// -list-ifaces combined with any other flag, since it lists the interfaces and
+// exits without reading the ROE or capturing. set holds the names of the
+// flags given on the command line (flag.Visit); list is -list-ifaces' value,
+// so an explicit -list-ifaces=false is no conflict. It runs before anything
+// touches the disk; -version is handled earlier and ignores other flags.
+func checkExclusiveFlags(set, args []string, list bool) error {
+	if len(args) > 0 {
+		return fmt.Errorf("unexpected argument(s): %q", args)
+	}
+	var others []string
+	for _, name := range set {
+		if name != "list-ifaces" {
+			others = append(others, "-"+name)
+		}
+	}
+	if list && len(others) > 0 {
+		sort.Strings(others)
+		return fmt.Errorf("-list-ifaces cannot be combined with %s", strings.Join(others, ", "))
+	}
+	return nil
 }
 
 func run(o options) error {
