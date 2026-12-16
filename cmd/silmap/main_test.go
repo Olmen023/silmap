@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -307,9 +309,11 @@ func TestRunErrors(t *testing.T) {
 	if err := run(options{roePath: roe, pcapPath: pcap, iface: "eth0", format: "xml", outDir: t.TempDir()}); err == nil {
 		t.Error("an unknown format should error")
 	}
-	// Missing ROE file.
-	if err := run(options{roePath: filepath.Join(t.TempDir(), "nope.json"), pcapPath: pcap, iface: "eth0", format: "json", outDir: t.TempDir()}); err == nil {
-		t.Error("a missing ROE should error")
+	// Missing ROE file: the error keeps the cause and says how to fix it.
+	missing := filepath.Join(t.TempDir(), "nope.json")
+	err := run(options{roePath: missing, pcapPath: pcap, iface: "eth0", format: "json", outDir: t.TempDir()})
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "roe.example.json") || !strings.Contains(err.Error(), "-roe <file>") {
+		t.Errorf("missing ROE: err = %v, want a not-exist error with a hint naming roe.example.json and -roe", err)
 	}
 	// -active-arp without -live.
 	if err := run(options{roePath: roe, pcapPath: pcap, iface: "eth0", format: "json", activeARP: true, outDir: t.TempDir()}); err == nil {
@@ -317,7 +321,7 @@ func TestRunErrors(t *testing.T) {
 	}
 	// -active-dry-run without -active-arp should error rather than silently
 	// running an ordinary capture.
-	err := run(options{roePath: roe, pcapPath: pcap, iface: "eth0", format: "json", activeDryRun: true, outDir: t.TempDir()})
+	err = run(options{roePath: roe, pcapPath: pcap, iface: "eth0", format: "json", activeDryRun: true, outDir: t.TempDir()})
 	if err == nil || !strings.Contains(err.Error(), "-active-arp") {
 		t.Errorf("-active-dry-run without -active-arp: err = %v, want an error naming -active-arp", err)
 	}

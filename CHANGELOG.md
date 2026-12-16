@@ -7,6 +7,15 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+### Changed
+
+- **A missing Rules of Engagement file explains itself.** Besides the
+  "file not found" error, silmap now says to check the `-roe` path or to
+  write a file from `configs/roe.example.json` and pass it with
+  `-roe <file>` (the default,
+  `configs/roe.json`, is not in the repository). The exit status is
+  unchanged.
+
 ### Fixed
 
 - **A failed close of the inventory store or the audit log is no longer

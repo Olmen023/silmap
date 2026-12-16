@@ -47,6 +47,10 @@ func TestRunROEFailures(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want it to contain %q", err, c.want)
 			}
+			// Only a missing file gets the first-run hint.
+			if strings.Contains(err.Error(), "roe.example.json") {
+				t.Errorf("err = %v, want no missing-file hint for an invalid ROE", err)
+			}
 			if _, e := os.Stat(filepath.Join(outDir, "silmap-audit.jsonl")); e == nil {
 				t.Error("audit log created although the ROE was rejected")
 			}

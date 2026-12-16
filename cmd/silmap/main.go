@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"os/signal"
@@ -116,6 +117,12 @@ func checkExclusiveFlags(set, args []string, list bool) error {
 func run(o options) (err error) {
 	r, err := roe.Load(o.roePath)
 	if err != nil {
+		// A missing file is the usual first-run mistake (the default -roe is
+		// configs/roe.json, which the repository does not ship): say how to
+		// get one instead of only "file not found".
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w\nsilmap: check the -roe path; if you have no Rules of Engagement file yet, write one from configs/roe.example.json and pass it with -roe <file>", err)
+		}
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "silmap: engagement %q, operator %q, up to %d min on %v\n",
