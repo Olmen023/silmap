@@ -392,7 +392,13 @@ func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenN
 	known := map[string]bool{}
 	for _, h := range hosts {
 		for _, n := range h.Hostnames {
-			known[normalizeName(n)] = true
+			n = normalizeName(n)
+			known[n] = true
+			// A fully qualified name (a DHCPv6 Client FQDN, "pc1.corp.example")
+			// also announces its host label: a lookup for "PC1" is answered.
+			if label, _, dotted := strings.Cut(n, "."); dotted && label != "" {
+				known[label] = true
+			}
 		}
 	}
 	var out []UnseenName

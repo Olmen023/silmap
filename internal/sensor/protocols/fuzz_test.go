@@ -52,6 +52,7 @@ func fuzzCases(tb testing.TB) []fuzzCase {
 		{name: "dtp", parser: DTP{}, seeds: dtpSeeds(tb)},
 		{name: "vtp", parser: VTP{}, seeds: vtpSeeds(tb)},
 		{name: "ndp", parser: NDP{}, seeds: ndpSeeds(tb)},
+		{name: "dhcpv6", parser: DHCPv6{}, seeds: d6Seeds(tb)},
 	}
 }
 
@@ -715,8 +716,8 @@ func checkEventCommon(t *testing.T, name string, p sensor.Parser, data []byte, e
 	owner("VTPUpdater", ev.VTPUpdater != "", "vtp")
 	owner("Routers", len(ev.Routers) > 0, "hsrp", "vrrp", "dhcp", "ndp")
 	owner("Routes", len(ev.Routes) > 0, "rip")
-	owner("Resolvers", len(ev.Resolvers) > 0, "dhcp", "ndp")
-	owner("NetDomain", ev.NetDomain != "", "dhcp", "ndp")
+	owner("Resolvers", len(ev.Resolvers) > 0, "dhcp", "ndp", "dhcpv6")
+	owner("NetDomain", ev.NetDomain != "", "dhcp", "ndp", "dhcpv6")
 	owner("DHCPServer", ev.DHCPServer != "", "dhcp")
 	owner("STPRoot", ev.STPRoot != "", "stp")
 	owner("MgmtIP", ev.MgmtIP != "", "cdp", "lldp")
@@ -797,6 +798,7 @@ var fuzzProps = map[string]func(t *testing.T, data []byte, ev *model.Event){
 	"dtp":     propDTP,
 	"vtp":     propVTP,
 	"ndp":     propNDP,
+	"dhcpv6":  propDHCPv6,
 }
 
 // arpName reports whether name lies under the ".arpa" reverse-mapping tree.
@@ -1583,3 +1585,87 @@ func FuzzRIP(f *testing.F)     { fuzzOne(f, "rip") }
 func FuzzDTP(f *testing.F)     { fuzzOne(f, "dtp") }
 func FuzzVTP(f *testing.F)     { fuzzOne(f, "vtp") }
 func FuzzNDP(f *testing.F)     { fuzzOne(f, "ndp") }
+func FuzzDHCPv6(f *testing.F)  { fuzzOne(f, "dhcpv6") }
+
+// propDHCPv6 holds what every DHCPv6 event guarantees: it comes from a
+// client or a server message on the right ports; network facts only from a
+// server's Advertise or Reply; identity only from a client; and nothing is
+// derived from a DUID or an assigned address.
+func propDHCPv6(t *testing.T, data []byte, ev *model.Event) {
+	ip6, sport, dport, msg, ok := udp6(decodeFrame(data))
+	if !ok || len(msg) < 4 {
+		t.Fatalf("dhcpv6: event for a frame that is no DHCPv6 message (ok=%v)", ok)
+	}
+	fromClient := sport == 546 && dport == 547
+	if !fromClient && !(sport == 547 && dport == 546) {
+		t.Fatalf("dhcpv6: event for ports %d to %d", sport, dport)
+	}
+	typ := msg[0]
+	if fromClient != dhcp6FromClient(typ) || !fromClient && !dhcp6FromServer(typ) {
+		t.Errorf("dhcpv6: message type %d on ports %d to %d", typ, sport, dport)
+	}
+	if ip6.SrcIP.IsMulticast() || ip6.SrcIP.IsUnspecified() || ip6.SrcIP.IsLoopback() || ip6.SrcIP.To4() != nil {
+		t.Errorf("dhcpv6: event from source %v", ip6.SrcIP)
+	}
+	if ev.SrcIP != ip6.SrcIP.String() || !strings.Contains(ev.SrcIP, ":") {
+		t.Errorf("dhcpv6: SrcIP = %q, want the IPv6 source %v", ev.SrcIP, ip6.SrcIP)
+	}
+	if eth := decodeFrame(data).Layer(layers.LayerTypeEthernet); eth == nil || ev.SrcMAC != eth.(*layers.Ethernet).SrcMAC.String() {
+		t.Errorf("dhcpv6: SrcMAC = %q is not the Ethernet source", ev.SrcMAC)
+	}
+	if ev.Role != "" || ev.TTL != 0 || len(ev.Routers) > 0 || len(ev.Prefixes) > 0 || ev.WantedIP != "" {
+		t.Errorf("dhcpv6: event sets role, TTL or routing facts: %+v", ev)
+	}
+	// The Summary is a fixed name and a hex DUID: no address and no colon for
+	// the sensor's scrubber to read as one.
+	if !strings.HasPrefix(ev.Summary, "dhcpv6 ") || strings.ContainsAny(ev.Summary, ":.") {
+		t.Errorf("dhcpv6: Summary = %q", ev.Summary)
+	}
+	printable := func(field, v string, max int) {
+		if len(v) > max || v != strings.TrimSpace(v) {
+			t.Errorf("dhcpv6: %s = %q (maximum %d bytes, trimmed)", field, v, max)
+		}
+		for _, c := range []byte(v) {
+			if c < 0x20 || c > 0x7e {
+				t.Errorf("dhcpv6: %s = %q holds a non-printable byte", field, v)
+				break
+			}
+		}
+	}
+	printable("Hostname", ev.Hostname, 255)
+	printable("OSHint", ev.OSHint, 64)
+	printable("NetDomain", ev.NetDomain, 255)
+	if strings.ContainsAny(ev.Hostname, " ") || strings.HasPrefix(ev.Hostname, ".") || strings.HasSuffix(ev.Hostname, ".") || strings.Contains(ev.Hostname, "..") {
+		t.Errorf("dhcpv6: Hostname = %q is not a dotted list of labels", ev.Hostname)
+	}
+	if ev.Domain != "" || ev.DHCPServer != "" {
+		t.Errorf("dhcpv6: sets Domain %q or DHCPServer %q", ev.Domain, ev.DHCPServer)
+	}
+	if fromClient {
+		if len(ev.Resolvers) > 0 || ev.NetDomain != "" || ev.Service != "" {
+			t.Errorf("dhcpv6: a client message sets network facts: %+v", ev)
+		}
+		return
+	}
+	if ev.Hostname != "" || ev.OSHint != "" {
+		t.Errorf("dhcpv6: a server message sets client identity: %+v", ev)
+	}
+	if typ == 10 {
+		if ev.Service != "" || len(ev.Resolvers) > 0 || ev.NetDomain != "" {
+			t.Errorf("dhcpv6: a Reconfigure sets more than the summary: %+v", ev)
+		}
+		return
+	}
+	if ev.Service != "dhcpv6-server-or-relay" {
+		t.Errorf("dhcpv6: server Service %q, want dhcpv6-server-or-relay", ev.Service)
+	}
+	if len(ev.Resolvers) > 8 {
+		t.Errorf("dhcpv6: %d resolvers (maximum 8)", len(ev.Resolvers))
+	}
+	for _, r := range ev.Resolvers {
+		ip := net.ParseIP(r)
+		if ip == nil || !strings.Contains(r, ":") || ip.IsMulticast() || ip.IsLoopback() || ip.IsUnspecified() || ip.To4() != nil {
+			t.Errorf("dhcpv6: resolver %q is not a host IPv6 address", r)
+		}
+	}
+}

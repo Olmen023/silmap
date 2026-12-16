@@ -32,6 +32,7 @@ const (
 	ProtoDTP     Protocol = "dtp"
 	ProtoVTP     Protocol = "vtp"
 	ProtoNDP     Protocol = "ndp"
+	ProtoDHCPv6  Protocol = "dhcpv6"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows

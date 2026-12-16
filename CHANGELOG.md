@@ -30,6 +30,17 @@ version may change flags or report formats.
   link-local address, fragmented ones, and unspecified, multicast, loopback
   or IPv4-mapped host addresses are dropped; the parser has its own fuzz
   target (also in `make fuzz`). Without the ROE field nothing changes.
+- **DHCPv6 parser, opt-in.** With `ipv6_link_local` set, silmap decodes
+  DHCPv6: from client messages the host's name (Client FQDN, kept whole as
+  a hostname) and its vendor class as an OS hint; from server
+  Advertise/Reply messages the DNS servers and search domain handed out
+  (never from a client message), and the sender labelled
+  `dhcpv6-server-or-relay` (it may be a relay agent, so it is not listed as
+  a DHCP server). DUIDs are logged in the event summary only,
+  the MAC inside a DUID is never trusted, and assigned addresses are not
+  turned into hosts. Relay messages, mismatched types and ports and
+  non-unicast or IPv4-mapped sources are dropped; fuzz target `FuzzDHCPv6`,
+  also in `make fuzz`.
 - **Report metadata records `ipv6_link_local`.** The JSON report and the JSON
   graph gain `meta.ipv6_link_local` (always present, true or false), GraphML
   a boolean `ipv6_link_local` attribute on the `<graph>`, and the Markdown

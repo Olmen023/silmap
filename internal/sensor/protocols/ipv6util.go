@@ -1,6 +1,7 @@
 package protocols
 
 import (
+	"encoding/binary"
 	"net"
 	"strconv"
 
@@ -8,14 +9,15 @@ import (
 	"github.com/google/gopacket/layers"
 )
 
-// icmp6Message returns the IPv6 header and the raw ICMPv6 message bytes (type,
-// code, checksum, body) of an Ethernet/IPv6 frame whose next header resolves to
-// ICMPv6, or ok=false. It is the shared envelope for the IPv6 protocols (NDP,
-// and later MLD, DHCPv6, RIPng). Only gopacket's Ethernet and fixed IPv6 header
-// are used; the IPv6 extension-header chain and the ICMPv6 message are walked
-// BY HAND with a bounds check before every slice, so a crafted length field
-// cannot read past the frame.
-func icmp6Message(pkt gopacket.Packet) (ip6 *layers.IPv6, msg []byte, ok bool) {
+// ipv6Upper returns the IPv6 header and the raw bytes of the upper-layer
+// protocol want (ICMPv6, UDP) of an Ethernet/IPv6 frame whose next-header chain
+// resolves to it, or ok=false. It is the shared envelope for the IPv6 protocols
+// (NDP, DHCPv6, and later MLD, RIPng). Only gopacket's Ethernet and fixed IPv6
+// header are used; the IPv6 extension-header chain is walked BY HAND with a
+// bounds check before every slice, so a crafted length field cannot read past
+// the frame. The upper-layer bytes are returned as they are: the caller checks
+// their own length fields.
+func ipv6Upper(pkt gopacket.Packet, want layers.IPProtocol) (ip6 *layers.IPv6, payload []byte, ok bool) {
 	if pkt.Layer(layers.LayerTypeEthernet) == nil {
 		return nil, nil, false
 	}
@@ -33,7 +35,7 @@ func icmp6Message(pkt gopacket.Packet) (ip6 *layers.IPv6, msg []byte, ok bool) {
 		return nil, nil, false
 	}
 	nh := ip6.NextHeader
-	payload := ip6.Payload
+	payload = ip6.Payload
 	if hbh := ip6.HopByHop; hbh != nil {
 		// gopacket decodes a Hop-by-Hop header itself (bounds-checked) and
 		// removes it from Payload, leaving NextHeader at 0; it then cuts
@@ -55,16 +57,14 @@ func icmp6Message(pkt gopacket.Packet) (ip6 *layers.IPv6, msg []byte, ok bool) {
 		nh = hbh.NextHeader
 	}
 	// Walk at most 8 more extension headers (RFC 8200 leaves the number
-	// unbounded, but a real NDP or MLD message carries one at most; give up on
-	// a longer chain). Hop-by-Hop is only valid first, so a second one ends the
-	// walk like any other header.
+	// unbounded, but a real NDP, MLD or DHCPv6 message carries one at most;
+	// give up on a longer chain). Hop-by-Hop is only valid first, so a second
+	// one ends the walk like any other header.
 	for i := 0; i <= 8; i++ {
-		switch nh {
-		case layers.IPProtocolICMPv6:
-			if len(payload) < 4 {
-				return nil, nil, false
-			}
+		if nh == want {
 			return ip6, payload, true
+		}
+		switch nh {
 		case layers.IPProtocolIPv6Destination, layers.IPProtocolIPv6Routing:
 			// Extension headers carry Next Header at offset 0 and Hdr Ext Len at
 			// offset 1; their length is (Hdr Ext Len + 1) * 8 bytes.
@@ -78,12 +78,37 @@ func icmp6Message(pkt gopacket.Packet) (ip6 *layers.IPv6, msg []byte, ok bool) {
 			nh, payload = layers.IPProtocol(next), payload[n:]
 		default:
 			// A Fragment header (44), a second Hop-by-Hop, or anything else
-			// (ESP, AH, a TCP/UDP transport) is not a safely parseable ICMPv6
-			// message.
+			// (ESP, AH, another transport) is not a safely parseable message.
 			return nil, nil, false
 		}
 	}
 	return nil, nil, false
+}
+
+// icmp6Message returns the IPv6 header and the raw ICMPv6 message bytes (type,
+// code, checksum, body) of an Ethernet/IPv6 frame, or ok=false.
+func icmp6Message(pkt gopacket.Packet) (ip6 *layers.IPv6, msg []byte, ok bool) {
+	ip6, msg, ok = ipv6Upper(pkt, layers.IPProtocolICMPv6)
+	if !ok || len(msg) < 4 {
+		return nil, nil, false
+	}
+	return ip6, msg, true
+}
+
+// udp6 returns the IPv6 header, the ports and the UDP payload of an
+// Ethernet/IPv6 frame, or ok=false. The 8-byte UDP header is read by hand: its
+// length field must cover the header and fit in the frame, and the payload is
+// cut to it (that drops Ethernet padding). The checksum is not checked.
+func udp6(pkt gopacket.Packet) (ip6 *layers.IPv6, srcPort, dstPort uint16, payload []byte, ok bool) {
+	ip6, u, ok := ipv6Upper(pkt, layers.IPProtocolUDP)
+	if !ok || len(u) < 8 {
+		return nil, 0, 0, nil, false
+	}
+	n := int(binary.BigEndian.Uint16(u[4:6]))
+	if n < 8 || n > len(u) {
+		return nil, 0, 0, nil, false
+	}
+	return ip6, binary.BigEndian.Uint16(u[0:2]), binary.BigEndian.Uint16(u[2:4]), u[8:n], true
 }
 
 // ndpOption is one NDP option: its type byte and the value bytes after the

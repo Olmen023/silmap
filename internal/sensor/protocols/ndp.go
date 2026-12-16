@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"strings"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
@@ -223,32 +224,49 @@ func (NDP) Parse(f sensor.Frame) (*model.Event, bool) {
 // 1035: label length ≤ 63, a zero length ends the name, the whole name ≤ 255
 // bytes, visible ASCII only (no space)). It returns "" when the encoding is invalid.
 func dnsLabelName(b []byte) string {
-	var out []byte
+	labels, ok := dnsLabels(b, false)
+	if !ok {
+		return ""
+	}
+	return strings.Join(labels, ".")
+}
+
+// dnsLabels decodes the labels of the first DNS-label-encoded name in b under
+// the rules of dnsLabelName. With partial set the name may also end where b
+// ends, on a label boundary, with no terminating zero (a "partial" name, RFC
+// 4704 Client FQDN); a label that runs past the end is invalid either way.
+// ok is false for an invalid or empty name.
+func dnsLabels(b []byte, partial bool) (labels []string, ok bool) {
+	size := 0 // length of the labels joined with dots
 	for i := 0; ; {
 		if i >= len(b) {
-			return ""
+			if !partial {
+				return nil, false
+			}
+			break
 		}
 		l := int(b[i])
 		i++
 		if l == 0 {
 			break
 		}
-		if l > 63 || i+l > len(b) || len(out)+l+1 > 255 {
-			return ""
+		if l > 63 || i+l > len(b) || size+l+1 > 255 {
+			return nil, false
 		}
 		for _, c := range b[i : i+l] {
 			if c <= 0x20 || c > 0x7e {
-				return ""
+				return nil, false
 			}
 		}
-		if len(out) > 0 {
-			out = append(out, '.')
+		if size > 0 {
+			size++
 		}
-		out = append(out, b[i:i+l]...)
+		size += l
+		labels = append(labels, string(b[i:i+l]))
 		i += l
 	}
-	if len(out) == 0 {
-		return ""
+	if len(labels) == 0 {
+		return nil, false
 	}
-	return string(out)
+	return labels, true
 }

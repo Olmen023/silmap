@@ -1650,3 +1650,18 @@ func TestOutOfScopeCounts(t *testing.T) {
 		t.Errorf("counts shown with none removed:\n%s\n%s", s.String(), j.String())
 	}
 }
+
+// TestUnresolvedNamesFQDN: a host known by its fully qualified name (DHCPv6
+// Client FQDN) answers a lookup for its short name, so it is not reported as
+// unseen; an unrelated short name still is.
+func TestUnresolvedNamesFQDN(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.5", Hostnames: []string{"pc1.corp.example"}}}
+	got := unresolvedNames(hosts, map[string][]string{"PC1": {"10.0.0.9"}, "PC2": {"10.0.0.9"}, "corp": {"10.0.0.9"}})
+	var names []string
+	for _, u := range got {
+		names = append(names, u.Name)
+	}
+	if want := []string{"PC2", "corp"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("unseen names = %v, want %v", names, want)
+	}
+}
