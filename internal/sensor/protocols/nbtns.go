@@ -34,7 +34,7 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 137 && u.DstPort != 137 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 	p := u.Payload

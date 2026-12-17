@@ -1,6 +1,7 @@
 package protocols
 
 import (
+	"encoding/binary"
 	"net"
 	"strings"
 
@@ -38,7 +39,11 @@ func (CDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if host == "" {
 		host = info.DeviceID
 	}
-	ip := firstIPv4(append(append([]net.IP{}, info.MgmtAddresses...), info.Addresses...))
+	var values []layers.CiscoDiscoveryValue
+	if cl := pkt.Layer(layers.LayerTypeCiscoDiscovery); cl != nil {
+		values = cl.(*layers.CiscoDiscovery).Values
+	}
+	ip := firstIPv4(append(cdpIPv4Addrs(values, layers.CDPTLVMgmtAddresses), cdpIPv4Addrs(values, layers.CDPTLVAddress)...))
 	if mac == "" && ip == "" && host == "" {
 		return nil, false
 	}
@@ -80,4 +85,40 @@ func firstIPv4(ips []net.IP) string {
 		}
 	}
 	return ""
+}
+
+// cdpIPv4Addrs returns the genuine IPv4 entries (NLPID 0xcc, 4-byte address) of
+// the address TLVs of the given type. gopacket decodes an IPv4 entry with
+// net.IPv4 (16-byte mapped form) and an IPv6 entry as the raw 16 bytes, so
+// after decoding a forged IPv6 ::ffff:a.b.c.d entry is indistinguishable from
+// a real IPv4 one and would be reported as the management IPv4 address; the
+// raw TLV is read to tell them apart. Every slice is bounds-checked.
+func cdpIPv4Addrs(values []layers.CiscoDiscoveryValue, typ layers.CDPTLVType) []net.IP {
+	var out []net.IP
+	for _, val := range values {
+		v := val.Value
+		if val.Type != typ || len(v) < 4 {
+			continue
+		}
+		n := int(binary.BigEndian.Uint32(v[:4]))
+		v = v[4:]
+		for i := 0; i < n && len(v) >= 2; i++ {
+			// Protocol type (1 = NLPID, 2 = 802.2), its length, the protocol.
+			ptype, plen := v[0], int(v[1])
+			if len(v) < 2+plen+2 {
+				break
+			}
+			isIPv4 := ptype == layers.CDPProtocolTypeNLPID && plen == 1 && v[2] == 0xcc
+			v = v[2+plen:]
+			alen := int(binary.BigEndian.Uint16(v[:2]))
+			if len(v) < 2+alen {
+				break
+			}
+			if isIPv4 && alen == 4 {
+				out = append(out, net.IP(append([]byte(nil), v[2:6]...)))
+			}
+			v = v[2+alen:]
+		}
+	}
+	return out
 }

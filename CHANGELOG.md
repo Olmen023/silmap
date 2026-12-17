@@ -131,6 +131,18 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **IPv6 frames can no longer pass as IPv4 hosts.** A frame whose IPv6
+  source is `::ffff:a.b.c.d` (forbidden on the wire by RFC 4291 and
+  RFC 5156) was rendered as the plain IPv4 address `a.b.c.d` by the mDNS,
+  LLMNR, SSDP, WS-Discovery, MNDP, NBT-NS and Browser parsers, so it passed
+  the IPv4 scope check even with `ipv6_link_local` off and was attributed to
+  that IPv4 host; these parsers now drop such frames, as the IPv6 parsers
+  already did. RIP v1/v2, HSRP and DHCPv4 only exist over IPv4 (IPv6 has
+  RIPng, HSRP on UDP 2029 and DHCPv6), so they now require an IPv4 header:
+  before, an IPv6 frame to their port could be attributed to an IPv4 address
+  taken from the payload (HSRP's virtual IP, DHCP's client address). LLDP and
+  CDP ignore a management address that is an IPv6 IPv4-mapped one, which
+  they used to report as an IPv4 management IP.
 - **An idle SQLite batch no longer waits indefinitely for its commit.**
   With `-db`, writes are grouped in batches committed after 1,000 writes, by
   the first write once the batch is a second old, before a read and on exit.

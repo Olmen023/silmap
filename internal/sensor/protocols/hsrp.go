@@ -36,6 +36,11 @@ func (HSRP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if tunnelled(pkt) {
 		return nil, false
 	}
+	// HSRP v1/v2 on UDP 1985 exist only over IPv4 (HSRP for IPv6 is UDP 2029).
+	// Over IPv6 a virtual-MAC frame would take the payload VIP as SrcIP.
+	if pkt.Layer(layers.LayerTypeIPv4) == nil {
+		return nil, false
+	}
 	p := u.Payload
 	// HSRPv1 is a fixed 20-byte PDU; byte 0 is the version (0).
 	if len(p) < 20 || p[0] != 0 {

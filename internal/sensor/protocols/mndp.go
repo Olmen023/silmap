@@ -34,7 +34,7 @@ func (MNDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 5678 && u.DstPort != 5678 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 	p := u.Payload

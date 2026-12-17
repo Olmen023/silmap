@@ -147,6 +147,16 @@ func ndpOptions(b []byte, max int) []ndpOption {
 // ROE scope check and the inventory; NDP never reports one.
 func mapped6(b []byte) bool { return len(b) == net.IPv6len && net.IP(b).To4() != nil }
 
+// mappedSource reports whether the frame's IPv6 header has an IPv4-mapped
+// source (::ffff:a.b.c.d), which RFC 4291 section 2.5.5.2 and RFC 5156 forbid
+// on the wire. srcAddrs would render it as a plain IPv4 host, so the frame
+// would pass the IPv4 scope check without the ROE's ipv6_link_local opt-in and
+// be attributed to that IPv4 host. The generic UDP parsers reject it.
+func mappedSource(pkt gopacket.Packet) bool {
+	l := pkt.Layer(layers.LayerTypeIPv6)
+	return l != nil && mapped6(l.(*layers.IPv6).SrcIP)
+}
+
 // ipv6String renders a 16-byte address. It is only ever called after the caller
 // has bounds-checked that the slice is 16 bytes.
 func ipv6String(b []byte) string { return net.IP(b).String() }

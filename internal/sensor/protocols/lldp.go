@@ -100,7 +100,7 @@ func lldpMgmtIP(m layers.LLDPMgmtAddress) string {
 			return net.IP(m.Address).String()
 		}
 	case layers.IANAAddressFamilyIPV6:
-		if len(m.Address) == 16 {
+		if len(m.Address) == 16 && !mapped6(m.Address) {
 			return net.IP(m.Address).String()
 		}
 	}

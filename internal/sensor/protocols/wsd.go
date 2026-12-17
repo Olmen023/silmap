@@ -33,7 +33,7 @@ func (WSD) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 3702 && u.DstPort != 3702 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 	payload := string(u.Payload)

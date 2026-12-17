@@ -46,6 +46,10 @@ func (RIP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if tunnelled(pkt) {
 		return nil, false
 	}
+	// RIP v1/v2 exist only over IPv4; the IPv6 variant is RIPng (UDP 521).
+	if pkt.Layer(layers.LayerTypeIPv4) == nil {
+		return nil, false
+	}
 	p := u.Payload
 
 	// Header: command(1)=response, version(1)=1|2, reserved(2). Only a response

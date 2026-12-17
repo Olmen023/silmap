@@ -17,6 +17,11 @@ func TestLLDPMgmtIP(t *testing.T) {
 	if v6 != "fe80::1" {
 		t.Errorf("IPv6 mgmt = %q, want fe80::1", v6)
 	}
+	// An IPv4-mapped IPv6 address would read as the IPv4 host 10.0.0.5.
+	mapped := net.ParseIP("::ffff:10.0.0.5").To16()
+	if got := lldpMgmtIP(layers.LLDPMgmtAddress{Subtype: layers.IANAAddressFamilyIPV6, Address: []byte(mapped)}); got != "" {
+		t.Errorf("IPv4-mapped IPv6 mgmt = %q, want empty", got)
+	}
 	// Wrong length and unknown family yield "".
 	if got := lldpMgmtIP(layers.LLDPMgmtAddress{Subtype: layers.IANAAddressFamilyIPV4, Address: []byte{1, 2}}); got != "" {
 		t.Errorf("malformed IPv4 mgmt = %q, want empty", got)

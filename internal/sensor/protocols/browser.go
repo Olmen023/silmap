@@ -35,7 +35,7 @@ func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 138 && u.DstPort != 138 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 	p := u.Payload

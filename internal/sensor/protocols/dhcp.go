@@ -34,6 +34,11 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if tunnelled(pkt) {
 		return nil, false
 	}
+	// DHCPv4 exists only over IPv4 (DHCPv6 is UDP 546/547); its payload fields
+	// would otherwise be attributed to an IPv6 frame.
+	if pkt.Layer(layers.LayerTypeIPv4) == nil {
+		return nil, false
+	}
 
 	var d layers.DHCPv4
 	if !safeDecodeDHCP(&d, u.Payload) {
