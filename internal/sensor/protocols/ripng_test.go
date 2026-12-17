@@ -242,7 +242,7 @@ func TestRIPngRejected(t *testing.T) {
 		"AH header":            ndpPacket(t, "fe80::1", 255, layers.IPProtocolAH, cat([]byte{17, 0, 0, 0, 0, 0, 0, 0}, d6UDP(521, 521, pdu))),
 	}
 	// Sources a response cannot come from: only a link-local unicast address.
-	for _, src := range []string{"2001:db8::1", "fd00::1", "::", "::1", "ff02::9", "ff02::1", "::ffff:10.0.0.1", "fec0::1"} {
+	for _, src := range []string{"2001:db8::1", "fd00::1", "::", "::1", "ff02::9", "ff02::1", "::ffff:10.0.0.1", "::ffff:169.254.0.1", "fec0::1"} {
 		cases["source "+src] = ripngFrame(t, src, pdu)
 	}
 	for name, data := range cases {

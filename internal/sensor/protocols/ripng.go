@@ -52,9 +52,11 @@ func (RIPng) Parse(f sensor.Frame) (*model.Event, bool) {
 	}
 	// A response comes from a link-local unicast address and, as for NDP, with
 	// hop limit 255 (a router off the link cannot have sent it). That also
-	// rules out multicast, loopback, unspecified, IPv4-mapped and global
-	// sources.
-	if ip6.HopLimit != 255 || !ip6.SrcIP.IsLinkLocalUnicast() {
+	// rules out multicast, loopback, unspecified and global sources. An
+	// IPv4-mapped source is rejected on its own: net.IP reports
+	// ::ffff:169.254.x.x as link-local unicast, and it would read as an IPv4
+	// host.
+	if ip6.HopLimit != 255 || !ip6.SrcIP.IsLinkLocalUnicast() || mapped6(ip6.SrcIP) {
 		return nil, false
 	}
 
