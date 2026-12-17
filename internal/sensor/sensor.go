@@ -257,10 +257,11 @@ func (s *Sensor) Run(ctx context.Context) (err error) {
 
 // scopeFacts removes from an event's network facts every address outside the
 // ROE scope, or that does not parse (fail closed): the ARP who-has target, the
-// DHCP server, the gateways, the DNS resolvers, the VTP updater, the RIP
-// routes and the NDP prefixes (a prefix stays only when it lies wholly inside
-// an in-scope network, and the RIP summary's route count is recomputed; the
-// RIP parser does not read next hops, so none can leak). Unlike
+// DHCP server, the gateways, the DNS resolvers, the VTP updater, the RIP and
+// RIPng routes and the NDP prefixes (a prefix stays only when it lies wholly
+// inside an in-scope network; the RIP summary's route count is recomputed and
+// the RIPng summary has none; neither parser reads next hops, so none can
+// leak). Unlike
 // SrcIP and MgmtIP, which describe the sender and drop the whole event, these
 // name other machines, so only the offending address goes and the rest of the
 // event (and the in-scope addresses of a list) is kept. In the free-text

@@ -66,8 +66,21 @@ version may change flags or report formats.
   Solicit/Advertise; a test runs it end to end with IPv6 link-local scope on
   and off. The end-to-end fuzz test now runs NDP and DHCPv6 too.
 
+- **Opt-in RIPng parser.** With `"ipv6_link_local": true`, silmap reads
+  RIPng responses (UDP 521, from a link-local address with hop limit 255):
+  the IPv6 router and the prefixes it advertises, kept only when wholly
+  inside an in-scope network and listed with the RIP routes. The default
+  route, unreachable and next-hop entries are skipped; requests are ignored.
+  RIPng has no authentication of its own and IPsec-protected packets are not
+  parsed, so the router is flagged `ripng/auth-none` under weak routing
+  authentication (route-injection risk), like RIP without authentication.
+  Advertised routes now sort IPv6 prefixes numerically too.
+
 ### Changed
 
+- **"Advertised routes (RIP/RIPng)".** The summary line that lists
+  advertised routes was "Advertised routes (RIP)"; it now names RIPng too,
+  since IPv6 routes from RIPng share it. The JSON field is unchanged.
 - **IPv4 is a host's primary address.** A host seen at IPv4 and IPv6
   addresses is now listed by its first IPv4 address, with its IPv6 addresses
   after the IPv4 ones in `ips`, even when an IPv6 frame (NDP, DHCPv6, mDNS

@@ -583,7 +583,7 @@ func TestAdvertisedRoutes(t *testing.T) {
 	var sum bytes.Buffer
 	Summary(&sum, inv)
 	out := sum.String()
-	if want := "  Advertised routes (RIP): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12"; !strings.Contains(out, want) {
+	if want := "  Advertised routes (RIP/RIPng): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12"; !strings.Contains(out, want) {
 		t.Errorf("summary missing advertised routes %q in:\n%s", want, out)
 	}
 	if strings.Index(out, "  STP root bridge:") > strings.Index(out, "  Advertised routes") {
@@ -610,6 +610,7 @@ func TestWeakRoutingServiceClassification(t *testing.T) {
 		"eigrp-as-200/auth-simple",
 		"rip-v2/auth-none",
 		"rip-v2/auth-simple",
+		"ripng/auth-none",
 	}
 	for _, svc := range weak {
 		if !weakRoutingService(svc) {
@@ -623,6 +624,7 @@ func TestWeakRoutingServiceClassification(t *testing.T) {
 		"eigrp-as-100/auth-sha256",
 		"rip-v2/auth-md5",
 		"rip-v2/auth-unknown",
+		"ripng/auth-md5",
 		"afp", // unrelated service
 		"routeros-6.49.10",
 	}
@@ -630,6 +632,41 @@ func TestWeakRoutingServiceClassification(t *testing.T) {
 		if weakRoutingService(svc) {
 			t.Errorf("weakRoutingService(%q) = true, want false", svc)
 		}
+	}
+}
+
+// TestWeakRoutingAuthRIPng: a RIPng router (no authentication, no IPsec) is a
+// weak routing auth finding like a RIP one: in the findings line, the summary,
+// the Markdown section and the priority targets, under the "ripng" protocol.
+func TestWeakRoutingAuthRIPng(t *testing.T) {
+	inv := BuildInventory([]model.Host{
+		{IP: "fe80::1", Services: []string{"ripng/auth-none"}},
+	}, nil, nil, nil, nil, nil)
+	if want := "1 router with weak routing auth"; !strings.Contains(findingsLine(inv), want) {
+		t.Errorf("findingsLine = %q, want substring %q", findingsLine(inv), want)
+	}
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if want := "  Weak routing auth (route injection risk): fe80::1 ripng/auth-none"; !strings.Contains(sum.String(), want) {
+		t.Errorf("summary missing %q in:\n%s", want, sum.String())
+	}
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## Weak routing authentication", "- `fe80::1` `ripng/auth-none`"} {
+		if !strings.Contains(md.String(), want) {
+			t.Errorf("markdown missing %q in:\n%s", want, md.String())
+		}
+	}
+	found := false
+	for _, line := range priorityTargets(inv) {
+		if strings.Contains(line, "fe80::1") && strings.Contains(line, "weak routing auth (ripng)") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("priorityTargets missing weak routing auth (ripng): %v", priorityTargets(inv))
 	}
 }
 
@@ -1266,7 +1303,7 @@ func TestMarkdownHostileValues(t *testing.T) {
 }
 
 // TestForgedRoutingAndDTPServices checks that only the exact labels the
-// OSPF/EIGRP/RIP/DTP parsers build become findings: a look-alike service
+// OSPF/EIGRP/RIP/RIPng/DTP parsers build become findings: a look-alike service
 // (an mDNS "_ospf-x/auth-none._tcp" type, an NBT-NS "<20>" label, …) does not.
 func TestForgedRoutingAndDTPServices(t *testing.T) {
 	forged := []string{
@@ -1274,6 +1311,8 @@ func TestForgedRoutingAndDTPServices(t *testing.T) {
 		"ospf-area-1.2.3.4/auth-none<20>", "ospf-area-1.2.3/auth-simple",
 		"eigrp-as-070/auth-none", "eigrp-as-65536/auth-none", "eigrp-as-+1/auth-none",
 		"rip-v256/auth-none", "rip-v2/auth-none/x", "rip-x/auth-none",
+		"ripng-x/auth-none", "ripng2/auth-none", "ripng/auth-none/x", "ripng/auth-none<20>",
+		"ripng/auth-simple", // RIPng has no auth modes: only the parser's "none" label is genuine
 		"dtp-desirable/x", "dtp-auto/trunkx", "dtp-x/trunk", "dtp-auto/access/trunk",
 	}
 	for _, svc := range forged {
@@ -1299,6 +1338,7 @@ func TestForgedRoutingAndDTPServices(t *testing.T) {
 	// The genuine labels still parse.
 	for svc, proto := range map[string]string{
 		"ospf-area-10.0.0.1/auth-simple": "ospf", "eigrp-as-65535/auth-none": "eigrp", "rip-v1/auth-none": "rip",
+		"ripng/auth-none": "ripng",
 	} {
 		if !weakRoutingService(svc) || weakRoutingProto(svc) != proto {
 			t.Errorf("%q: weak=%v proto=%q, want weak %s", svc, weakRoutingService(svc), weakRoutingProto(svc), proto)
@@ -1452,7 +1492,7 @@ func TestTextQuotesHostileAnnotations(t *testing.T) {
 		"DHCP domain: corp.local, \"a=b\"\n",
 		"STP root bridge: \"x] [y\"\n",
 		"Management IPs (CDP/LLDP): 10.0.0.3 (\"sw@core\")\n",
-		"Advertised routes (RIP): 10.20.0.0/16\n",
+		"Advertised routes (RIP/RIPng): 10.20.0.0/16\n",
 		"Poisoning candidate (queried, unseen): \"x=y\" (asked by 10.0.0.70)\n",
 	} {
 		if !strings.Contains(out, want) {
@@ -1708,5 +1748,23 @@ func TestAdvertisedIPv6Prefixes(t *testing.T) {
 	js, _ = json.Marshal(empty)
 	if strings.Contains(s2.String(), "IPv6 prefixes") || strings.Contains(string(js), "ipv6_prefixes") {
 		t.Errorf("empty inventory mentions IPv6 prefixes:\n%s\n%s", s2.String(), js)
+	}
+}
+
+// TestSortRoutesMixedIPv4IPv6: RIP (IPv4) and RIPng (IPv6) routes share one
+// list, ordered numerically by address then length, IPv4 first. IPv6 prefixes
+// that differ only late in the address, or sit under the same address, keep
+// their numeric order whatever the input order.
+func TestSortRoutesMixedIPv4IPv6(t *testing.T) {
+	in := []string{
+		"2001:db8::10:0/112", "172.16.0.0/12", "2001:db8::9:0/112", "2001:db8:1::/64",
+		"10.30.5.0/24", "2001:db8::/32", "10.20.0.0/16", "2001:db8:1::/48",
+	}
+	want := []string{
+		"10.20.0.0/16", "10.30.5.0/24", "172.16.0.0/12",
+		"2001:db8::/32", "2001:db8::9:0/112", "2001:db8::10:0/112", "2001:db8:1::/48", "2001:db8:1::/64",
+	}
+	if got := sortRoutes(in); !reflect.DeepEqual(got, want) {
+		t.Errorf("sortRoutes = %v, want %v", got, want)
 	}
 }

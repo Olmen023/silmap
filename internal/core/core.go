@@ -115,7 +115,7 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if v := mgmtFact(e.MgmtIP, e.Hostname); v != "" {
 			_ = c.store.AddNetFact("mgmt-ip", v)
 		}
-		// Advertised routes (RIP) are network-wide too: the subnets a router
+		// Advertised routes (RIP, RIPng) are network-wide too: the subnets a router
 		// says are reachable beyond this segment.
 		for _, r := range e.Routes {
 			_ = c.store.AddNetFact("route", cleanText(r))

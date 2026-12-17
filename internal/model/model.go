@@ -33,6 +33,7 @@ const (
 	ProtoVTP     Protocol = "vtp"
 	ProtoNDP     Protocol = "ndp"
 	ProtoDHCPv6  Protocol = "dhcpv6"
+	ProtoRIPng   Protocol = "ripng"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows
@@ -70,7 +71,7 @@ type Event struct {
 	// default gateways — DHCP routers (opt 3) or an HSRP virtual IP — plus DNS
 	// servers (DHCP opt 6) and the DHCP domain name (opt 15).
 	Routers []string
-	// Routes are the prefixes a router advertises (RIP), e.g. "10.20.0.0/16":
+	// Routes are the prefixes a router advertises (RIP, RIPng), e.g. "10.20.0.0/16":
 	// the subnets reachable beyond this segment, network-wide intel for planning
 	// an authorized engagement.
 	Routes    []string

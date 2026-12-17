@@ -227,7 +227,7 @@ func serviceLabel(name string) string {
 	// sender, and a free-form one such as "ospf-x/auth-none" would otherwise
 	// pass for a label another parser builds. A valid name cannot contain "/",
 	// so it can never take the "<proto>-…/auth-…" or "dtp-<mode>/<oper>" shape
-	// of the OSPF/EIGRP/RIP/DTP labels the report turns into findings; a name
+	// of the OSPF/EIGRP/RIP/RIPng/DTP labels the report turns into findings; a name
 	// such as "ospf-x" or "dtp-y" is therefore kept as an ordinary service.
 	for _, proto := range []string{"._tcp", "._udp"} {
 		if k := strings.Index(s, proto); k > 0 {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/netip"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -53,6 +54,7 @@ func fuzzCases(tb testing.TB) []fuzzCase {
 		{name: "vtp", parser: VTP{}, seeds: vtpSeeds(tb)},
 		{name: "ndp", parser: NDP{}, seeds: ndpSeeds(tb)},
 		{name: "dhcpv6", parser: DHCPv6{}, seeds: d6Seeds(tb)},
+		{name: "ripng", parser: RIPng{}, seeds: ripngSeeds(tb)},
 	}
 }
 
@@ -622,9 +624,9 @@ func layerEnd(data []byte, lt gopacket.LayerType) int {
 
 // routingShape reports whether a Service label has the exact form the report
 // turns into a routing-authentication finding ("ospf-area-<ipv4>/auth-<a>",
-// "eigrp-as-<n>/auth-<a>", "rip-v<n>/auth-<a>"). Services are pooled per
-// host whatever protocol reported them, so only OSPF, EIGRP and RIP may emit
-// one (see report.routingService).
+// "eigrp-as-<n>/auth-<a>", "rip-v<n>/auth-<a>", "ripng/auth-<a>"). Services
+// are pooled per host whatever protocol reported them, so only OSPF, EIGRP,
+// RIP and RIPng may emit one (see report.routingService).
 func routingShape(svc string) bool {
 	head, auth, ok := strings.Cut(svc, "/auth-")
 	if !ok {
@@ -635,7 +637,7 @@ func routingShape(svc string) bool {
 	default:
 		return false
 	}
-	return strings.HasPrefix(head, "ospf-area-") || strings.HasPrefix(head, "eigrp-as-") || strings.HasPrefix(head, "rip-v")
+	return strings.HasPrefix(head, "ospf-area-") || strings.HasPrefix(head, "eigrp-as-") || strings.HasPrefix(head, "rip-v") || (head == "ripng" && auth == "none")
 }
 
 // checkEventCommon asserts what every parser guarantees on a matched frame,
@@ -678,6 +680,9 @@ func checkEventCommon(t *testing.T, name string, p sensor.Parser, data []byte, e
 		}
 	}
 	for _, v := range ev.Routes {
+		if name == "ripng" {
+			continue // IPv6 prefixes, checked by propRIPng
+		}
 		if !isCanonicalPrefix(v) {
 			t.Errorf("%s: route %q is not a canonical IPv4 prefix", name, v)
 		}
@@ -715,7 +720,7 @@ func checkEventCommon(t *testing.T, name string, p sensor.Parser, data []byte, e
 	owner("VTPDomain", ev.VTPDomain != "", "vtp")
 	owner("VTPUpdater", ev.VTPUpdater != "", "vtp")
 	owner("Routers", len(ev.Routers) > 0, "hsrp", "vrrp", "dhcp", "ndp")
-	owner("Routes", len(ev.Routes) > 0, "rip")
+	owner("Routes", len(ev.Routes) > 0, "rip", "ripng")
 	owner("Resolvers", len(ev.Resolvers) > 0, "dhcp", "ndp", "dhcpv6")
 	owner("NetDomain", ev.NetDomain != "", "dhcp", "ndp", "dhcpv6")
 	owner("DHCPServer", ev.DHCPServer != "", "dhcp")
@@ -727,7 +732,7 @@ func checkEventCommon(t *testing.T, name string, p sensor.Parser, data []byte, e
 	owner("Domain", ev.Domain != "", "nbtns", "browser")
 	// A routing or DTP service label drives a finding: no other protocol may
 	// emit that shape.
-	if routingShape(ev.Service) && name != "ospf" && name != "eigrp" && name != "rip" {
+	if routingShape(ev.Service) && name != "ospf" && name != "eigrp" && name != "rip" && name != "ripng" {
 		t.Errorf("%s: Service %q has the shape of a routing-authentication label", name, ev.Service)
 	}
 	if dtpLabelRe.MatchString(ev.Service) && name != "dtp" {
@@ -799,6 +804,7 @@ var fuzzProps = map[string]func(t *testing.T, data []byte, ev *model.Event){
 	"vtp":     propVTP,
 	"ndp":     propNDP,
 	"dhcpv6":  propDHCPv6,
+	"ripng":   propRIPng,
 }
 
 // arpName reports whether name lies under the ".arpa" reverse-mapping tree.
@@ -1586,6 +1592,7 @@ func FuzzDTP(f *testing.F)     { fuzzOne(f, "dtp") }
 func FuzzVTP(f *testing.F)     { fuzzOne(f, "vtp") }
 func FuzzNDP(f *testing.F)     { fuzzOne(f, "ndp") }
 func FuzzDHCPv6(f *testing.F)  { fuzzOne(f, "dhcpv6") }
+func FuzzRIPng(f *testing.F)   { fuzzOne(f, "ripng") }
 
 // propDHCPv6 holds what every DHCPv6 event guarantees: it comes from a
 // client or a server message on the right ports; network facts only from a
@@ -1667,5 +1674,51 @@ func propDHCPv6(t *testing.T, data []byte, ev *model.Event) {
 		if ip == nil || !strings.Contains(r, ":") || ip.IsMulticast() || ip.IsLoopback() || ip.IsUnspecified() || ip.To4() != nil {
 			t.Errorf("dhcpv6: resolver %q is not a host IPv6 address", r)
 		}
+	}
+}
+
+// propRIPng holds what every RIPng event guarantees: it comes from a response
+// sent from a link-local unicast address with hop limit 255, UDP 521 to 521;
+// the routes are distinct canonical IPv6 prefixes, sorted by address then
+// length, none of them the default, loopback, multicast, link-local or
+// IPv4-mapped; and the event carries nothing else (no count in the Summary,
+// since the sensor drops out-of-scope routes later).
+func propRIPng(t *testing.T, data []byte, ev *model.Event) {
+	ip6, sport, dport, p, ok := udp6(decodeFrame(data))
+	if !ok || sport != 521 || dport != 521 || len(p) < 4 || p[0] != 2 || p[1] != 1 {
+		t.Fatalf("ripng: event for a frame that is no RIPng response (ok=%v, ports %d to %d)", ok, sport, dport)
+	}
+	if ip6.HopLimit != 255 || !ip6.SrcIP.IsLinkLocalUnicast() {
+		t.Errorf("ripng: event from %v with hop limit %d", ip6.SrcIP, ip6.HopLimit)
+	}
+	if ev.SrcIP != ip6.SrcIP.String() || !strings.Contains(ev.SrcIP, ":") {
+		t.Errorf("ripng: SrcIP = %q, want the IPv6 source %v", ev.SrcIP, ip6.SrcIP)
+	}
+	if eth := decodeFrame(data).Layer(layers.LayerTypeEthernet); eth == nil || ev.SrcMAC != eth.(*layers.Ethernet).SrcMAC.String() {
+		t.Errorf("ripng: SrcMAC = %q is not the Ethernet source", ev.SrcMAC)
+	}
+	if ev.Role != "network-device" || ev.Service != "ripng/auth-none" || ev.Summary != "ripng response" {
+		t.Errorf("ripng: Role %q Service %q Summary %q", ev.Role, ev.Service, ev.Summary)
+	}
+	if len(ev.Routers) > 0 || len(ev.Prefixes) > 0 || len(ev.Resolvers) > 0 || ev.WantedIP != "" || ev.DHCPServer != "" {
+		t.Errorf("ripng: event sets facts beyond its routes: %+v", ev)
+	}
+	if len(ev.Routes) > ripngMaxRTEs || len(ev.Routes) > (len(p)-4)/20 {
+		t.Errorf("ripng: %d routes from %d entries (maximum %d)", len(ev.Routes), (len(p)-4)/20, ripngMaxRTEs)
+	}
+	var prev netip.Prefix
+	for i, r := range ev.Routes {
+		pf, err := netip.ParsePrefix(r)
+		if err != nil || !pf.Addr().Is6() || pf.Addr().Is4In6() || pf.Masked() != pf || pf.String() != r ||
+			pf.Bits() < 1 || pf.Addr().IsUnspecified() || pf.Addr().IsLoopback() || pf.Addr().IsMulticast() ||
+			pf.Addr().IsLinkLocalUnicast() {
+			t.Errorf("ripng: route %q is not a canonical routable IPv6 prefix", r)
+			continue
+		}
+		if i > 0 && (pf.Addr().Less(prev.Addr()) || pf.Addr() == prev.Addr() && pf.Bits() <= prev.Bits()) {
+			t.Errorf("ripng: routes %v are not strictly sorted/unique", ev.Routes)
+			break
+		}
+		prev = pf
 	}
 }

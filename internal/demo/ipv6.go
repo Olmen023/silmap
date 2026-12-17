@@ -99,6 +99,26 @@ func IPv6RouterAdvertisement(prefixes []string, dns ...string) []byte {
 	return ipv6Frame(router, "fe80::1", layers.IPProtocolICMPv6, 255, ra)
 }
 
+// IPv6RIPng builds a RIPng response (UDP 521 to 521, hop limit 255) from
+// fe80::1 (router 02:00:00:00:00:01) advertising each prefix
+// ("2001:db8:1::/64") with metric 1. It serves the seeds of the end-to-end fuzz
+// test; a prefix that does not parse is left out.
+func IPv6RIPng(prefixes ...string) []byte {
+	router, _ := net.ParseMAC("02:00:00:00:00:01")
+	pdu := []byte{2, 1, 0, 0} // response, version 1, reserved
+	for _, p := range prefixes {
+		_, n, err := net.ParseCIDR(p)
+		if err != nil || len(n.IP) != net.IPv6len {
+			continue
+		}
+		ones, _ := n.Mask.Size()
+		// Route table entry: prefix, route tag 0, prefix length, metric.
+		pdu = append(pdu, n.IP...)
+		pdu = append(pdu, 0, 0, byte(ones), 1)
+	}
+	return ipv6Frame(router, "fe80::1", layers.IPProtocolUDP, 255, udpDatagram(521, 521, pdu))
+}
+
 // ipv6Frame is an Ethernet/IPv6 frame whose upper-layer payload is carried as
 // it is (the checksum stays zero: silmap does not check it).
 func ipv6Frame(src net.HardwareAddr, srcIP string, next layers.IPProtocol, hop uint8, payload []byte) []byte {

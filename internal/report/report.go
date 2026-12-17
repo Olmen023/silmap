@@ -3,7 +3,6 @@ package report
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -255,7 +254,7 @@ func Summary(w io.Writer, inv Inventory) {
 		fmt.Fprintf(w, "  Management IPs (CDP/LLDP): %s\n", strings.Join(labels, ", "))
 	}
 	if len(inv.Routes) > 0 {
-		fmt.Fprintf(w, "  Advertised routes (RIP): %s\n", strings.Join(tagValues(inv.Routes), ", "))
+		fmt.Fprintf(w, "  Advertised routes (RIP/RIPng): %s\n", strings.Join(tagValues(inv.Routes), ", "))
 	}
 	if len(inv.IPv6Prefixes) > 0 {
 		fmt.Fprintf(w, "  Advertised IPv6 prefixes (NDP): %s\n", strings.Join(tagValues(inv.IPv6Prefixes), ", "))
@@ -454,7 +453,7 @@ func silentHosts(hosts []model.Host, wantedIPs []string) []string {
 }
 
 // WeakAuth is one weak routing-protocol authentication observation: a host
-// whose OSPF/EIGRP/RIP service uses no or cleartext (simple) authentication, so
+// whose OSPF/EIGRP/RIP/RIPng service uses no or cleartext (simple) authentication, so
 // an attacker can inject routes into the segment.
 type WeakAuth struct {
 	IP      string `json:"ip"`
@@ -492,17 +491,17 @@ func weakRoutingAuth(hosts []model.Host) []WeakAuth {
 	return out
 }
 
-// weakRoutingService reports whether svc is an OSPF/EIGRP/RIP service whose
-// authentication is absent ("none") or cleartext ("simple").
+// weakRoutingService reports whether svc is an OSPF/EIGRP/RIP/RIPng service
+// whose authentication is absent ("none") or cleartext ("simple").
 func weakRoutingService(svc string) bool {
 	_, auth, ok := routingService(svc)
 	return ok && (auth == "none" || auth == "simple")
 }
 
 // routingService parses a routing-protocol service label in the exact form
-// the OSPF, EIGRP and RIP parsers build — "ospf-area-<dotted IPv4>/auth-<a>",
-// "eigrp-as-<0..65535>/auth-<a>" or "rip-v<0..255>/auth-<a>", with <a> one of
-// their auth modes — and returns the protocol and the auth mode. Services are
+// the OSPF, EIGRP, RIP and RIPng parsers build — "ospf-area-<dotted IPv4>/auth-<a>",
+// "eigrp-as-<0..65535>/auth-<a>", "rip-v<0..255>/auth-<a>" or "ripng/auth-<a>",
+// with <a> one of their auth modes — and returns the protocol and the auth mode. Services are
 // pooled per host whatever protocol reported them, so any other label (an
 // mDNS, NBT-NS or SSDP service shaped to look similar) yields ok=false and
 // never becomes a routing finding.
@@ -535,6 +534,12 @@ func routingService(svc string) (proto, auth string, ok bool) {
 		}
 		return "rip", auth, true
 	}
+	// RIPng has no version in its label: it carries no authentication, and a
+	// response that reaches an event travelled without IPsec (see RIPng), so
+	// its only label is "ripng/auth-none".
+	if head == "ripng" && auth == "none" {
+		return "ripng", auth, true
+	}
 	return "", "", false
 }
 
@@ -546,7 +551,7 @@ func canonicalUint(s string, bits int) bool {
 }
 
 // weakRoutingProto returns the routing protocol of a weak-auth service
-// (ospf/eigrp/rip).
+// (ospf/eigrp/rip/ripng).
 func weakRoutingProto(svc string) string {
 	if proto, _, ok := routingService(svc); ok {
 		return proto
@@ -867,25 +872,14 @@ func priorityTargets(inv Inventory) []string {
 	return out
 }
 
-// sortRoutes orders advertised route prefixes numerically by address, then by
-// mask length, so 10.20.0.0/16 precedes 10.30.5.0/24 and 172.16.0.0/12. The
-// input is not mutated.
-func sortRoutes(routes []string) []string {
-	out := append([]string(nil), routes...)
-	sort.Slice(out, func(i, j int) bool {
-		ai, am := routeKey(out[i])
-		bi, bm := routeKey(out[j])
-		if ai != bi {
-			return ai < bi
-		}
-		return am < bm
-	})
-	return out
-}
+// sortRoutes orders advertised route prefixes (RIP IPv4, RIPng IPv6) numerically
+// by address, then by mask length, so 10.20.0.0/16 precedes 10.30.5.0/24 and
+// 172.16.0.0/12, and IPv4 precedes IPv6. The input is not mutated.
+func sortRoutes(routes []string) []string { return sortPrefixes(routes) }
 
-// sortPrefixes orders CIDR prefixes (IPv6 ones, from NDP) by address, then by
-// mask length. A value that is not a prefix goes last, in text order. The input
-// is not mutated.
+// sortPrefixes orders CIDR prefixes (the IPv6 ones from NDP, and the routes of
+// RIP and RIPng, IPv4 before IPv6) by address, then by mask length. A value
+// that is not a prefix goes last, in text order. The input is not mutated.
 func sortPrefixes(prefixes []string) []string {
 	out := append([]string(nil), prefixes...)
 	sort.SliceStable(out, func(i, j int) bool {
@@ -900,20 +894,6 @@ func sortPrefixes(prefixes []string) []string {
 		return pi.Bits() < pj.Bits()
 	})
 	return out
-}
-
-// routeKey returns the numeric address and prefix length of a route string.
-func routeKey(prefix string) (uint32, int) {
-	ip, plen := prefix, 0
-	if slash := strings.LastIndexByte(prefix, '/'); slash >= 0 {
-		ip = prefix[:slash]
-		plen, _ = strconv.Atoi(prefix[slash+1:])
-	}
-	var addr uint32
-	if v4 := net.ParseIP(ip).To4(); v4 != nil {
-		addr = binary.BigEndian.Uint32(v4)
-	}
-	return addr, plen
 }
 
 // factValues returns the values of the facts of a given kind, in input order
@@ -1478,7 +1458,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 	// inject routes into the segment, so these belong next to the conflicts.
 	if len(inv.WeakRoutingAuth) > 0 {
 		p("## Weak routing authentication\n\n")
-		p("Routers whose OSPF/EIGRP/RIP authentication is absent or cleartext\n")
+		p("Routers whose OSPF/EIGRP/RIP/RIPng authentication is absent or cleartext\n")
 		p("(`none`/`simple`), so an attacker can inject routes into the segment:\n\n")
 		for _, a := range inv.WeakRoutingAuth {
 			p("- %s %s\n", mdCode(a.IP), mdCode(a.Service))
