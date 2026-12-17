@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -55,6 +56,7 @@ func fuzzCases(tb testing.TB) []fuzzCase {
 		{name: "ndp", parser: NDP{}, seeds: ndpSeeds(tb)},
 		{name: "dhcpv6", parser: DHCPv6{}, seeds: d6Seeds(tb)},
 		{name: "ripng", parser: RIPng{}, seeds: ripngSeeds(tb)},
+		{name: "mld", parser: MLD{}, seeds: mldSeeds(tb)},
 	}
 }
 
@@ -805,6 +807,7 @@ var fuzzProps = map[string]func(t *testing.T, data []byte, ev *model.Event){
 	"ndp":     propNDP,
 	"dhcpv6":  propDHCPv6,
 	"ripng":   propRIPng,
+	"mld":     propMLD,
 }
 
 // arpName reports whether name lies under the ".arpa" reverse-mapping tree.
@@ -1593,6 +1596,7 @@ func FuzzVTP(f *testing.F)     { fuzzOne(f, "vtp") }
 func FuzzNDP(f *testing.F)     { fuzzOne(f, "ndp") }
 func FuzzDHCPv6(f *testing.F)  { fuzzOne(f, "dhcpv6") }
 func FuzzRIPng(f *testing.F)   { fuzzOne(f, "ripng") }
+func FuzzMLD(f *testing.F)     { fuzzOne(f, "mld") }
 
 // propDHCPv6 holds what every DHCPv6 event guarantees: it comes from a
 // client or a server message on the right ports; network facts only from a
@@ -1720,5 +1724,97 @@ func propRIPng(t *testing.T, data []byte, ev *model.Event) {
 			break
 		}
 		prev = pf
+	}
+}
+
+// propMLD holds what every MLD event guarantees: it comes from one of the four
+// MLD message types with code 0, hop limit 1, a link-local unicast source that
+// is no IPv4-mapped address and a Router Alert (value 0) in the Hop-by-Hop
+// header; the event names that sender and nothing else (no address of the
+// message, no TTL); only a Query sets a role, and the Service is the fixed
+// querier label or a sorted, distinct list of the well-known groups the
+// message really holds.
+func propMLD(t *testing.T, data []byte, ev *model.Event) {
+	pkt := decodeFrame(data)
+	ip6, msg, ok := icmp6Message(pkt)
+	if !ok || msg[1] != 0 || (msg[0] != 130 && msg[0] != 131 && msg[0] != 132 && msg[0] != 143) {
+		t.Fatalf("mld: event for a frame that is no MLD message (ok=%v)", ok)
+	}
+	typ := msg[0]
+	if ip6.HopLimit != 1 || !ip6.SrcIP.IsLinkLocalUnicast() || ip6.SrcIP.To4() != nil {
+		t.Errorf("mld: event from %v with hop limit %d", ip6.SrcIP, ip6.HopLimit)
+	}
+	alert := false
+	if ip6.HopByHop != nil {
+		for _, o := range ip6.HopByHop.Options {
+			alert = alert || o.OptionType == 5 && bytes.Equal(o.OptionData, []byte{0, 0})
+		}
+	}
+	if !alert {
+		t.Error("mld: event for a message without a Router Alert (value 0)")
+	}
+	if ev.SrcIP != ip6.SrcIP.String() || !strings.Contains(ev.SrcIP, ":") {
+		t.Errorf("mld: SrcIP = %q, want the IPv6 source %v", ev.SrcIP, ip6.SrcIP)
+	}
+	if eth := pkt.Layer(layers.LayerTypeEthernet); eth == nil || ev.SrcMAC != eth.(*layers.Ethernet).SrcMAC.String() {
+		t.Errorf("mld: SrcMAC = %q is not the Ethernet source", ev.SrcMAC)
+	}
+	// Nothing but the sender and the fixed labels: no address read from the
+	// message (group, sources), no TTL, no name.
+	rest := *ev
+	rest.Timestamp, rest.Protocol, rest.Iface = model.Event{}.Timestamp, "", ""
+	rest.SrcIP, rest.SrcMAC, rest.Role, rest.Service, rest.Summary = "", "", "", "", ""
+	if !reflect.DeepEqual(rest, model.Event{}) {
+		t.Errorf("mld: event sets more than the sender, role, service and summary: %+v", ev)
+	}
+	switch typ {
+	case 130:
+		wantSummary := "mldv2 query"
+		if len(msg) == 24 {
+			wantSummary = "mldv1 query"
+		}
+		if ev.Role != "network-device" || ev.Service != "mld-querier" || ev.Summary != wantSummary {
+			t.Errorf("mld: query Role %q Service %q Summary %q", ev.Role, ev.Service, ev.Summary)
+		}
+		return
+	case 131:
+		if ev.Summary != "mldv1 report" {
+			t.Errorf("mld: Summary = %q", ev.Summary)
+		}
+	case 132:
+		if ev.Summary != "mldv1 done" || ev.Service != "" {
+			t.Errorf("mld: done Summary %q Service %q", ev.Summary, ev.Service)
+		}
+	case 143:
+		if ev.Summary != "mldv2 report" {
+			t.Errorf("mld: Summary = %q", ev.Summary)
+		}
+	}
+	if ev.Role != "" {
+		t.Errorf("mld: a non-query sets Role %q", ev.Role)
+	}
+	if ev.Service == "" {
+		return
+	}
+	names, found := strings.CutPrefix(ev.Service, "mld-joined-")
+	if !found {
+		t.Fatalf("mld: Service = %q", ev.Service)
+	}
+	parts := strings.Split(names, "+")
+	if len(parts) > len(mldGroups) || !sort.StringsAreSorted(parts) {
+		t.Errorf("mld: Service %q is not a sorted list of groups", ev.Service)
+	}
+	for i, name := range parts {
+		if i > 0 && parts[i-1] == name {
+			t.Errorf("mld: Service %q repeats %q", ev.Service, name)
+		}
+		// Every name is a well-known group that the message really holds.
+		held := false
+		for g, n := range mldGroups {
+			held = held || n == name && bytes.Contains(msg, g[:])
+		}
+		if !held {
+			t.Errorf("mld: Service %q names %q, which the message does not hold", ev.Service, name)
+		}
 	}
 }

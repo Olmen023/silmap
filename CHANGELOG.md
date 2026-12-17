@@ -76,6 +76,15 @@ version may change flags or report formats.
   authentication (route-injection risk), like RIP without authentication.
   Advertised routes now sort IPv6 prefixes numerically too.
 
+- **Opt-in MLD parser.** With `"ipv6_link_local": true`, silmap reads
+  Multicast Listener Discovery v1 and v2 (hop limit 1, Router Alert,
+  link-local unicast source): reports reveal IPv6 hosts even when silent,
+  with the well-known link-local groups they joined as one hint per report
+  (`mld-joined-…`, so a host reporting in several messages can carry
+  several); queries reveal the querier (`mld-querier`). MLDv2 source
+  addresses are never read, records are capped at 64 and records of an
+  unknown type are skipped, as RFC 3810 requires.
+
 ### Changed
 
 - **"Advertised routes (RIP/RIPng)".** The summary line that lists

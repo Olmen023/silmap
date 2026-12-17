@@ -1,7 +1,7 @@
 # silmap
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
-![Parsers](https://img.shields.io/badge/passive%20parsers-22-informational)
+![Parsers](https://img.shields.io/badge/passive%20parsers-23-informational)
 ![Packets sent](https://img.shields.io/badge/packets%20sent-0-success)
 
 **TL;DR** — run silmap on a host inside a network you are authorized to assess
@@ -14,8 +14,8 @@ Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
 Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF,
-EIGRP, MNDP, RIP, DTP, VTP and STP, plus IPv6 Neighbor Discovery, DHCPv6 and
-RIPng when the ROE opts in — and correlates it into a host graph, **without ever
+EIGRP, MNDP, RIP, DTP, VTP and STP, plus IPv6 Neighbor Discovery, DHCPv6,
+RIPng and MLD when the ROE opts in — and correlates it into a host graph, **without ever
 putting a packet on the wire**.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
@@ -46,7 +46,7 @@ the crashing inputs it has found kept as regression seeds.
 
 ## Features
 
-- Nineteen passive parsers by default, plus IPv6 NDP, DHCPv6 and RIPng when the ROE opts in: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Nineteen passive parsers by default, plus IPv6 NDP, DHCPv6, RIPng and MLD when the ROE opts in: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
   CDP also carries the exact platform/model string), HSRP + VRRP (the virtual
@@ -214,8 +214,8 @@ the `PacketSource` seam:
   narrowed by a BPF filter. The default Windows build leaves it out, so offline
   analysis loads no DLL at all.
 
-Nineteen passive parsers feed the correlator by default, and three more (NDP,
-DHCPv6 and RIPng) when the ROE opts in to IPv6 link-local scope:
+Nineteen passive parsers feed the correlator by default, and four more (NDP,
+DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
 
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
@@ -316,6 +316,22 @@ DHCPv6 and RIPng) when the ROE opts in to IPv6 link-local scope:
   protected by IPsec (AH or ESP) are not parsed, so every RIPng response
   silmap reads travelled unprotected. The router is listed as
   `ripng/auth-none`, which flags a route-injection risk like RIP's `none`.
+- **MLD** (ICMPv6 130/131/132/143; only with `"ipv6_link_local": true` in the
+  ROE) — Multicast Listener Discovery (v1 and v2): every IPv6 host reports
+  the multicast groups it listens to, so reports reveal hosts by link-local
+  address and MAC even when they say nothing else, and queries reveal the
+  querier (a router or switch, `mld-querier`). Joined link-local groups from
+  a fixed table become one hint per report, e.g. `mld-joined-llmnr+mdns`
+  (mDNS, LLMNR, SSDP, DHCPv6 agents, all-routers, OSPF, RIPng, EIGRP, PIM,
+  VRRP); "joined" because clients listen to mDNS and LLMNR too. A host that
+  reports its groups in several messages can carry several such hints
+  (subject to the per-host service cap).
+  Solicited-node and other groups give no hint, and source addresses in
+  MLDv2 records are never read. Only messages with hop limit 1, the Router
+  Alert option and a link-local unicast source are read (reports sent from
+  `::` during address configuration are dropped: NDP covers that step);
+  MLDv2 records are bounds-checked and capped at 64, and records of an unknown
+  type are skipped, as RFC 3810 requires.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS
@@ -443,7 +459,7 @@ unknown key is an error, so a typo can never widen the scope silently.
 | `in_scope_cidrs` | The authorized networks, IPv4 or IPv6; anything outside is dropped or scrubbed, unless `ipv6_link_local` admits it |
 | `max_capture_minutes` | Time-box of one capture session |
 | `expires_at` | End of the engagement; silmap refuses to start after it |
-| `ipv6_link_local` | Optional, default `false`. `true` also authorizes IPv6 link-local addresses (`fe80::/10`) seen through an authorized interface, so what the parsers see over IPv6 link-local (mDNS, SSDP, LLDP management addresses) is kept instead of dropped, and turns on the NDP, DHCPv6 and RIPng parsers. Global IPv6 addresses still need an IPv6 entry in `in_scope_cidrs` |
+| `ipv6_link_local` | Optional, default `false`. `true` also authorizes IPv6 link-local addresses (`fe80::/10`) seen through an authorized interface, so what the parsers see over IPv6 link-local (mDNS, SSDP, LLDP management addresses) is kept instead of dropped, and turns on the NDP, DHCPv6, RIPng and MLD parsers. Global IPv6 addresses still need an IPv6 entry in `in_scope_cidrs` |
 
 Every `session_start` record in the audit log repeats these fields, including
 `ipv6_link_local` (true or false), so the trail shows the scope each capture

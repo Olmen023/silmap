@@ -192,12 +192,12 @@ func run(o options) (err error) {
 		protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{}, protocols.RIP{},
 		protocols.DTP{}, protocols.VTP{},
 	}
-	// The IPv6 parsers (NDP, DHCPv6, RIPng) run only when the ROE opts in to
+	// The IPv6 parsers (NDP, DHCPv6, RIPng, MLD) run only when the ROE opts in to
 	// link-local scope (the only IPv6 addresses otherwise reachable without a
 	// global in_scope_cidrs entry). With the field off, behaviour is exactly as
 	// before.
 	if r.IPv6LinkLocal {
-		parsers = append(parsers, protocols.NDP{}, protocols.DHCPv6{}, protocols.RIPng{})
+		parsers = append(parsers, protocols.NDP{}, protocols.DHCPv6{}, protocols.RIPng{}, protocols.MLD{})
 	}
 	s := sensor.New(r, src, audit, parsers...)
 

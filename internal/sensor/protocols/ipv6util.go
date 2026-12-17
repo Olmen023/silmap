@@ -12,7 +12,7 @@ import (
 // ipv6Upper returns the IPv6 header and the raw bytes of the upper-layer
 // protocol want (ICMPv6, UDP) of an Ethernet/IPv6 frame whose next-header chain
 // resolves to it, or ok=false. It is the shared envelope for the IPv6 protocols
-// (NDP, DHCPv6, RIPng, and later MLD). Only gopacket's Ethernet and fixed IPv6
+// (NDP, DHCPv6, RIPng and MLD). Only gopacket's Ethernet and fixed IPv6
 // header are used; the IPv6 extension-header chain is walked BY HAND with a
 // bounds check before every slice, so a crafted length field cannot read past
 // the frame. The upper-layer bytes are returned as they are: the caller checks

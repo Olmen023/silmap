@@ -119,12 +119,54 @@ func IPv6RIPng(prefixes ...string) []byte {
 	return ipv6Frame(router, "fe80::1", layers.IPProtocolUDP, 255, udpDatagram(521, 521, pdu))
 }
 
+// mldRouterAlert is a Hop-by-Hop header (next header ICMPv6) with a Router
+// Alert option of value 0 ("MLD") and a PadN, as every MLD message carries.
+var mldRouterAlert = []byte{58, 0, 5, 2, 0, 0, 1, 0}
+
+// IPv6MLDQuery builds an MLDv1 general query (hop limit 1, Router Alert) from
+// fe80::1 (router 02:00:00:00:00:01). It serves the seeds of the end-to-end
+// fuzz test.
+func IPv6MLDQuery() []byte {
+	router, _ := net.ParseMAC("02:00:00:00:00:01")
+	// type 130, code 0, checksum 0, max delay 10000 ms, reserved, group ::.
+	msg := append([]byte{130, 0, 0, 0, 0x27, 0x10, 0, 0}, make([]byte, 16)...)
+	return ipv6Frame(router, "fe80::1", layers.IPProtocolIPv6HopByHop, 1, append(append([]byte{}, mldRouterAlert...), msg...))
+}
+
+// IPv6MLDReport builds an MLDv2 report (hop limit 1, Router Alert) from fe80::2
+// (host 02:00:00:00:00:02) in which the host joins each group
+// ("ff02::fb") with a CHANGE_TO_EXCLUDE record; a group that does not parse is
+// left out. It serves the seeds of the end-to-end fuzz test.
+func IPv6MLDReport(groups ...string) []byte {
+	host, _ := net.ParseMAC("02:00:00:00:00:02")
+	var records []byte
+	n := 0
+	for _, g := range groups {
+		ip := net.ParseIP(g)
+		if ip == nil || ip.To4() != nil {
+			continue
+		}
+		// type 4, no aux data, no sources, the group.
+		records = append(append(records, 4, 0, 0, 0), ip.To16()...)
+		n++
+	}
+	msg := append([]byte{143, 0, 0, 0, 0, 0, byte(n >> 8), byte(n)}, records...)
+	// MLDv2 reports go to ff02::16, all MLDv2-capable routers.
+	return ipv6FrameTo(host, "fe80::2", "ff02::16", net.HardwareAddr{0x33, 0x33, 0, 0, 0, 0x16},
+		layers.IPProtocolIPv6HopByHop, 1, append(append([]byte{}, mldRouterAlert...), msg...))
+}
+
 // ipv6Frame is an Ethernet/IPv6 frame whose upper-layer payload is carried as
 // it is (the checksum stays zero: silmap does not check it).
 func ipv6Frame(src net.HardwareAddr, srcIP string, next layers.IPProtocol, hop uint8, payload []byte) []byte {
+	return ipv6FrameTo(src, srcIP, "ff02::1", net.HardwareAddr{0x33, 0x33, 0, 0, 0, 1}, next, hop, payload)
+}
+
+// ipv6FrameTo is ipv6Frame with the destination address and MAC given.
+func ipv6FrameTo(src net.HardwareAddr, srcIP, dstIP string, dstMAC net.HardwareAddr, next layers.IPProtocol, hop uint8, payload []byte) []byte {
 	return serialize(
-		&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x33, 0x33, 0, 0, 0, 1}, EthernetType: layers.EthernetTypeIPv6},
-		&layers.IPv6{Version: 6, NextHeader: next, HopLimit: hop, SrcIP: net.ParseIP(srcIP), DstIP: net.ParseIP("ff02::1")},
+		&layers.Ethernet{SrcMAC: src, DstMAC: dstMAC, EthernetType: layers.EthernetTypeIPv6},
+		&layers.IPv6{Version: 6, NextHeader: next, HopLimit: hop, SrcIP: net.ParseIP(srcIP), DstIP: net.ParseIP(dstIP)},
 		gopacket.Payload(payload),
 	)
 }

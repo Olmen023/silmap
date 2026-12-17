@@ -73,7 +73,7 @@ func decodeFrames(data []byte) []sensor.Frame {
 
 // FuzzCaptureToReport runs arbitrary frame sequences, seeded with the demo
 // capture and the IPv6 sample capture, through the whole offline pipeline: the
-// ROE guard (IPv4 only with 19 parsers, and with ipv6_link_local and all 22),
+// ROE guard (IPv4 only with 19 parsers, and with ipv6_link_local and all 23),
 // the correlator, the in-memory store, and every report format. No
 // stage may error or panic; every address in the inventory (hosts, ARP
 // who-has targets, queriers, conflicts, the address facts and the advertised
@@ -99,6 +99,9 @@ func FuzzCaptureToReport(f *testing.F) {
 	// A RIPng response with an in-scope prefix, an out-of-scope one and a
 	// supernet of the scope.
 	f.Add(encodeFrames([][]byte{demo.IPv6RIPng("2001:db8:1:1::/64", "2001:db8:2::/64", "2001:db8::/32")}))
+	// An MLD query and a report that joins the host's solicited-node group
+	// and the mDNS and LLMNR groups.
+	f.Add(encodeFrames([][]byte{demo.IPv6MLDQuery(), demo.IPv6MLDReport("ff02::1:ff00:2", "ff02::fb", "ff02::1:3")}))
 
 	// Every input runs under two ROEs: the default one (IPv4 only, the IPv6
 	// parsers not registered, as main.go does when ipv6_link_local is off), where
@@ -136,7 +139,7 @@ func FuzzCaptureToReport(f *testing.F) {
 			protocols.DTP{}, protocols.VTP{},
 		}
 		if withIPv6 {
-			parsers = append(parsers, protocols.NDP{}, protocols.DHCPv6{}, protocols.RIPng{})
+			parsers = append(parsers, protocols.NDP{}, protocols.DHCPv6{}, protocols.RIPng{}, protocols.MLD{})
 		}
 		st := store.NewMemory()
 		s := sensor.New(r, newSliceSource(decodeFrames(data)), audit, parsers...)
