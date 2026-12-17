@@ -79,23 +79,31 @@ func TestCDPMappedAddress(t *testing.T) {
 		}
 		return out
 	}
+	v4b := []byte{0x01, 0x01, 0xcc, 0x00, 0x04, 10, 0, 0, 8}
 	cases := []struct {
 		name       string
 		typ        uint16
 		val        []byte
+		typ2       uint16 // optional second TLV (0 = none)
+		val2       []byte
 		wantMgmtIP string
 	}{
-		{"mapped in address TLV", 0x0002, list(forged), ""},
-		{"mapped in management TLV", 0x0016, list(forged), ""},
-		{"mapped, then real IPv4", 0x0002, list(forged, v4), "10.0.0.3"},
-		{"non-IP NLPID, then real IPv4", 0x0002, list(other, v4), "10.0.0.3"},
-		{"real IPv4 in management TLV", 0x0016, list(v4), "10.0.0.3"},
+		{"management TLV wins when listed second", 0x0002, list(v4b), 0x0016, list(v4), "10.0.0.3"},
+		{"forged management, real address", 0x0016, list(forged), 0x0002, list(v4b), "10.0.0.8"},
+		{"mapped in address TLV", 0x0002, list(forged), 0, nil, ""},
+		{"mapped in management TLV", 0x0016, list(forged), 0, nil, ""},
+		{"mapped, then real IPv4", 0x0002, list(forged, v4), 0, nil, "10.0.0.3"},
+		{"non-IP NLPID, then real IPv4", 0x0002, list(other, v4), 0, nil, "10.0.0.3"},
+		{"real IPv4 in management TLV", 0x0016, list(v4), 0, nil, "10.0.0.3"},
 	}
 	srcMAC, _ := net.ParseMAC("00:11:22:33:44:55")
 	for _, c := range cases {
 		cdp := []byte{0x02, 0xB4, 0x00, 0x00}
 		cdp = append(cdp, cdpTLV(0x0001, []byte("switch01"))...)
 		cdp = append(cdp, cdpTLV(c.typ, c.val)...)
+		if c.typ2 != 0 {
+			cdp = append(cdp, cdpTLV(c.typ2, c.val2)...)
+		}
 		payload := append([]byte{0xAA, 0xAA, 0x03, 0x00, 0x00, 0x0C, 0x20, 0x00}, cdp...)
 		eth := &layers.Ethernet{SrcMAC: srcMAC, DstMAC: net.HardwareAddr{0x01, 0x00, 0x0c, 0xcc, 0xcc, 0xcc}, EthernetType: layers.EthernetTypeLLC}
 		ev, ok := CDP{}.Parse(sensor.Frame{Iface: "eth0", Data: serialize(t, eth, gopacket.Payload(payload))})

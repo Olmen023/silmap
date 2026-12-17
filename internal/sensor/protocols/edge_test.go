@@ -323,29 +323,6 @@ func TestEdgeSrcAddrsMissingLayers(t *testing.T) {
 
 // ---------------------------------------------------------------- CDP
 
-func TestEdgeCDPFirstIPv4(t *testing.T) {
-	v6 := net.ParseIP("2001:db8::1")
-	cases := []struct {
-		name string
-		in   []net.IP
-		want string
-	}{
-		{"nil", nil, ""},
-		{"empty", []net.IP{}, ""},
-		{"ipv6 only", []net.IP{v6}, ""},
-		{"nil entry", []net.IP{nil}, ""},
-		{"3-byte garbage", []net.IP{{10, 0, 0}}, ""},
-		{"ipv6 then ipv4", []net.IP{v6, nil, {10, 9, 0, 3}}, "10.9.0.3"},
-		{"16-byte form", []net.IP{net.ParseIP("10.9.0.4")}, "10.9.0.4"},
-		{"first of two", []net.IP{{10, 9, 0, 5}, {10, 9, 0, 6}}, "10.9.0.5"},
-	}
-	for _, c := range cases {
-		if got := firstIPv4(c.in); got != c.want {
-			t.Errorf("%s: firstIPv4 = %q, want %q", c.name, got, c.want)
-		}
-	}
-}
-
 // ---------------------------------------------------------------- Browser
 
 func TestEdgeIndexCI(t *testing.T) {

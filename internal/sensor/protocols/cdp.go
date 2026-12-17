@@ -43,7 +43,11 @@ func (CDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if cl := pkt.Layer(layers.LayerTypeCiscoDiscovery); cl != nil {
 		values = cl.(*layers.CiscoDiscovery).Values
 	}
-	ip := firstIPv4(append(cdpIPv4Addrs(values, layers.CDPTLVMgmtAddresses), cdpIPv4Addrs(values, layers.CDPTLVAddress)...))
+	// The management-address TLV wins over the address TLV.
+	ip := ""
+	if addrs := append(cdpIPv4Addrs(values, layers.CDPTLVMgmtAddresses), cdpIPv4Addrs(values, layers.CDPTLVAddress)...); len(addrs) > 0 {
+		ip = addrs[0].String()
+	}
 	if mac == "" && ip == "" && host == "" {
 		return nil, false
 	}
@@ -73,16 +77,6 @@ func cdpRole(c layers.CDPCapabilities) string {
 		return "phone"
 	case c.IsHost:
 		return "workstation"
-	}
-	return ""
-}
-
-// firstIPv4 returns the dotted form of the first IPv4 address in ips, or "".
-func firstIPv4(ips []net.IP) string {
-	for _, ip := range ips {
-		if v4 := ip.To4(); v4 != nil {
-			return v4.String()
-		}
 	}
 	return ""
 }

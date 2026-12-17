@@ -93,6 +93,19 @@ func TestMNDPIPv4Fallback(t *testing.T) {
 	}
 }
 
+// TestMNDPIPv6UnspecifiedSource: an IPv6 frame from "::" is rejected, not kept
+// by MAC (it would skip the scope check) and not attributed to the IPv4 TLV
+// address.
+func TestMNDPIPv6UnspecifiedSource(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("4c:5e:0c:00:00:04")
+	payload := mndpPayload("edge-rtr", "6.49.10", "RB951Ui-2HnD")
+	payload = append(payload, mndpTLV(17, []byte{10, 0, 0, 4})...)
+	v6 := v6UDPFrom(t, mndpFrame(t, srcMAC, net.IP{10, 0, 0, 4}, payload), "::")
+	if ev, ok := (MNDP{}).Parse(sensor.Frame{Iface: "eth0", Data: v6}); ok {
+		t.Errorf("IPv6 frame from :: accepted: SrcIP %q", ev.SrcIP)
+	}
+}
+
 // TestMNDPTruncatedTLV keeps the fields parsed before a TLV whose value runs
 // past the end of the payload, and must not panic.
 func TestMNDPTruncatedTLV(t *testing.T) {

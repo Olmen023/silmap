@@ -37,6 +37,11 @@ func (MNDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
+	// An unspecified IPv6 source is not attributable and must not bypass the
+	// IPv6 scope gating (no IPv4 TLV fallback either).
+	if l6 := pkt.Layer(layers.LayerTypeIPv6); l6 != nil && l6.(*layers.IPv6).SrcIP.IsUnspecified() {
+		return nil, false
+	}
 	p := u.Payload
 
 	// A Winbox/neighbor discovery REQUEST is a bare 4-byte payload (header +
