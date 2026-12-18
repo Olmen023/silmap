@@ -28,9 +28,7 @@ func TestSafeDecodeRecovers(t *testing.T) {
 	}
 }
 
-func allParsers() []sensor.Parser {
-	return []sensor.Parser{ARP{}, MDNS{}, LLMNR{}, NBTNS{}, DHCP{}, Browser{}, SSDP{}, WSD{}, LLDP{}, CDP{}, HSRP{}, VRRP{}, STP{}, OSPF{}, EIGRP{}, MNDP{}, RIP{}, DTP{}, VTP{}, NDP{}, DHCPv6{}, RIPng{}, MLD{}}
-}
+func allParsers() []sensor.Parser { return Default(true) }
 
 // TestParsersDoNotPanicOnMalformedInput feeds truncated and garbage frames to
 // every parser. Parsers process untrusted network data, so they must never

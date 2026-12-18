@@ -192,11 +192,7 @@ func TestOfflinePipeline(t *testing.T) {
 
 	st := store.NewMemory()
 	src := sensor.NewPcapFileSource(pcap, "eth0")
-	s := sensor.New(r, src, audit,
-		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
-		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
-		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.STP{},
-	)
+	s := sensor.New(r, src, audit, protocols.Default(false)...)
 
 	go func() { _ = s.Run(context.Background()) }()
 	corr := core.New(st)

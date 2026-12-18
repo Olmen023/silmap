@@ -131,16 +131,7 @@ func FuzzCaptureToReport(f *testing.F) {
 	r6, audit6 := load("v6", `["10.0.0.0/23","2001:db8:1::/48"]`, `,"ipv6_link_local":true`)
 
 	check := func(t *testing.T, data []byte, r *roe.ROE, audit *sensor.AuditLog, withIPv6 bool) {
-		parsers := []sensor.Parser{
-			protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
-			protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
-			protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.VRRP{},
-			protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{}, protocols.RIP{},
-			protocols.DTP{}, protocols.VTP{},
-		}
-		if withIPv6 {
-			parsers = append(parsers, protocols.NDP{}, protocols.DHCPv6{}, protocols.RIPng{}, protocols.MLD{})
-		}
+		parsers := protocols.Default(withIPv6)
 		st := store.NewMemory()
 		s := sensor.New(r, newSliceSource(decodeFrames(data)), audit, parsers...)
 		runErr := make(chan error, 1)

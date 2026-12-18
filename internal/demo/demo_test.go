@@ -148,13 +148,7 @@ func replay(t *testing.T) (*store.Memory, sensor.Stats, report.Inventory) {
 	defer audit.Close()
 
 	st := store.NewMemory()
-	s := sensor.New(r, sensor.NewPcapFileSource(pcap, "eth0"), audit,
-		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
-		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
-		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.VRRP{},
-		protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{}, protocols.RIP{},
-		protocols.DTP{}, protocols.VTP{},
-	)
+	s := sensor.New(r, sensor.NewPcapFileSource(pcap, "eth0"), audit, protocols.Default(false)...)
 	runErr := make(chan error, 1)
 	go func() { runErr <- s.Run(context.Background()) }()
 	if err := core.New(st).Consume(s.Events()); err != nil {
