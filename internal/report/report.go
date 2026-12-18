@@ -1123,7 +1123,9 @@ type Inventory struct {
 	// new elements dropped because the cap was full (store.Store.Truncated):
 	// the oldest values were kept, so the inventory may miss later ones (a
 	// flood of forged gateways can hide the real one). Absent when nothing was
-	// dropped.
+	// dropped. "hosts" counts the new hosts refused at store.MaxHosts and
+	// "ip-macs" the new MACs of an IP not recorded at store.MaxMACsPerIP, and
+	// "conflict-ips" the new IPs not tracked for conflicts at store.MaxConflictIPs.
 	Truncated map[string]int `json:"truncated,omitempty"`
 	// OutOfScope counts, per field ("source", "gateway", "hostname",
 	// "summary", …), the removals the sensor's ROE filter made during this
@@ -1172,6 +1174,10 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 	// gateway may be missing from them, so nothing is downgraded.
 	infraTruncated := trunc["facts:gateway"] > 0 || trunc["facts:dns"] > 0 ||
 		trunc["facts:dhcp-server"] > 0 || trunc["facts:mgmt-ip"] > 0 || trunc["vrrp-pairs"] > 0
+	// A conflict whose IP hit the MAC cap lists only the first MACs seen, and one
+	// past the IP cap may be missing altogether: windows are incomplete, so
+	// nothing is called a reuse over time (fail-closed, for every conflict).
+	infraTruncated = infraTruncated || trunc["ip-macs"] > 0 || trunc["conflict-ips"] > 0
 	out := make([]store.IPConflict, 0, len(conflicts))
 	for _, c := range conflicts {
 		cc := c

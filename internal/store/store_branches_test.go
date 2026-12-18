@@ -164,7 +164,10 @@ func TestSQLiteConflictsSkipUnscannableRows(t *testing.T) {
 		brExec(t, db, `DROP TABLE observations`, `CREATE TABLE observations(id INTEGER PRIMARY KEY, ts, protocol, iface, src_ip, src_mac,
 			hostname, service, domain, role, os_hint, summary)`)
 		seed(t, db)
-		brExec(t, db, `INSERT INTO observations(ts,src_ip,src_mac) VALUES(NULL,'`+ip+`','cc:cc:cc:cc:cc:0c')`)
+		// Conflicts reads the bindings ip_macs records, so the unreadable row's
+		// binding is recorded there too.
+		brExec(t, db, `INSERT INTO observations(ts,src_ip,src_mac) VALUES(NULL,'`+ip+`','cc:cc:cc:cc:cc:0c')`,
+			`INSERT INTO ip_macs(ip,mac) VALUES('`+ip+`','cc:cc:cc:cc:cc:0c')`)
 		c := onlyConflict(t, db.Conflicts(), ip)
 		if !reflect.DeepEqual(c.MACs, []string{macA, macB}) {
 			t.Errorf("MACs = %v, want the two readable [A B]", c.MACs)

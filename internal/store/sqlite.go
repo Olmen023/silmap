@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -94,6 +95,15 @@ type SQLite struct {
 	// holds hosts but not the hostIPCapMarker, or whose refusal counter and
 	// host-ips drop count differ: see LegacyHostIPs.
 	legacyHostIPs bool
+
+	// nhosts and nips are the exact number of rows in hosts and of distinct IPs in
+	// ip_macs, seeded at open and moved with each insert (under wmu), so a cap
+	// check costs no SQL scan: hosts and ip_macs rows are never deleted, which
+	// also means a full table stays full. markDirty says an observation, with its
+	// binding, was written since the last commit, so the commit moves the
+	// ip_macs watermark (see ipMACsMark).
+	nhosts, nips int
+	markDirty    bool
 }
 
 var _ Store = (*SQLite)(nil)
@@ -221,7 +231,21 @@ func (s *SQLite) commitLocked() error {
 	n := s.pending
 	// Tx.Commit closes the statements the batch prepared (see stmtTx) once the
 	// transaction ends, so none outlives the batch or reaches Close.
-	err := s.tx.Commit()
+	var err error
+	if s.markDirty {
+		// The watermark moves in the same transaction as the bindings it covers,
+		// and is read from the log itself (not from memory), so it never claims
+		// more than the log holds.
+		_, err = s.tx.Exec(`INSERT INTO meta(key,value)
+			 SELECT ?, CAST(COALESCE(MAX(id), 0) AS TEXT) FROM observations WHERE true
+			 ON CONFLICT(key) DO UPDATE SET value = excluded.value`, ipMACsMark)
+		s.markDirty = false
+	}
+	if err == nil {
+		err = s.tx.Commit()
+	} else {
+		_ = s.tx.Rollback()
+	}
 	s.tx, s.q, s.pending = nil, nil, 0
 	if s.idle != nil {
 		s.idle.Stop()
@@ -262,10 +286,12 @@ func (s *SQLite) flush() {
 	_ = s.commitLocked()
 }
 
-// Truncated returns how many new elements each cap dropped (nil if none). The
+// Truncated returns how many new elements each cap dropped (nil if none). Most
 // caps are enforced inside the INSERT … SELECT … WHERE statements, so a refused
 // element shows as an INSERT that changed no row and was not already stored (a
-// duplicate is not a drop; see insertCapped). The counts live in the truncated
+// duplicate is not a drop; see insertCapped); "hosts", "ip-macs" and
+// "conflict-ips" are decided before the insert (from the seeded counters and a
+// lookup) and counted with drop. The counts live in the truncated
 // table, not in process memory: a database reused for several captures still
 // reports a cap that an earlier run filled. A read error leaves the counts it
 // could not read out and is reported by ReadErr.
@@ -449,9 +475,129 @@ func OpenSQLite(path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
+	err = backfillIPMACs(db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
 	s := &SQLite{maxWrites: batchMaxWrites, maxAge: batchMaxAge, legacyHostIPs: legacy}
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts), (SELECT COUNT(DISTINCT ip) FROM ip_macs)`).Scan(&s.nhosts, &s.nips); err != nil {
+		db.Close()
+		return nil, err
+	}
 	s.db = &sqlDB{DB: db, flush: s.flush}
 	return s, nil
+}
+
+// ipMACsMark is the meta row holding the watermark of ip_macs: the highest
+// observation id whose (IP, MAC) binding ip_macs already reflects. A silmap
+// without ip_macs (or this watermark) adds observations and leaves both
+// behind, so on open everything above the watermark is folded in (see
+// backfillIPMACs); this version moves the watermark in the same transaction as
+// the bindings it writes (commitLocked).
+const ipMACsMark = "ip_macs_upto"
+
+// backfillIPMACs brings ip_macs up to date with the observation log, on every
+// open: the bindings of observations above the watermark are recorded under the
+// same rules as live writes (first come, first kept: a NEW IP only below
+// maxConflictIPs, a NEW MAC only below maxMACsPerIP per IP), in observation
+// order, so a database written before ip_macs existed, or later also written by
+// an older silmap, keeps its conflicts.
+//
+// What it refuses is counted in truncated, but not on the same unit as live
+// writes: live counting counts each refused FRAME, while the log only lets this
+// count each distinct refused (IP, MAC) PAIR once. So the counter is not stable
+// across sessions written by mixed versions (a refused pair can be counted again
+// in a later stretch, once as frames and once as a pair); only "> 0" is
+// meaningful, which is all the report uses. All in one transaction, watermark
+// last.
+func backfillIPMACs(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	var mark, top int64
+	if err := tx.QueryRow(`SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key=?), 0),
+		COALESCE((SELECT MAX(id) FROM observations), 0)`, ipMACsMark).Scan(&mark, &top); err != nil {
+		return err
+	}
+	if top <= mark {
+		// Nothing new. A watermark above the log (the log was replaced or cut)
+		// is lowered to it, so what is written later is not taken as reflected.
+		if top < mark {
+			if _, err := tx.Exec(`UPDATE meta SET value = ? WHERE key = ?`, strconv.FormatInt(top, 10), ipMACsMark); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}
+	// The distinct pairs of the unreflected observations, oldest first, flagged
+	// when ip_macs already holds them.
+	counts := map[string]int{}
+	rows, err := tx.Query(`SELECT ip, COUNT(*) FROM ip_macs GROUP BY ip`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var ip string
+		var n int
+		if err := rows.Scan(&ip, &n); err != nil {
+			rows.Close()
+			return err
+		}
+		counts[ip] = n
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	rows, err = tx.Query(`WITH pairs AS (
+		   SELECT src_ip ip, src_mac mac, MIN(id) fid FROM observations
+		   WHERE id > ? AND id <= ? AND src_ip != '' AND src_mac != '' GROUP BY src_ip, src_mac)
+		 SELECT ip, mac FROM pairs
+		 WHERE NOT EXISTS (SELECT 1 FROM ip_macs m WHERE m.ip = pairs.ip AND m.mac = pairs.mac)
+		 ORDER BY fid`, mark, top)
+	if err != nil {
+		return err
+	}
+	var accept [][2]string
+	dropped := map[string]int{}
+	for rows.Next() {
+		var ip, mac string
+		if err := rows.Scan(&ip, &mac); err != nil {
+			rows.Close()
+			return err
+		}
+		n, known := counts[ip]
+		switch {
+		case !known && len(counts) >= maxConflictIPs:
+			dropped[truncConflictIPs]++
+		case n >= maxMACsPerIP:
+			dropped[truncIPMACs]++
+		default:
+			counts[ip] = n + 1
+			accept = append(accept, [2]string{ip, mac})
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, p := range accept {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO ip_macs(ip,mac) VALUES(?,?)`, p[0], p[1]); err != nil {
+			return err
+		}
+	}
+	for k, n := range dropped {
+		if _, err := tx.Exec(`INSERT INTO truncated(key, n) VALUES(?, ?)
+			 ON CONFLICT(key) DO UPDATE SET n = n + excluded.n`, k, n); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO meta(key,value) VALUES(?,?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`, ipMACsMark, strconv.FormatInt(top, 10)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // hostIPCapMarker is the row of the meta table that says the database was
@@ -659,6 +805,17 @@ func (s *SQLite) SaveObservation(e model.Event) error {
 		if err != nil {
 			return err
 		}
+		// The binding Conflicts needs, bounded (the observation row above is kept
+		// either way); a refused one counts a drop in this same batch, like the
+		// in-memory store.
+		if e.SrcIP != "" && e.SrcMAC != "" {
+			if err := s.addBinding(q, e.SrcIP, e.SrcMAC); err != nil {
+				return err
+			}
+		}
+		// ip_macs now reflects this observation: the watermark follows it at
+		// commit, in the same transaction.
+		s.markDirty = true
 		// The VIPs of a VRRP advertisement are not in the observations row, so the
 		// (VIP, sender MAC) pairs Conflicts needs are kept apart, bounded in total
 		// at MaxFactsPerKind like the in-memory store.
@@ -693,6 +850,34 @@ func (s *SQLite) SaveObservation(e model.Event) error {
 	})
 }
 
+// addBinding records one (IP, MAC) binding in ip_macs under the same rules as
+// the in-memory store (addSighting): a NEW IP only while fewer than
+// maxConflictIPs are tracked, a NEW MAC only while the IP holds fewer than
+// maxMACsPerIP; otherwise the refusal is counted (per frame). q is the batch.
+func (s *SQLite) addBinding(q execer, ip, mac string) error {
+	var held int
+	var known bool
+	if err := q.QueryRow(`SELECT (SELECT COUNT(*) FROM ip_macs WHERE ip=?),
+		EXISTS(SELECT 1 FROM ip_macs WHERE ip=? AND mac=?)`, ip, ip, mac).Scan(&held, &known); err != nil {
+		return err
+	}
+	switch {
+	case known:
+		return nil
+	case held == 0 && s.nips >= maxConflictIPs:
+		return s.drop(q, truncConflictIPs)
+	case held >= maxMACsPerIP:
+		return s.drop(q, truncIPMACs)
+	}
+	if _, err := q.Exec(`INSERT INTO ip_macs(ip,mac) VALUES(?,?)`, ip, mac); err != nil {
+		return err
+	}
+	if held == 0 {
+		s.nips++
+	}
+	return nil
+}
+
 // UpsertHost creates or refreshes a host keyed by (IP, MAC). As in the
 // in-memory store, LastSeen only moves forward and FirstSeen only backward, so
 // out-of-order sightings never leave LastSeen before FirstSeen. The comparison
@@ -706,7 +891,7 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 		q, arg = `SELECT id,ip,first_seen,last_seen FROM hosts WHERE mac=?`, mac
 	}
 	var id int64
-	var full bool
+	var full, hostsFull bool
 	err := s.write(func(x execer) error {
 		var curIP string
 		var curFirst, curLast sql.NullString
@@ -748,12 +933,20 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 			_, err = x.Exec(`UPDATE hosts SET ip=?, first_seen=?, last_seen=? WHERE id=?`, newIP, first, last, id)
 			return err
 		case sql.ErrNoRows:
+			// A NEW host is stored only below maxHostsLimit. nhosts is the exact
+			// row count (hosts are never deleted), so a refusal runs no SQL scan
+			// beyond its counter.
+			if s.nhosts >= maxHostsLimit {
+				id, hostsFull = 0, true
+				return s.drop(x, truncHosts)
+			}
 			res, err := x.Exec(
 				`INSERT INTO hosts(ip,mac,iface,first_seen,last_seen) VALUES(?,?,?,?,?)`,
 				ip, mac, iface, ts(t), ts(t))
 			if err != nil {
 				return err
 			}
+			s.nhosts++
 			if id, err = res.LastInsertId(); err != nil {
 				return err
 			}
@@ -764,7 +957,9 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 			return err
 		}
 	})
-	if err == nil && full {
+	if err == nil && hostsFull {
+		err = ErrHostsFull
+	} else if err == nil && full {
 		err = ErrHostIPsFull
 	}
 	return id, err
@@ -1050,16 +1245,17 @@ func (s *SQLite) Conflicts() []IPConflict {
 	// An unparseable ts counts as the zero time, which never reads as a
 	// reassignment (the conflict stays contested).
 	bindings := map[string]map[string]sighting{}
-	s.each(`SELECT src_ip, src_mac, ts FROM observations
-		 WHERE src_ip != '' AND src_mac != '' AND src_ip IN (
-		   SELECT src_ip FROM observations WHERE src_ip != '' AND src_mac != ''
-		   GROUP BY src_ip HAVING COUNT(DISTINCT src_mac) > 1)`, func(r *sql.Rows) error {
+	// Only the bindings ip_macs records (at most maxMACsPerIP per IP).
+	s.each(`SELECT o.src_ip, o.src_mac, o.ts FROM observations o
+		 JOIN ip_macs m ON m.ip = o.src_ip AND m.mac = o.src_mac
+		 WHERE o.src_ip != '' AND o.src_mac != '' AND o.src_ip IN (
+		   SELECT ip FROM ip_macs GROUP BY ip HAVING COUNT(*) > 1)`, func(r *sql.Rows) error {
 		var ip, mac, raw string
 		if err := r.Scan(&ip, &mac, &raw); err != nil {
 			return err
 		}
 		t, _ := time.Parse(time.RFC3339Nano, raw)
-		addSighting(bindings, ip, mac, t)
+		addSighting(bindings, ip, mac, t) // never refused: the join already caps it
 		return nil
 	})
 	vrrp := pairs(`SELECT ip, mac FROM vrrp_vips`)

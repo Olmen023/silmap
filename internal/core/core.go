@@ -139,6 +139,13 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 			_ = c.store.AddWantedIP(e.WantedIP)
 		}
 		id, err := c.store.UpsertHost(e.SrcIP, e.SrcMAC, e.Iface, e.Timestamp)
+		if errors.Is(err, store.ErrHostsFull) {
+			// The store already holds store.MaxHosts hosts and this event came
+			// from a new one: all its host data is skipped, like the full-list
+			// case below. The network-wide facts and wanted names above were
+			// already recorded, and the hosts already known keep updating.
+			continue
+		}
 		if errors.Is(err, store.ErrHostIPsFull) {
 			// The host's address list is full and this event came from a new
 			// address: the host data it carries (source, names, services, OS,

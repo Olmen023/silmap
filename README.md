@@ -118,6 +118,14 @@ the crashing inputs it has found kept as regression seeds.
   A database written, even in part, by an earlier silmap carries no proof
   that it followed this rule, so a full host read from one is still dropped
   whole and counted under `host`; use a new `-db` file to lift that.
+- Flood caps: at most 65,536 hosts, 65,536 IPs tracked for conflicts and 16
+  MACs per IP, on top of the per-host (64 addresses) and per-fact-kind (256)
+  caps. Past a cap the first entries are kept and new ones are dropped and
+  counted in the `Truncated` line (`hosts`, `conflict-ips`, `ip-macs`). These
+  caps bound memory and the host inventory but not the SQLite observation
+  log: with `-db`, a flood still grows the database file on disk, since every
+  event is appended to the log. Tested with lowered caps and with the real
+  host cap in memory; not measured under a live flood.
 - Layer-2 and routing findings: routers whose OSPF/EIGRP/RIP/RIPng
   authentication is `none` or cleartext (route injection) and switch ports whose DTP mode is
   `desirable` or `auto` (a host that answers gets a trunk to every VLAN), or

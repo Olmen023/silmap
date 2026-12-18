@@ -37,6 +37,27 @@ version may change flags or report formats.
   loopback addresses, and such a `ciaddr` or `yiaddr` is not used as the
   client's IP. The network domain (option 15) now goes through the same
   control-character cleaning as the other names.
+- **Global caps against memory exhaustion by flooded frames.** A flood of
+  DHCP or ARP frames with random MACs or IPs could grow the host inventory
+  and the conflict tracking without limit. There are now at most 65,536 hosts
+  (`store.MaxHosts`), 65,536 distinct IPs tracked for conflicts
+  (`store.MaxConflictIPs`) and 16 MACs recorded per IP
+  (`store.MaxMACsPerIP`). Past a cap the first entries are kept and new ones
+  are refused and counted: a new host returns `store.ErrHostsFull` (known
+  hosts keep updating, and the network facts, wanted names and wanted IPs of
+  the refused event are still recorded); a new IP or MAC is not recorded for
+  conflict detection. The refusals appear in the report's "Truncated" line as
+  `hosts`, `conflict-ips` and `ip-macs`; under the caps the output is
+  unchanged. While `ip-macs` or `conflict-ips` is non-zero no conflict is
+  labelled sequential, since the MAC windows may be incomplete. In SQLite the
+  bindings used for conflicts move to a new `ip_macs` table, and a watermark
+  in `meta` records how much of the observation log it reflects: on every
+  open the observations above it are folded in under the same caps, so a
+  database written by an older silmap, or by both versions in turn, keeps its
+  conflicts. Excess bindings found that way are counted per distinct (IP,
+  MAC) pair, while live refusals are counted per frame. Known limit: the
+  caps bound memory and the host inventory, not the SQLite observation log;
+  with `-db` a flood still grows the database file on disk.
 
 ### Added
 

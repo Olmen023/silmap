@@ -1599,7 +1599,7 @@ func TestSequentialConflictAnnotated(t *testing.T) {
 // hit, a real gateway/DNS/DHCP server/VIP may be missing from the lists, so a
 // Sequential conflict loses its annotation.
 func TestSequentialNotDowngradedWhenInfraTruncated(t *testing.T) {
-	for _, k := range []string{"facts:gateway", "facts:dns", "facts:dhcp-server", "facts:mgmt-ip", "vrrp-pairs"} {
+	for _, k := range []string{"facts:gateway", "facts:dns", "facts:dhcp-server", "facts:mgmt-ip", "vrrp-pairs", "ip-macs", "conflict-ips"} {
 		c := []store.IPConflict{{IP: "10.0.0.40", MACs: []string{"aa:aa:aa:aa:aa:0a", "bb:bb:bb:bb:bb:0b"}, Sequential: true}}
 		inv := BuildInventory(nil, nil, nil, nil, c, map[string]int{k: 3})
 		if len(inv.Conflicts) != 1 || inv.Conflicts[0].Sequential {
