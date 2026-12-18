@@ -138,6 +138,16 @@ func run(o options) (err error) {
 		o.activeMax = activescan.DefaultMaxTargets
 	}
 
+	// Fail closed: a live capture on an interface the ROE does not authorize
+	// would only drop every frame, so refuse it before opening the interface
+	// or writing anything, the -active-dry-run preview included (offline
+	// -pcap keeps -iface as a frame label).
+	if o.live != "" {
+		if err := checkInterfaceAllowed(r, "-live", o.live); err != nil {
+			return err
+		}
+	}
+
 	// Dry run: show exactly what the active sweep would probe (and the cap's
 	// effect) without sending anything or capturing. A pure-Go path independent
 	// of the report format, so an operator can preview the active scope on any
@@ -382,6 +392,29 @@ func activeDryRun(r *roe.ROE, o options) error {
 	return w.Flush()
 }
 
+// checkInterfaceAllowed refuses an interface the ROE does not authorize. flagName
+// is the option being refused, so the message names it.
+func checkInterfaceAllowed(r *roe.ROE, flagName, iface string) error {
+	if !r.InterfaceAllowed(iface) {
+		return fmt.Errorf("%s refused: interface %q is not in the ROE's authorized interfaces %v", flagName, iface, r.Interfaces)
+	}
+	return nil
+}
+
+// newSender and localIface are the sweep's only contact with the host network
+// stack; tests replace them to drive startActiveSweep without opening a handle
+// or sending anything. The defaults are the real implementations.
+var (
+	newSender = func(iface string) (activescan.Sender, error) {
+		s, err := activescan.NewPcapSender(iface)
+		if err != nil {
+			return nil, err // not the typed-nil *PcapSender
+		}
+		return s, nil
+	}
+	localIface = activescan.LocalIface
+)
+
 // startActiveSweep launches the opt-in active ARP sweep in the background so
 // it overlaps passive capture (the elicited ARP replies flow back through the
 // sensor). It requires a live interface; the sweep is the only part of silmap
@@ -392,14 +425,14 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 	}
 	// Fail closed: never transmit on an interface the ROE does not authorize,
 	// even though passive capture would silently drop its frames.
-	if !r.InterfaceAllowed(o.live) {
-		return nil, fmt.Errorf("-active-arp refused: interface %q is not in the ROE's authorized interfaces %v", o.live, r.Interfaces)
+	if err := checkInterfaceAllowed(r, "-active-arp", o.live); err != nil {
+		return nil, err
 	}
-	sender, err := activescan.NewPcapSender(o.live)
+	sender, err := newSender(o.live)
 	if err != nil {
 		return nil, err
 	}
-	mac, srcIP, err := activescan.LocalIface(o.live)
+	mac, srcIP, err := localIface(o.live)
 	if err == nil {
 		err = activescan.CheckSource(mac, srcIP)
 	}

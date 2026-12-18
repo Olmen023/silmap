@@ -9,6 +9,16 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **Live capture on an interface outside the ROE is refused at startup.**
+  `-live <iface>` on an interface that is not in the ROE's authorized
+  interfaces now exits with status 1 and the same wording as the `-active-arp`
+  check, before the interface is opened or any file (report, audit log,
+  database) is written; the `-active-dry-run` preview is refused too.
+  Previously the capture ran and dropped every frame, so the report came out
+  empty with exit status 0 and only the stderr drop count hinted at why. With
+  `-active-arp` as well, the refusal now names `-live` and comes before the
+  audit log's `session_start` event. Offline `-pcap` runs are unchanged:
+  `-iface` is only a label for the file's frames there.
 - **The live capture filter now passes NDP, MLD, DHCPv6 and RIPng with
   `ipv6_link_local`.** The default BPF filter had no IPv6 terms for ICMPv6,
   DHCPv6 (UDP 546/547) or RIPng (UDP 521), so with `-live` and

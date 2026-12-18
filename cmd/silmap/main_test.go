@@ -160,10 +160,20 @@ func TestStartActiveSweepRejectsUnauthorizedInterface(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer audit.Close()
+	calls := seamSweep(t, &fakeSender{}, nil)
 
 	_, err = startActiveSweep(context.Background(), r, options{live: "eth99", activeARP: true}, audit)
 	if err == nil {
 		t.Fatal("sweep on an unauthorized interface should be refused")
+	}
+	if calls.Load() != 0 {
+		t.Error("the sender factory was called for a refused interface")
+	}
+	if checkInterfaceAllowed(r, "-live", "eth0") != nil {
+		t.Error("an authorised interface was refused")
+	}
+	if p := checkInterfaceAllowed(r, "-live", "eth99"); p == nil || strings.TrimPrefix(p.Error(), "-live") != strings.TrimPrefix(err.Error(), "-active-arp") {
+		t.Errorf("passive refusal %v differs from the active one beyond the flag name: %v", p, err)
 	}
 	if !strings.Contains(err.Error(), "eth99") || !strings.Contains(err.Error(), "authorized interfaces") {
 		t.Errorf("error = %v, want it to name the unauthorized interface and the ROE list", err)
