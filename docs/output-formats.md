@@ -1,0 +1,142 @@
+# Output formats
+
+This page describes the JSON report (`-format json`, or `-json`) and the CSV
+export (`-format csv`), as written by `internal/report`. The graph formats
+(`graph`, `graphml`) are described in the [README](../README.md#graph-export).
+The `md` format (alias `markdown`) and `text` are for people and have no
+stable layout.
+
+> Stability: until 1.0, the output formats may change between minor versions
+> (see the [CHANGELOG](../CHANGELOG.md)). New fields have so far been added
+> without renaming or removing existing ones, but that is not a promise.
+
+Conventions used below:
+
+- "omitted when empty" means the key is left out of the JSON object when the
+  value is empty (an empty list or map, an empty string, `0` or `false`).
+- Timestamps are RFC 3339 strings (Go's `time.Time` encoding).
+- `hosts` is always present; when no host was seen it is `null`, not `[]`.
+
+## JSON report
+
+The JSON report is one indented object. Keys are in this order.
+
+| Key | Type | When present |
+|---|---|---|
+| `meta` | object, see [meta](#meta) | Always, when written by the `silmap` command |
+| `hosts` | array of [host](#host) | Always (`null` when no host was seen) |
+| `gateways` | array of IP strings | Omitted when empty |
+| `dns_servers` | array of IP strings | Omitted when empty |
+| `dhcp_servers` | array of IP strings | Omitted when empty |
+| `domains` | array of strings | Omitted when empty |
+| `vlans` | array of strings (numeric VLAN ids, sorted numerically) | Omitted when empty |
+| `vtp_vlans` | array of strings (VLAN ids from VTP) | Omitted when empty |
+| `vtp_domains` | array of strings | Omitted when empty |
+| `stp_roots` | array of strings (spanning-tree root bridge) | Omitted when empty |
+| `mgmt_ips` | array of `{ "ip": string, "device": string }` (`device` omitted when empty): management addresses from CDP/LLDP | Omitted when empty |
+| `routes` | array of CIDR strings advertised by RIP/RIPng | Omitted when empty |
+| `ipv6_prefixes` | array of CIDR strings advertised by NDP Router Advertisements | Omitted when empty |
+| `queried_unseen` | array of `{ "name": string, "queriers": [string], "high_value": string }` (`queriers` and `high_value` omitted when empty): names looked up but never announced | Omitted when empty |
+| `silent_hosts` | array of IP strings (ARP-requested, never seen) | Omitted when empty |
+| `conflicts` | array of [conflict](#conflict) | Omitted when empty |
+| `weak_routing_auth` | array of `{ "ip": string, "service": string }`, e.g. service `ospf-area-0.0.0.0/auth-none` | Omitted when empty |
+| `dtp_negotiable` | array of `{ "mac": string, "ip": string, "service": string }` (`ip` omitted when empty) | Omitted when empty |
+| `suspected_arp_spoofing` | array of [ARP suspect](#arp-suspect) (a heuristic with known false positives, not a verdict) | Omitted when empty |
+| `truncated` | object: cap name to integer count of dropped elements | Omitted when nothing was dropped |
+| `out_of_scope_removed` | object: field name to integer count of ROE removals (numbers only) | Omitted when nothing was removed |
+
+### meta
+
+| Key | Type | Notes |
+|---|---|---|
+| `tool` | string | `silmap <version>`; omitted when empty |
+| `engagement` | string | From the ROE; omitted when empty |
+| `operator` | string | From the ROE; omitted when empty |
+| `generated_at` | string, RFC 3339 | Always present (Go cannot omit an empty time) |
+| `ipv6_link_local` | boolean | Always present: the ROE's `ipv6_link_local` |
+
+### host
+
+| Key | Type | Notes |
+|---|---|---|
+| `ip` | string | Primary address: the first IPv4 address, or the first IPv6 address for a host seen only over IPv6 |
+| `ips` | array of strings | Every address of the host, IPv4 first; omitted when empty |
+| `mac` | string | |
+| `hostnames` | array of strings | Omitted when empty |
+| `services` | array of strings | Omitted when empty |
+| `sources` | array of strings (protocols that saw the host) | Omitted when empty |
+| `os` | string | OS family; omitted when empty |
+| `os_confidence` | number (0 to 1) | Omitted when `0` |
+| `os_signals` | array of strings | Signals backing the OS guess; omitted when empty |
+| `device` | string | Hardware model; omitted when empty |
+| `vendor` | string | NIC vendor from the MAC OUI; omitted when empty |
+| `domain` | string | Omitted when empty |
+| `role` | string | Omitted when empty |
+| `iface` | string | Interface the host's MAC was first seen on; omitted when empty |
+| `first_seen` | string, RFC 3339 | Always present |
+| `last_seen` | string, RFC 3339 | Always present |
+
+### conflict
+
+One IP seen with more than one MAC.
+
+| Key | Type | Notes |
+|---|---|---|
+| `ip` | string | |
+| `macs` | array of strings | |
+| `expected_macs` | array of strings | MACs that legitimately claim the IP (an HSRP/VRRP/GLBP virtual MAC, or VRRP cluster nodes); omitted when empty. When present, every other MAC is suspect |
+| `sequential` | boolean | The MACs were seen one after another, not together (possibly a DHCP lease reassigned); omitted when `false` |
+| `seen` | array of `{ "mac": string, "first_seen": string, "last_seen": string }` | Each MAC's sighting window, for a sequential conflict; omitted when empty |
+
+### ARP suspect
+
+| Key | Type | Notes |
+|---|---|---|
+| `mac` | string | |
+| `ip` | string | The host's primary address; omitted when empty |
+| `gateway_ips` | array of strings | Gateway IPs the MAC claims |
+| `other_ips` | array of strings | Its other addresses |
+| `claimed_by_others` | array of strings | Addresses a different MAC also claims (the stronger evidence); omitted when empty |
+
+### truncated and out_of_scope_removed
+
+The keys of `truncated` (for example `hosts`, `conflict-ips`, `ip-macs`,
+`host-ips`, `host-names`, `facts:gateway`) name the cap that was reached; the
+keys of `out_of_scope_removed` (for example `source`, `gateway`, `route`,
+`hostname`, `host`) name the field the ROE filter removed from. The README
+explains both in the Features section. The key sets are not exhaustive here:
+new caps and fields may appear.
+
+## CSV
+
+`-format csv` writes one row per host, with a header row, using Go's
+`encoding/csv` quoting. The columns, in order:
+
+| Column | Content |
+|---|---|
+| `ip` | Primary address |
+| `mac` | |
+| `hostnames` | Joined with `\|` |
+| `os` | |
+| `os_confidence` | Two decimals (`0.00` when unknown) |
+| `os_signals` | Joined with `\|` |
+| `device` | |
+| `vendor` | |
+| `domain` | |
+| `role` | |
+| `services` | Joined with `\|` |
+| `sources` | Joined with `\|` |
+| `first_seen` | RFC 3339 |
+| `last_seen` | RFC 3339 |
+| `ips` | Every address, joined with `\|` (empty when the host has no list) |
+
+Differences from the JSON: the CSV has no `iface` column, none of the
+network-wide sections (gateways, conflicts, and so on) and no metadata.
+
+Spreadsheet formula injection is neutralized: a field that begins with `=`,
+`+`, `-`, `@`, a tab or a carriage return, or with one of the look-alikes the code
+also neutralizes (the full-width forms ＝ ＋ － ＠, the small forms ﹦ ﹢ ﹣, and
+the Unicode minus sign −), gets a leading
+apostrophe (`'`). A value that starts with one of those characters is
+therefore not byte-identical to the host's data; strip the apostrophe when
+you feed the CSV to another tool.

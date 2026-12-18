@@ -2,21 +2,26 @@
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
 ![Parsers](https://img.shields.io/badge/passive%20parsers-23-informational)
-![Packets sent](https://img.shields.io/badge/packets%20sent-0-success)
+![Passive capture packets sent](https://img.shields.io/badge/passive%20capture%20packets%20sent-0-success)
 
 **TL;DR** — run silmap on a host inside a network you are authorized to assess
 and it builds an inventory of hosts, switches, routers, VLANs and gateways
-purely from the broadcast and multicast traffic already on the segment. Zero
-packets sent, every parser fuzzed, every session bound to a Rules of
+purely from the broadcast and multicast traffic already on the segment. The
+passive capture sends no packets (only the optional, ROE-gated active ARP
+sweep does), every parser is fuzzed, every session is bound to a Rules of
 Engagement file and an append-only audit log.
+
+> Stability: until 1.0, flags, the ROE format, the JSON and CSV output and the
+> SQLite schema may change between minor versions (see the
+> [CHANGELOG](CHANGELOG.md)).
 
 Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
 Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF,
 EIGRP, MNDP, RIP, DTP, VTP and STP, plus IPv6 Neighbor Discovery, DHCPv6,
-RIPng and MLD when the ROE opts in — and correlates it into a host graph, **without ever
-putting a packet on the wire**.
+RIPng and MLD when the ROE opts in — and correlates it into a host graph,
+**without putting a packet on the wire** in passive mode.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
 > Rules of Engagement file that pins it to specific interfaces and in-scope
@@ -161,11 +166,13 @@ the crashing inputs it has found kept as regression seeds.
   holding gateway IPs only (a VRRP virtual MAC with several VIPs) is not
   flagged. Known false positives: proxy ARP (a router answering for
   hosts behind it), routers or firewalls with several addresses on one segment
-  (secondary addresses, VRRP/HSRP/CARP running with the real MAC), and, an open
-  question not yet checked, Apple's Bonjour Sleep Proxy answering ARP for
-  sleeping hosts. A passive sensor cannot tell these from an attack: treat the
+  (secondary addresses, VRRP/HSRP/CARP running with the real MAC), and similar
+  devices that answer ARP on behalf of others. A passive sensor cannot tell
+  these from an attack: treat the
   line as a lead to verify (switch CAM/ARP tables), not a verdict.
-- Output as text, JSON, Markdown or CSV, to stdout or a file. The Markdown
+- Output as text, JSON, Markdown (`-format md`, or its alias `markdown`) or
+  CSV, to stdout or a file (JSON and CSV fields:
+  [docs/output-formats.md](docs/output-formats.md)). The Markdown
   report is engagement-ready: it leads with a ranked "Priority targets"
   shortlist (DCs, gateways, DHCP/DNS servers, network devices, servers), then
   the host table, infrastructure and conflicts. Exports are self-documenting:
@@ -195,13 +202,15 @@ sensor (capture + scope guard, passive-only)  ──events──▶  core (corre
 - `internal/roe`    — loads and enforces the Rules of Engagement (authorized
   interfaces, in-scope CIDRs, capture time-box, expiry). Fails closed.
 - `internal/sensor` — the only network-facing layer. The `PacketSource` seam
-  is receive-only by construction: there is no transmit path anywhere. Its
+  is receive-only by construction: the sensor package has no transmit path.
+  The only code that transmits is the separate, opt-in `internal/activescan`
+  module (see [Active sweep](#active-sweep-opt-in)). Its
   scope guard drops an event whose source or management address is outside
   the ROE (or does not parse), and strips out-of-scope addresses from the rest
   — ARP who-has targets, gateways, DNS servers, the DHCP server and the VTP
   updater — so nothing outside the ROE reaches the store or any report.
-- `internal/store`  — persistence; SQLite schema is pinned, in-memory impl
-  runs today.
+- `internal/store`  — persistence; an in-memory store and a pure-Go SQLite
+  backend (`-db`), both in use.
 - `internal/core`   — correlates events into the host graph.
 - `internal/report` — renders the inventory (text / JSON / Markdown / CSV).
 
@@ -365,8 +374,8 @@ the report never shows what lies outside it, and the file is left untouched.
 
 ## Active sweep (opt-in)
 
-silmap's core is strictly passive: the `PacketSource` seam has no transmit
-path. The single exception is a deliberately separate module (`internal/
+silmap's capture path is strictly passive: the `PacketSource` seam has no
+transmit path. The single exception is a deliberately separate module (`internal/
 activescan`) that, only when `-active-arp` is passed, sends a slow ARP sweep of
 the in-scope CIDRs. ARP stays on the local segment (layer 2, never routed) and
 has no port-scan signature, so a paced sweep is about the quietest way to
@@ -391,8 +400,8 @@ sudo ./silmap -roe configs/roe.json -live eth0 -active-arp -active-delay 300ms
 ## Download
 
 Each tagged release on GitHub carries ready-made binaries and a
-`SHA256SUMS` file (the arm64 binaries and the provenance attestations start
-with the first release after 0.1.0):
+`SHA256SUMS` file (the arm64 binaries and the provenance attestations are
+available since 0.2.0):
 
 | Binary | Runs on | Can do |
 |---|---|---|
@@ -409,6 +418,43 @@ provenance that ties it to the release workflow and the tagged commit
 sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify silmap_<v>_linux_amd64 --repo <owner>/silmap
 ```
+
+## Install the capture library
+
+Offline analysis (`-pcap`) needs nothing beyond the binary. Live capture
+(`-live`) needs a build with a live backend and the packet-capture library:
+
+```sh
+# Debian / Ubuntu
+sudo apt install libpcap-dev        # headers, to build; running a _live binary needs only the libpcap runtime package
+# Fedora
+sudo dnf install libpcap-devel
+```
+
+The `_live` release binaries need only the libpcap runtime library. Building
+the live backend from source needs the headers above and `CGO_ENABLED=1`.
+macOS has no live backend: a macOS build is offline-only (`-pcap`).
+
+On Windows install [Npcap](https://npcap.com) and use the `_npcap` release
+binary, or build with `-tags npcap`. silmap loads `wpcap.dll` at run time
+through gopacket, which also looks in Npcap's own folder, so Npcap's optional
+"WinPcap API-compatible mode" is not needed (not tested with that mode off or
+on separately).
+
+## Quick start
+
+```sh
+git clone <this repository> && cd silmap
+make demo                                        # synthetic capture, no wire access needed
+cp configs/roe.example.json configs/roe.json     # edit: engagement, interfaces, in_scope_cidrs
+go build -o silmap ./cmd/silmap
+./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -summary
+```
+
+For a live capture, build with libpcap as described above, list the
+interfaces with `./silmap -list-ifaces`, put the one you will use in the ROE
+and run `sudo ./silmap -roe configs/roe.json -live eth0`. Capture needs
+privileges: run it as root (e.g. with `sudo`).
 
 ## Build & run
 
@@ -469,12 +515,18 @@ unknown key is an error, so a typo can never widen the scope silently.
 
 | Field | Meaning |
 |---|---|
-| `engagement`, `operator` | Who and what the capture is for; stamped into the audit log and the report |
-| `interfaces` | The only interfaces silmap may capture on (and the active sweep may transmit on) |
-| `in_scope_cidrs` | The authorized networks, IPv4 or IPv6; anything outside is dropped or scrubbed, unless `ipv6_link_local` admits it |
-| `max_capture_minutes` | Time-box of one capture session |
-| `expires_at` | End of the engagement; silmap refuses to start after it |
+| `engagement`, `operator` | Required. Who and what the capture is for; stamped into the audit log and the report |
+| `interfaces` | Required, at least one. The only interfaces silmap may capture on (and the active sweep may transmit on) |
+| `in_scope_cidrs` | Required, at least one. The authorized networks, IPv4 or IPv6; anything outside is dropped or scrubbed, unless `ipv6_link_local` admits it |
+| `max_capture_minutes` | Required, greater than 0 and at most 153722867 (the largest value that fits a Go duration). Time-box of one capture session |
+| `expires_at` | Required, RFC 3339 (e.g. `2027-12-31T23:59:59Z`). End of the engagement; silmap refuses to start after it |
 | `ipv6_link_local` | Optional, default `false`. `true` also authorizes IPv6 link-local addresses (`fe80::/10`) seen through an authorized interface, so what the parsers see over IPv6 link-local (mDNS, SSDP, LLDP management addresses) is kept instead of dropped, and turns on the NDP, DHCPv6, RIPng and MLD parsers. Global IPv6 addresses still need an IPv6 entry in `in_scope_cidrs` |
+
+`engagement`, `operator`, `interfaces`, `in_scope_cidrs`,
+`max_capture_minutes` and `expires_at` are required: a missing or empty one is
+an error (for example `roe: engagement is required` or
+`roe: max_capture_minutes must be > 0`), as is an expired
+`expires_at`. Only `ipv6_link_local` is optional.
 
 Every `session_start` record in the audit log repeats these fields, including
 `ipv6_link_local` (true or false), so the trail shows the scope each capture
@@ -618,7 +670,7 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
 | `-db` | | SQLite file to persist the inventory (default: in-memory); a reused file is never modified, and the report is re-filtered by the current ROE (CIDRs and interfaces) |
 | `-out` | `.` | Directory for the SQLite store and the audit log |
-| `-format` | `text` | Output format: `text`, `json`, `md`, `csv`, `graph` or `graphml` |
+| `-format` | `text` | Output format: `text`, `json`, `md` (alias `markdown`), `csv`, `graph` or `graphml` |
 | `-json` | `false` | Shortcut for `-format json` |
 | `-o` | | Write the report to a file instead of stdout |
 | `-summary` | `false` | Print a grouped targets summary after a text report |
@@ -627,6 +679,23 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-active-delay` | `200ms` | Delay between active ARP probes |
 | `-active-max` | `1024` | Max active ARP probes to send |
 | `-version` | | Print version and exit |
+
+Boolean flags (`-summary`, `-json`, `-active-arp`, `-active-dry-run` and
+`-list-ifaces`) take no separate value: write `-active-arp` or
+`-active-arp=true` / `-active-arp=false`, never `-active-arp true` (the stray
+`true` is a usage error, exit 2).
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `silmap: cannot open "eth0" for live capture: ...` followed by a libpcap message about permission | The process may not capture on that interface. Run as root. The text after the colon comes from libpcap and varies by version |
+| On Windows, `silmap: cannot open "\Device\NPF_{...}" for live capture: ...; install Npcap (https://npcap.com) and use -list-ifaces to see the \Device\NPF_{...} names` | Npcap is missing or not loadable, or the interface name is wrong. Install Npcap and copy the exact name from `-list-ifaces`; an admin-only Npcap install needs an administrator console |
+| `silmap: live capture requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed; use -pcap for offline analysis on this platform` | This binary has no live backend. Use a `_live` / `_npcap` release binary or build as described above |
+| `-live refused: interface "eth1" is not in the ROE's authorized interfaces [eth0]` (`-active-arp refused: ...` for the sweep) | Add the interface to `interfaces` in the ROE, or capture on an authorized one. With `-pcap`, `-iface` is only a label but must still match an ROE interface or every frame is dropped |
+| `roe: engagement expired at 2026-...` | `expires_at` in the ROE is in the past. Renew the authorization, then update the file; silmap does not start on an expired ROE |
+| `unsupported pcap link type 113: only Ethernet (1) is supported; convert the capture (e.g. editcap -T ether) or capture on one Ethernet interface instead of "any"` (the number varies, and the message may follow `capture source error, no frame read:`) | The pcap is not Ethernet-framed, for example captured with `tcpdump -i any`. Capture on one Ethernet interface or convert it |
+| `read roe: open configs/roe.json: ...` plus a hint naming `configs/roe.example.json` | The ROE file is missing; copy the example and pass it with `-roe` |
 
 ## Disclaimer
 

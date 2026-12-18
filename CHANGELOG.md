@@ -86,8 +86,8 @@ version may change flags or report formats.
   DHCPv6 managed/other flags, RDNSS resolvers, the DNSSL domain, and hosts
   with their link-local, global and privacy addresses, bound to a MAC only
   when the advertisement carries that evidence. Advertised on-link prefixes
-  are stored as a new network fact (`ipv6-prefix`, not yet shown in the
-  reports) when they lie inside an in-scope network. Messages with a hop
+  are stored as a new network fact (`ipv6-prefix`, listed in the reports by a
+  later entry below) when they lie inside an in-scope network. Messages with a hop
   limit other than 255, Router Advertisements and Redirects not sent from a
   link-local address, fragmented ones, and unspecified, multicast, loopback
   or IPv4-mapped host addresses are dropped; the parser has its own fuzz
