@@ -865,9 +865,12 @@ func priorityTargets(inv Inventory) []string {
 		}
 	}
 
+	// One annotateIPs call: its index and suspectGateways are built once, and
+	// each output depends only on its own input IP.
+	annotated := annotateIPs(order, inv, mdText, mdText)
 	out := make([]string, 0, len(order))
-	for _, ip := range order {
-		out = append(out, annotateIPs([]string{ip}, inv, mdText, mdText)[0]+" — "+strings.Join(reasons[ip], ", "))
+	for i, ip := range order {
+		out = append(out, annotated[i]+" — "+strings.Join(reasons[ip], ", "))
 	}
 	return out
 }
