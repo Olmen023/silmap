@@ -5,9 +5,6 @@ import (
 	"net"
 	"sort"
 
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
-
 	"silmap/internal/model"
 	"silmap/internal/sensor"
 )
@@ -45,7 +42,7 @@ const (
 
 // Parse implements sensor.Parser.
 func (RIPng) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
+	pkt := f.Decoded()
 	ip6, sport, dport, p, ok := udp6(pkt)
 	if !ok || sport != ripngPort || dport != ripngPort {
 		return nil, false

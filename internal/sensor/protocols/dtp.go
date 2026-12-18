@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -36,7 +35,7 @@ func (DTP) Protocol() model.Protocol { return model.ProtoDTP }
 
 // Parse implements sensor.Parser.
 func (DTP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
+	pkt := f.Decoded()
 	l := pkt.Layer(layers.LayerTypeSNAP)
 	if l == nil {
 		return nil, false

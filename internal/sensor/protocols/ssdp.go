@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -23,7 +22,7 @@ func (SSDP) Protocol() model.Protocol { return model.ProtoSSDP }
 
 // Parse implements sensor.Parser.
 func (SSDP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {

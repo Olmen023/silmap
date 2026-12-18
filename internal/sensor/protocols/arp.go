@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -21,7 +20,7 @@ func (ARP) Protocol() model.Protocol { return model.ProtoARP }
 
 // Parse implements sensor.Parser.
 func (ARP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
+	pkt := f.Decoded()
 	l := pkt.Layer(layers.LayerTypeARP)
 	if l == nil {
 		return nil, false

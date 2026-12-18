@@ -6,9 +6,6 @@ import (
 	"net"
 	"strings"
 
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
-
 	"silmap/internal/model"
 	"silmap/internal/sensor"
 )
@@ -80,7 +77,7 @@ func dhcp6FromServer(t byte) bool { return t == 2 || t == 7 || t == 10 }
 
 // Parse implements sensor.Parser.
 func (DHCPv6) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
+	pkt := f.Decoded()
 	ip6, sport, dport, msg, ok := udp6(pkt)
 	if !ok || len(msg) < 4 {
 		return nil, false

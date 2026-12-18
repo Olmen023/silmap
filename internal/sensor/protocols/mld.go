@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -90,7 +89,7 @@ var mldGroups = func() map[[16]byte]string {
 
 // Parse implements sensor.Parser.
 func (MLD) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
+	pkt := f.Decoded()
 	ip6, msg, ok := icmp6Message(pkt)
 	if !ok {
 		return nil, false

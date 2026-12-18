@@ -10,13 +10,15 @@ import (
 
 // firstMutator runs data through ps in order, as sensor.Run does, and returns
 // the first parser that changed a byte of the frame, or nil. The parsers
-// decode with gopacket's NoCopy option (decodeOpts), so they share the one
+// decode with gopacket's NoCopy option (sensor.decodeOpts), so they share the one
 // buffer: a parser that wrote to it would corrupt the frame for the ones after
 // it.
 func firstMutator(ps []sensor.Parser, data []byte) sensor.Parser {
 	want := bytes.Clone(data)
+	f := sensor.Frame{Iface: "eth0", Data: data}
+	f.Packet = sensor.DecodeFrame(data) // decoded once, as Run does
 	for _, p := range ps {
-		p.Parse(sensor.Frame{Iface: "eth0", Data: data})
+		p.Parse(f)
 		if !bytes.Equal(data, want) {
 			return p
 		}

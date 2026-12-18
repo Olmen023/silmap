@@ -7,9 +7,6 @@ import (
 	"net"
 	"strings"
 
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
-
 	"silmap/internal/model"
 	"silmap/internal/sensor"
 )
@@ -33,7 +30,7 @@ func (NDP) Protocol() model.Protocol { return model.ProtoNDP }
 
 // Parse implements sensor.Parser.
 func (NDP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
+	pkt := f.Decoded()
 	ip6, msg, ok := icmp6Message(pkt)
 	if !ok {
 		return nil, false

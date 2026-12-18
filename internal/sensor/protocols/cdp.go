@@ -5,7 +5,6 @@ import (
 	"net"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -24,7 +23,7 @@ func (CDP) Protocol() model.Protocol { return model.ProtoCDP }
 
 // Parse implements sensor.Parser.
 func (CDP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
+	pkt := f.Decoded()
 	l := pkt.Layer(layers.LayerTypeCiscoDiscoveryInfo)
 	if l == nil {
 		return nil, false

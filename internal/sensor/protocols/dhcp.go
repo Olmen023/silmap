@@ -21,7 +21,7 @@ func (DHCP) Protocol() model.Protocol { return model.ProtoDHCP }
 
 // Parse implements sensor.Parser.
 func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {

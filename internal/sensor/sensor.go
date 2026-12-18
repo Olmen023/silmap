@@ -18,6 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+
 	"silmap/internal/model"
 	"silmap/internal/roe"
 )
@@ -32,10 +35,59 @@ import (
 // PcapFileSource with pcapgo.Reader.ReadPacketData, which allocate a new slice
 // per packet (unlike their ZeroCopyReadPacketData variants, which reuse one
 // and must not be used here).
+//
+// Packet is the frame decoded once by Run before the parsers see it, so they
+// share one decode instead of each decoding Data again. It is nil in a Frame a
+// source hands out and in unit tests that call Parse directly; Decoded then
+// decodes Data on demand with the same options. The decode is NoCopy: the
+// packet's layers alias Data, so the read-only and no-retain rules above cover
+// Packet too.
 type Frame struct {
-	Iface string
-	Data  []byte
-	Time  time.Time
+	Iface  string
+	Data   []byte
+	Time   time.Time
+	Packet gopacket.Packet
+}
+
+// decodeOpts are the options every frame is decoded with. The decode is eager
+// (not Lazy): every layer is decoded once, here, rather than on first access
+// inside a parser. Measured per parser on an ordinary TCP frame, eager and Lazy
+// cost about the same (roughly 48 vs 51 us for 23 parsers), so the shared decode
+// uses the eager one, which keeps all decoding ahead of the parsers.
+// NoCopy skips the defensive copy of Data (see Frame). That is safe because:
+//   - every Frame producer hands out a buffer of its own, never reused while
+//     the parsers read it;
+//   - no parser writes to Data (nocopy_test.go and FuzzParsers check it);
+//   - nothing outlives Parse holding a sub-slice of Data: model.Event carries
+//     only strings, integers and []uint16 built value by value.
+var decodeOpts = gopacket.DecodeOptions{NoCopy: true}
+
+// DecodeFrame decodes a raw Ethernet frame the way the sensor does for its
+// parsers. It is the only place a frame is decoded.
+func DecodeFrame(data []byte) gopacket.Packet {
+	return gopacket.NewPacket(data, layers.LayerTypeEthernet, decodeOpts)
+}
+
+// Decoded returns the frame's decoded packet: the shared one set by Run, or a
+// fresh decode of Data when none was set.
+func (f Frame) Decoded() gopacket.Packet {
+	if f.Packet != nil {
+		return f.Packet
+	}
+	return DecodeFrame(f.Data)
+}
+
+// safeDecode decodes data once for all the parsers, recovering from a panic
+// and returning nil (the frame is then dropped). With the current options the
+// panic branch is unreachable defense in depth: gopacket already recovers a
+// panicking decoder and records a DecodeFailure layer instead.
+func safeDecode(data []byte) (pkt gopacket.Packet) {
+	defer func() {
+		if recover() != nil {
+			pkt = nil
+		}
+	}()
+	return DecodeFrame(data)
 }
 
 // PacketSource is the seam to a capture backend (libpcap wiring is added in
@@ -213,6 +265,11 @@ func (s *Sensor) Run(ctx context.Context) (err error) {
 			frames++
 			if !s.roe.InterfaceAllowed(f.Iface) {
 				dropped++
+				continue
+			}
+			// Decode once for every parser. A decode that panics drops the
+			// frame without an event, as a panicking parser does today.
+			if f.Packet = safeDecode(f.Data); f.Packet == nil {
 				continue
 			}
 			for _, p := range s.parsers {

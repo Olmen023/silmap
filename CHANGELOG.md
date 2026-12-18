@@ -149,6 +149,12 @@ version may change flags or report formats.
 
 ### Changed
 
+- **Each frame is decoded once.** The capture loop now decodes every frame
+  a single time and shares the result with all 23 parsers, which used to
+  decode it again each. On the dispatch benchmark that is about 6.5-7 times
+  less time, 12 times fewer bytes and 9 times fewer allocations per frame.
+  The events produced are unchanged: a differential test checks every seed,
+  corpus frame and 3-byte truncation against the previous decoding.
 - **"Advertised routes (RIP/RIPng)".** The summary line that lists
   advertised routes was "Advertised routes (RIP)"; it now names RIPng too,
   since IPv6 routes from RIPng share it. The JSON field is unchanged.

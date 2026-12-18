@@ -3,7 +3,6 @@ package protocols
 import (
 	"net"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -23,7 +22,7 @@ func (LLDP) Protocol() model.Protocol { return model.ProtoLLDP }
 
 // Parse implements sensor.Parser.
 func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
+	pkt := f.Decoded()
 	if pkt.Layer(layers.LayerTypeLinkLayerDiscovery) == nil {
 		return nil, false
 	}
