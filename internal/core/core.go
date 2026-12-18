@@ -66,6 +66,7 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		e.Service = cleanText(e.Service)
 		e.Device = cleanText(e.Device)
 		e.Domain = cleanText(e.Domain)
+		e.NetDomain = cleanText(e.NetDomain)
 		e.Query = cleanText(e.Query)
 		e.OSHint = cleanText(e.OSHint)
 		e.STPRoot = cleanText(e.STPRoot)

@@ -24,6 +24,19 @@ version may change flags or report formats.
   network card: what reliably arrives is ff02::1 (Router Advertisements, MLD
   queries) and unicast to the sensor. The startup line prints the filter
   actually applied.
+- **DHCPv4 no longer records clients from other subnets.** A message with a
+  relay address (`giaddr` other than 0.0.0.0) sent to UDP port 67, from a relay
+  to the server or from the server back to the relay, describes a client on
+  another subnet. It carried no source IP to check, so its MAC, hostname and
+  vendor reached the inventory without the ROE scope check. Such messages are
+  now dropped. The relay's reply to a client on the local segment (port 68,
+  `giaddr` kept as RFC 1542 §4.1.2 requires) is still parsed, as are the
+  client's own requests (`giaddr` 0.0.0.0).
+- **DHCPv4 drops addresses that cannot be a host.** Gateways, DNS servers and
+  the DHCP server no longer include 0.0.0.0, 255.255.255.255, multicast or
+  loopback addresses, and such a `ciaddr` or `yiaddr` is not used as the
+  client's IP. The network domain (option 15) now goes through the same
+  control-character cleaning as the other names.
 
 ### Added
 

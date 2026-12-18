@@ -985,11 +985,15 @@ func propDHCP(t *testing.T, data []byte, ev *model.Event) {
 	}
 	// An address from yiaddr (the client has none of its own) comes only from
 	// a server reply, and never from an OFFER the client may still decline.
-	if ev.SrcIP != "" && d.ClientIP.IsUnspecified() && (d.Operation != layers.DHCPOpReply || code == 2) {
+	if ev.SrcIP != "" && !dhcpHostAddr(d.ClientIP) && (d.Operation != layers.DHCPOpReply || code == 2) {
 		t.Errorf("dhcp: SrcIP %q from yiaddr of op=%v type=%d", ev.SrcIP, d.Operation, code)
 	}
 	if ev.SrcIP == "" && ev.SrcMAC == "" {
 		t.Errorf("dhcp: event without a MAC or an IP")
+	}
+	// An event never comes from a frame the relay rule drops.
+	if dhcpRelayDropped(&d, udpDstPort(data)) {
+		t.Errorf("dhcp: event from a relayed message (giaddr %v)", d.RelayAgentIP)
 	}
 }
 func propBrowser(t *testing.T, data []byte, ev *model.Event) {
