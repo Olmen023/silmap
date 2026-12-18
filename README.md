@@ -211,8 +211,14 @@ the `PacketSource` seam:
 - **Live** (`-live`): `gopacket/pcap`, built on linux with cgo, or on
   Windows with `-tags npcap` (pure Go, loading Npcap's `wpcap.dll` at run time;
   `//go:build (linux && cgo) || (windows && npcap)`); non-promiscuous and
-  narrowed by a BPF filter. The default Windows build leaves it out, so offline
-  analysis loads no DLL at all.
+  narrowed by a BPF filter (printed at start-up). The filter widens to
+  IPv6 link-local/multicast ICMPv6 (NDP, MLD), DHCPv6 and RIPng traffic only
+  when the ROE sets `"ipv6_link_local": true`; otherwise it is the default one,
+  unchanged. The capture is not promiscuous, so multicast groups the sensor
+  host has not joined (ff02::1:2, ff02::9, ff02::16, other hosts' solicited-node
+  groups) may be dropped by the network card; what reliably arrives is ff02::1
+  (Router Advertisements, MLD queries) and unicast to the sensor. The default
+  Windows build leaves it out, so offline analysis loads no DLL at all.
 
 Nineteen passive parsers feed the correlator by default, and four more (NDP,
 DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
@@ -287,7 +293,8 @@ DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
   from a link-local address, fragmented ones, and unspecified, multicast,
   loopback or IPv4-mapped addresses where a host's own address belongs are
   dropped; the extension-header chain and options are parsed by hand, with
-  caps on headers, options, prefixes and resolvers.
+  caps on headers, options, prefixes and resolvers. Live, the capture filter
+  takes ICMPv6 only with this opt-in.
 - **DHCPv6** (UDP 546/547; only with `"ipv6_link_local": true` in the ROE) —
   client messages (Solicit, Request, Confirm, Renew, Rebind, Release,
   Decline, Information-request) give the host's name (the Client FQDN, kept

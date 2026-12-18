@@ -205,7 +205,7 @@ func TestBuildSource(t *testing.T) {
 	var src sensor.PacketSource
 	var err error
 	captureStderr(t, func() {
-		src, err = buildSource("", "", "eth0")
+		src, err = buildSource("", "", "eth0", false)
 	})
 	if err != nil || src == nil {
 		t.Fatalf("stub source: %v, %v", src, err)
@@ -213,7 +213,7 @@ func TestBuildSource(t *testing.T) {
 	src.Close()
 
 	captureStderr(t, func() {
-		src, err = buildSource("", writeDemoPcap(t), "eth0")
+		src, err = buildSource("", writeDemoPcap(t), "eth0", false)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func TestBuildSource(t *testing.T) {
 	// -live takes precedence over -pcap: with both set, a live failure is reported
 	// rather than silently falling back to the file.
 	if runtime.GOOS != "linux" {
-		if _, err := buildSource("eth0", writeDemoPcap(t), "eth0"); err == nil {
+		if _, err := buildSource("eth0", writeDemoPcap(t), "eth0", false); err == nil {
 			t.Error("-live must win over -pcap and fail on a non-live build")
 		}
 	}

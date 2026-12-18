@@ -7,6 +7,24 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The live capture filter now passes NDP, MLD, DHCPv6 and RIPng with
+  `ipv6_link_local`.** The default BPF filter had no IPv6 terms for ICMPv6,
+  DHCPv6 (UDP 546/547) or RIPng (UDP 521), so with `-live` and
+  `"ipv6_link_local": true` those parsers never received a frame (offline
+  `-pcap` was not affected). Only with that ROE opt-in, the filter now also
+  passes IPv6 traffic with a link-local source or destination or a multicast
+  destination that is ICMPv6 (directly or behind one Hop-by-Hop header, as MLD
+  has), or UDP 547 or 521. Unicast between two global addresses and NDP or MLD
+  behind other extension headers are not passed live. With the field off the
+  filter is exactly the same as before. The capture is not promiscuous, so
+  multicast groups the sensor host has not joined (ff02::1:2, ff02::9,
+  ff02::16, other hosts' solicited-node groups) may still be dropped by the
+  network card: what reliably arrives is ff02::1 (Router Advertisements, MLD
+  queries) and unicast to the sensor. The startup line prints the filter
+  actually applied.
+
 ### Added
 
 - **Opt-in IPv6 link-local scope in the ROE.** The new optional field

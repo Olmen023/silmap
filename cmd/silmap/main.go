@@ -164,7 +164,7 @@ func run(o options) (err error) {
 		return err
 	}
 
-	src, err := buildSource(o.live, o.pcapPath, o.iface)
+	src, err := buildSource(o.live, o.pcapPath, o.iface, r.IPv6LinkLocal)
 	if err != nil {
 		return err
 	}
@@ -327,14 +327,15 @@ func mergeRemoved(a, b map[string]uint64) map[string]uint64 {
 
 // buildSource selects the capture backend: live (linux+cgo), an offline pcap
 // file, or the stub when neither is requested.
-func buildSource(live, pcapPath, iface string) (sensor.PacketSource, error) {
+func buildSource(live, pcapPath, iface string, ipv6LinkLocal bool) (sensor.PacketSource, error) {
 	switch {
 	case live != "":
-		ls, err := sensor.NewLiveSource(live, sensor.DefaultBPF, sensor.DefaultSnaplen)
+		filter := sensor.DefaultFilter(ipv6LinkLocal)
+		ls, err := sensor.NewLiveSource(live, filter, sensor.DefaultSnaplen)
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(os.Stderr, "silmap: live capture on %s (filter: %s)\n", live, sensor.DefaultBPF)
+		fmt.Fprintf(os.Stderr, "silmap: live capture on %s (filter: %s)\n", live, filter)
 		return ls, nil
 	case pcapPath != "":
 		fmt.Fprintf(os.Stderr, "silmap: offline analysis of %s (iface label %q)\n", pcapPath, iface)
