@@ -60,7 +60,10 @@ type SQLite struct {
 	wmu sync.Mutex
 	// tx is the open batch (nil when none); pending counts its writes and
 	// started is when it began.
-	tx      *sql.Tx
+	tx *sql.Tx
+	// q runs the batch's statements through tx, preparing each distinct SQL
+	// once per batch (stmtTx); nil exactly when tx is nil.
+	q       *stmtTx
 	pending int
 	started time.Time
 	// maxWrites and maxAge bound a batch (batchMaxWrites, batchMaxAge; tests
@@ -103,6 +106,55 @@ type execer interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
+// stmtTx is a batch's execer: it prepares each distinct SQL text once on the
+// batch's transaction and reuses the statement for the rest of the batch (the
+// modernc driver's prepare was a third of the CPU when every Exec prepared its
+// own). The statements belong to the transaction, so database/sql closes them
+// when it commits or rolls back, and the single connection is never needed
+// twice (a statement prepared on the bare *sql.DB would wait for the batch's
+// connection forever). Used only with wmu held. If preparing fails the plain
+// transaction call runs instead, which reports the same error the same way.
+type stmtTx struct {
+	tx    *sql.Tx
+	stmts map[string]*sql.Stmt
+}
+
+func (c *stmtTx) stmt(query string) *sql.Stmt {
+	if st, ok := c.stmts[query]; ok {
+		return st
+	}
+	st, err := c.tx.Prepare(query)
+	if err != nil {
+		return nil
+	}
+	if c.stmts == nil {
+		c.stmts = map[string]*sql.Stmt{}
+	}
+	c.stmts[query] = st
+	return st
+}
+
+func (c *stmtTx) Exec(query string, args ...any) (sql.Result, error) {
+	if st := c.stmt(query); st != nil {
+		return st.Exec(args...)
+	}
+	return c.tx.Exec(query, args...)
+}
+
+func (c *stmtTx) Query(query string, args ...any) (*sql.Rows, error) {
+	if st := c.stmt(query); st != nil {
+		return st.Query(args...)
+	}
+	return c.tx.Query(query, args...)
+}
+
+func (c *stmtTx) QueryRow(query string, args ...any) *sql.Row {
+	if st := c.stmt(query); st != nil {
+		return st.QueryRow(args...)
+	}
+	return c.tx.QueryRow(query, args...)
+}
+
 // sqlDB is the store's *sql.DB. The store itself uses the embedded DB (or the
 // batch); the Exec, Query and QueryRow methods here are for direct statements
 // from outside the store's methods (tests inspecting or altering the file):
@@ -142,14 +194,14 @@ func (s *SQLite) write(f func(q execer) error) error {
 		if err != nil {
 			return err
 		}
-		s.tx, s.pending, s.started = tx, 0, time.Now()
+		s.tx, s.q, s.pending, s.started = tx, &stmtTx{tx: tx}, 0, time.Now()
 		if s.idle == nil {
 			s.idle = time.AfterFunc(s.maxAge, s.idleCommit)
 		} else {
 			s.idle.Reset(s.maxAge)
 		}
 	}
-	err := f(s.tx)
+	err := f(s.q)
 	s.pending++
 	if err != nil || s.stmtFailed || s.pending >= s.maxWrites || time.Since(s.started) >= s.maxAge {
 		s.stmtFailed = false
@@ -167,8 +219,10 @@ func (s *SQLite) commitLocked() error {
 		return s.werr
 	}
 	n := s.pending
+	// Tx.Commit closes the statements the batch prepared (see stmtTx) once the
+	// transaction ends, so none outlives the batch or reaches Close.
 	err := s.tx.Commit()
-	s.tx, s.pending = nil, 0
+	s.tx, s.q, s.pending = nil, nil, 0
 	if s.idle != nil {
 		s.idle.Stop()
 	}
