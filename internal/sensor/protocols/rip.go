@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -34,7 +33,7 @@ func (RIP) Protocol() model.Protocol { return model.ProtoRIP }
 
 // Parse implements sensor.Parser.
 func (RIP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {
 		return nil, false
@@ -44,6 +43,10 @@ func (RIP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 	if tunnelled(pkt) {
+		return nil, false
+	}
+	// RIP v1/v2 exist only over IPv4; the IPv6 variant is RIPng (UDP 521).
+	if pkt.Layer(layers.LayerTypeIPv4) == nil {
 		return nil, false
 	}
 	p := u.Payload

@@ -15,6 +15,7 @@ import (
 // whose IP packet is wrapped in an outer IPv6 or IPv4 header (IPv4-in-IPv6,
 // next header 4; IPv4-in-IPv4, protocol 4), or whose payload is re-carried in
 // an inner IPv6 packet under an outer IPv4 header (IPv6-in-IPv4, protocol 41),
+// or sits under an IPv6 header with an IPv4-mapped source (::ffff:a.b.c.d),
 // and still accepts the plain seed.
 // Otherwise the event would mix the outer source with the inner payload and
 // the ROE check, which judges ev.SrcIP, could be passed by an out-of-scope
@@ -56,7 +57,12 @@ func TestTunnelledFramesSource(t *testing.T) {
 				&layers.IPv4{Version: 4, TTL: 9, Protocol: layers.IPProtocolIPv6, SrcIP: outerSrc4, DstIP: net.IP{224, 0, 0, 5}},
 				gopacket.Payload(inner6)),
 		}
-		for _, kind := range []string{"plain", "ipv4-in-ipv6", "ipv4-in-ipv4", "ipv6-in-ipv4"} {
+		// The transport payload under an IPv6 header whose source is IPv4-mapped
+		// (forbidden on the wire): it would read as the IPv4 host 10.0.0.5.
+		wrapped["mapped-ipv6"] = serialize(t, eth(layers.EthernetTypeIPv6),
+			&layers.IPv6{Version: 6, NextHeader: ip4.Protocol, HopLimit: 255, SrcIP: net.ParseIP("::ffff:10.0.0.5"), DstIP: net.ParseIP("ff02::5")},
+			gopacket.Payload(ip4.Payload))
+		for _, kind := range []string{"plain", "ipv4-in-ipv6", "ipv4-in-ipv4", "ipv6-in-ipv4", "mapped-ipv6"} {
 			_, ok := c.parser.Parse(sensor.Frame{Iface: "eth0", Time: fuzzTime, Data: wrapped[kind]})
 			if want := kind == "plain"; ok != want {
 				t.Errorf("%s %s: accepted=%v, want %v", c.name, kind, ok, want)

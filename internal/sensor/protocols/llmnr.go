@@ -4,7 +4,6 @@ import (
 	"net"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -29,7 +28,7 @@ func (LLMNR) Protocol() model.Protocol { return model.ProtoLLMNR }
 
 // Parse implements sensor.Parser.
 func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {
@@ -39,7 +38,7 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 5355 && u.DstPort != 5355 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 

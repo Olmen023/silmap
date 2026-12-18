@@ -106,13 +106,7 @@ func runPipeline(b *testing.B, r *roe.ROE, pcap string, st store.Store, dir stri
 	defer audit.Close()
 
 	src := sensor.NewPcapFileSource(pcap, "eth0")
-	s := sensor.New(r, src, audit,
-		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
-		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
-		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.VRRP{},
-		protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{}, protocols.RIP{},
-		protocols.DTP{}, protocols.VTP{},
-	)
+	s := sensor.New(r, src, audit, protocols.Default(false)...)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

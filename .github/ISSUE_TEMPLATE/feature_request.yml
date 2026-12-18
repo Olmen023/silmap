@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest a new parser, output or option.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        silmap is passive by design: it never puts a packet on the wire unless an operator opts into the ROE-gated active ARP sweep. Requests for new active probing are out of scope.
+
+        Do not attach real captures or engagement data; link a public sample capture with a compatible licence, or describe the traffic instead.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like silmap to do?
+      description: The problem it solves on an engagement, and the protocol or output involved.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: Flags, report fields or protocol details. Note anything that would change existing output.
+  - type: textarea
+    id: references
+    attributes:
+      label: References
+      description: RFCs, protocol documentation, or a link to a public sample capture with a compatible licence.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: The feature keeps silmap passive (no new packets sent).
+          required: true

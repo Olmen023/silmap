@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,5 +148,16 @@ func TestServiceOSGuessOnlyForMDNS(t *testing.T) {
 	}
 	if !reflect.DeepEqual(h.Services, []string{"airplay"}) {
 		t.Errorf("services = %q, want the service still recorded", h.Services)
+	}
+}
+
+// NetDomain comes off the wire (DHCP option 15) like Domain/Hostname: control
+// characters must not survive into the "domain" net fact.
+func TestNetDomainIsCleaned(t *testing.T) {
+	st := store.NewMemory()
+	consume(t, st, model.Event{Protocol: model.ProtoDHCP, Timestamp: time.Now(), NetDomain: "corp.local\n# evil\x00"})
+	got := factsOf(st, "domain")
+	if len(got) != 1 || got[0] != model.CleanText("corp.local\n# evil\x00") || strings.ContainsAny(got[0], "\n\x00") {
+		t.Errorf("domain facts = %q, want one value without control characters", got)
 	}
 }

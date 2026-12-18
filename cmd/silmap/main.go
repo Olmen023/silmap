@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"os/signal"
@@ -113,9 +114,15 @@ func checkExclusiveFlags(set, args []string, list bool) error {
 	return nil
 }
 
-func run(o options) error {
+func run(o options) (err error) {
 	r, err := roe.Load(o.roePath)
 	if err != nil {
+		// A missing file is the usual first-run mistake (the default -roe is
+		// configs/roe.json, which the repository does not ship): say how to
+		// get one instead of only "file not found".
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w\nsilmap: check the -roe path; if you have no Rules of Engagement file yet, write one from configs/roe.example.json and pass it with -roe <file>", err)
+		}
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "silmap: engagement %q, operator %q, up to %d min on %v\n",
@@ -129,6 +136,16 @@ func run(o options) error {
 	}
 	if o.activeMax <= 0 {
 		o.activeMax = activescan.DefaultMaxTargets
+	}
+
+	// Fail closed: a live capture on an interface the ROE does not authorize
+	// would only drop every frame, so refuse it before opening the interface
+	// or writing anything, the -active-dry-run preview included (offline
+	// -pcap keeps -iface as a frame label).
+	if o.live != "" {
+		if err := checkInterfaceAllowed(r, "-live", o.live); err != nil {
+			return err
+		}
 	}
 
 	// Dry run: show exactly what the active sweep would probe (and the cap's
@@ -157,7 +174,7 @@ func run(o options) error {
 		return err
 	}
 
-	src, err := buildSource(o.live, o.pcapPath, o.iface)
+	src, err := buildSource(o.live, o.pcapPath, o.iface, r.IPv6LinkLocal)
 	if err != nil {
 		return err
 	}
@@ -166,25 +183,20 @@ func run(o options) error {
 	// idempotent, so the later explicit close and s.Run's own close are fine.
 	defer src.Close()
 
-	audit, err := sensor.NewAuditLog(filepath.Join(o.outDir, "silmap-audit.jsonl"))
+	audit, err := newAuditLog(filepath.Join(o.outDir, "silmap-audit.jsonl"))
 	if err != nil {
 		return err
 	}
-	defer audit.Close()
+	defer closeInto(&err, "audit log", audit)
 
 	st, err := openStore(o.dbPath)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer closeInto(&err, "inventory store", st)
 
-	s := sensor.New(r, src, audit,
-		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
-		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
-		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.VRRP{},
-		protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{}, protocols.RIP{},
-		protocols.DTP{}, protocols.VTP{},
-	)
+	parsers := protocols.Default(r.IPv6LinkLocal)
+	s := sensor.New(r, src, audit, parsers...)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -194,6 +206,17 @@ func run(o options) error {
 	// and the engagement expiry.
 	ctx, cancel := context.WithDeadline(ctx, r.CaptureDeadline(time.Now()))
 	defer cancel()
+
+	// Fail closed on the audit trail: if it is lost, the passive loop and an
+	// active sweep both stop.
+	go cancelOnAuditFailure(ctx, audit, cancel)
+
+	// Record the session, and the ROE it runs under, before anything else can
+	// happen: the active sweep below transmits, so no probe may go out before
+	// session_start is on record. If it cannot be written, nothing runs.
+	if err := s.Start(); err != nil {
+		return err
+	}
 
 	// Start the (opt-in) active sweep before the correlator: if the sweep is
 	// refused, run returns without leaving a Consume goroutine blocked on an
@@ -218,11 +241,16 @@ func run(o options) error {
 	errc := make(chan error, 1)
 	go func() { errc <- corr.Consume(s.Events()) }()
 
-	if err := s.Run(ctx); err != nil {
-		return err
+	// An audit failure must not be returned before the correlator has drained
+	// the (now closed) event channel and the report is written: the captured
+	// results still stand, so the report goes out with an error that flags the
+	// missing trail. A non-audit Run error keeps today's fail-fast behaviour.
+	runErr := s.Run(ctx)
+	if runErr != nil && !errors.Is(runErr, sensor.ErrAudit) {
+		return runErr
 	}
 	if err := <-errc; err != nil {
-		return err
+		return errors.Join(runErr, err)
 	}
 
 	st2 := s.Stats()
@@ -231,18 +259,21 @@ func run(o options) error {
 	if b := protoBreakdown(st2.ByProtocol); b != "" {
 		fmt.Fprintf(os.Stderr, "silmap: by protocol: %s\n", b)
 	}
+	if runErr != nil {
+		fmt.Fprintln(os.Stderr, "silmap: warning: audit log write failed, the audit trail is incomplete; writing the report with what was captured")
+	}
 	// A capture read error with no frame read at all (missing, unreadable or
 	// non-pcap file) is a failure: an empty report would look like a quiet
 	// segment. After at least one frame (e.g. a truncated pcap) it is a warning:
 	// the results so far still stand, but the capture was incomplete.
 	if cerr := src.Close(); cerr != nil {
 		if st2.Frames == 0 {
-			return fmt.Errorf("capture source error, no frame read: %w", cerr)
+			return errors.Join(runErr, fmt.Errorf("capture source error, no frame read: %w", cerr))
 		}
 		fmt.Fprintf(os.Stderr, "silmap: warning: capture source error (results may be incomplete): %v\n", cerr)
 	}
 
-	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC()}
+	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC(), IPv6LinkLocal: r.IPv6LinkLocal}
 	// The store may hold more than this run's ROE allows (-db reuses a
 	// database filled under a wider one): nothing outside the ROE reaches
 	// the report, so what it reads passes through the ROE filter again. Only
@@ -250,19 +281,30 @@ func run(o options) error {
 	data, filtered := sensor.FilterReport(r, sensor.ReportData{
 		Hosts: st.Hosts(), Queriers: st.WantedQueriers(), WantedIPs: st.WantedIPs(),
 		Facts: st.NetFacts(), Conflicts: st.Conflicts(),
+		LegacyHostIPs: st.LegacyHostIPs(),
 	})
 	removed := mergeRemoved(st2.OutOfScope, filtered)
 	if err := emit(o, meta, data.Hosts, data.Queriers, data.WantedIPs, data.Facts, data.Conflicts, st.Truncated(), removed); err != nil {
-		return err
+		return errors.Join(runErr, err)
 	}
 	// The store reads return what they could read: a database read error
 	// leaves a short or empty inventory that would pass for a quiet segment.
 	// The report is still written (what was read stands), but the run fails so
 	// the exit status flags it as incomplete.
 	if rerr := st.ReadErr(); rerr != nil {
-		return fmt.Errorf("reading the inventory store failed, the report may be incomplete: %w", rerr)
+		return errors.Join(runErr, fmt.Errorf("reading the inventory store failed, the report may be incomplete: %w", rerr))
 	}
-	return nil
+	return runErr
+}
+
+// closeInto closes c and, if that fails, joins the error into *err with
+// what as context, so a deferred close can't drop it. An error *err already
+// carries (the SQLite store returns its sticky commit error from reads and
+// from Close alike) is not added twice.
+func closeInto(err *error, what string, c io.Closer) {
+	if cerr := c.Close(); cerr != nil && !errors.Is(*err, cerr) {
+		*err = errors.Join(*err, fmt.Errorf("closing the %s failed: %w", what, cerr))
+	}
 }
 
 // mergeRemoved adds the removal counts of the report-time filter to those of
@@ -282,14 +324,15 @@ func mergeRemoved(a, b map[string]uint64) map[string]uint64 {
 
 // buildSource selects the capture backend: live (linux+cgo), an offline pcap
 // file, or the stub when neither is requested.
-func buildSource(live, pcapPath, iface string) (sensor.PacketSource, error) {
+func buildSource(live, pcapPath, iface string, ipv6LinkLocal bool) (sensor.PacketSource, error) {
 	switch {
 	case live != "":
-		ls, err := sensor.NewLiveSource(live, sensor.DefaultBPF, sensor.DefaultSnaplen)
+		filter := sensor.DefaultFilter(ipv6LinkLocal)
+		ls, err := sensor.NewLiveSource(live, filter, sensor.DefaultSnaplen)
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(os.Stderr, "silmap: live capture on %s (filter: %s)\n", live, sensor.DefaultBPF)
+		fmt.Fprintf(os.Stderr, "silmap: live capture on %s (filter: %s)\n", live, filter)
 		return ls, nil
 	case pcapPath != "":
 		fmt.Fprintf(os.Stderr, "silmap: offline analysis of %s (iface label %q)\n", pcapPath, iface)
@@ -349,6 +392,29 @@ func activeDryRun(r *roe.ROE, o options) error {
 	return w.Flush()
 }
 
+// checkInterfaceAllowed refuses an interface the ROE does not authorize. flagName
+// is the option being refused, so the message names it.
+func checkInterfaceAllowed(r *roe.ROE, flagName, iface string) error {
+	if !r.InterfaceAllowed(iface) {
+		return fmt.Errorf("%s refused: interface %q is not in the ROE's authorized interfaces %v", flagName, iface, r.Interfaces)
+	}
+	return nil
+}
+
+// newSender and localIface are the sweep's only contact with the host network
+// stack; tests replace them to drive startActiveSweep without opening a handle
+// or sending anything. The defaults are the real implementations.
+var (
+	newSender = func(iface string) (activescan.Sender, error) {
+		s, err := activescan.NewPcapSender(iface)
+		if err != nil {
+			return nil, err // not the typed-nil *PcapSender
+		}
+		return s, nil
+	}
+	localIface = activescan.LocalIface
+)
+
 // startActiveSweep launches the opt-in active ARP sweep in the background so
 // it overlaps passive capture (the elicited ARP replies flow back through the
 // sensor). It requires a live interface; the sweep is the only part of silmap
@@ -359,14 +425,14 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 	}
 	// Fail closed: never transmit on an interface the ROE does not authorize,
 	// even though passive capture would silently drop its frames.
-	if !r.InterfaceAllowed(o.live) {
-		return nil, fmt.Errorf("-active-arp refused: interface %q is not in the ROE's authorized interfaces %v", o.live, r.Interfaces)
+	if err := checkInterfaceAllowed(r, "-active-arp", o.live); err != nil {
+		return nil, err
 	}
-	sender, err := activescan.NewPcapSender(o.live)
+	sender, err := newSender(o.live)
 	if err != nil {
 		return nil, err
 	}
-	mac, srcIP, err := activescan.LocalIface(o.live)
+	mac, srcIP, err := localIface(o.live)
 	if err == nil {
 		err = activescan.CheckSource(mac, srcIP)
 	}
@@ -382,7 +448,7 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 		defer close(done)
 		defer sender.Close()
 		n, err := activescan.Sweep(ctx, r, sender, opts, audit)
-		if err != nil && (ctx.Err() == nil || errors.Is(err, activescan.ErrROEExpired)) {
+		if err != nil && (ctx.Err() == nil || errors.Is(err, activescan.ErrROEExpired) || errors.Is(err, sensor.ErrAudit)) {
 			fmt.Fprintln(os.Stderr, "silmap: active sweep:", err)
 		}
 		fmt.Fprintf(os.Stderr, "silmap: active sweep sent %d probe(s)\n", n)
@@ -408,6 +474,22 @@ func protoBreakdown(m map[model.Protocol]uint64) string {
 	}
 	return strings.Join(parts, " ")
 }
+
+// cancelOnAuditFailure cancels the capture when the audit log fails, so the
+// passive loop and an active sweep stop without a trail. It returns when the
+// log fails or ctx is done (run's deferred cancel always ends ctx, so it
+// cannot outlive run).
+func cancelOnAuditFailure(ctx context.Context, audit *sensor.AuditLog, cancel context.CancelFunc) {
+	select {
+	case <-audit.Failed():
+		cancel()
+	case <-ctx.Done():
+	}
+}
+
+// newAuditLog is the audit-log constructor run uses; tests replace it to
+// inject a log whose writes fail.
+var newAuditLog = sensor.NewAuditLog
 
 // openStore is the store constructor run uses; tests replace it to inject a
 // store whose reads fail.

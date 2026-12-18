@@ -3,12 +3,12 @@ package report
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -254,7 +254,10 @@ func Summary(w io.Writer, inv Inventory) {
 		fmt.Fprintf(w, "  Management IPs (CDP/LLDP): %s\n", strings.Join(labels, ", "))
 	}
 	if len(inv.Routes) > 0 {
-		fmt.Fprintf(w, "  Advertised routes (RIP): %s\n", strings.Join(tagValues(inv.Routes), ", "))
+		fmt.Fprintf(w, "  Advertised routes (RIP/RIPng): %s\n", strings.Join(tagValues(inv.Routes), ", "))
+	}
+	if len(inv.IPv6Prefixes) > 0 {
+		fmt.Fprintf(w, "  Advertised IPv6 prefixes (NDP): %s\n", strings.Join(tagValues(inv.IPv6Prefixes), ", "))
 	}
 	for _, a := range inv.WeakRoutingAuth {
 		fmt.Fprintf(w, "  Weak routing auth (route injection risk): %s %s\n", a.IP, a.Service)
@@ -392,7 +395,13 @@ func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenN
 	known := map[string]bool{}
 	for _, h := range hosts {
 		for _, n := range h.Hostnames {
-			known[normalizeName(n)] = true
+			n = normalizeName(n)
+			known[n] = true
+			// A fully qualified name (a DHCPv6 Client FQDN, "pc1.corp.example")
+			// also announces its host label: a lookup for "PC1" is answered.
+			if label, _, dotted := strings.Cut(n, "."); dotted && label != "" {
+				known[label] = true
+			}
 		}
 	}
 	var out []UnseenName
@@ -444,7 +453,7 @@ func silentHosts(hosts []model.Host, wantedIPs []string) []string {
 }
 
 // WeakAuth is one weak routing-protocol authentication observation: a host
-// whose OSPF/EIGRP/RIP service uses no or cleartext (simple) authentication, so
+// whose OSPF/EIGRP/RIP/RIPng service uses no or cleartext (simple) authentication, so
 // an attacker can inject routes into the segment.
 type WeakAuth struct {
 	IP      string `json:"ip"`
@@ -482,17 +491,17 @@ func weakRoutingAuth(hosts []model.Host) []WeakAuth {
 	return out
 }
 
-// weakRoutingService reports whether svc is an OSPF/EIGRP/RIP service whose
-// authentication is absent ("none") or cleartext ("simple").
+// weakRoutingService reports whether svc is an OSPF/EIGRP/RIP/RIPng service
+// whose authentication is absent ("none") or cleartext ("simple").
 func weakRoutingService(svc string) bool {
 	_, auth, ok := routingService(svc)
 	return ok && (auth == "none" || auth == "simple")
 }
 
 // routingService parses a routing-protocol service label in the exact form
-// the OSPF, EIGRP and RIP parsers build — "ospf-area-<dotted IPv4>/auth-<a>",
-// "eigrp-as-<0..65535>/auth-<a>" or "rip-v<0..255>/auth-<a>", with <a> one of
-// their auth modes — and returns the protocol and the auth mode. Services are
+// the OSPF, EIGRP, RIP and RIPng parsers build — "ospf-area-<dotted IPv4>/auth-<a>",
+// "eigrp-as-<0..65535>/auth-<a>", "rip-v<0..255>/auth-<a>" or "ripng/auth-<a>",
+// with <a> one of their auth modes — and returns the protocol and the auth mode. Services are
 // pooled per host whatever protocol reported them, so any other label (an
 // mDNS, NBT-NS or SSDP service shaped to look similar) yields ok=false and
 // never becomes a routing finding.
@@ -525,6 +534,12 @@ func routingService(svc string) (proto, auth string, ok bool) {
 		}
 		return "rip", auth, true
 	}
+	// RIPng has no version in its label: it carries no authentication, and a
+	// response that reaches an event travelled without IPsec (see RIPng), so
+	// its only label is "ripng/auth-none".
+	if head == "ripng" && auth == "none" {
+		return "ripng", auth, true
+	}
 	return "", "", false
 }
 
@@ -536,7 +551,7 @@ func canonicalUint(s string, bits int) bool {
 }
 
 // weakRoutingProto returns the routing protocol of a weak-auth service
-// (ospf/eigrp/rip).
+// (ospf/eigrp/rip/ripng).
 func weakRoutingProto(svc string) string {
 	if proto, _, ok := routingService(svc); ok {
 		return proto
@@ -850,41 +865,38 @@ func priorityTargets(inv Inventory) []string {
 		}
 	}
 
+	// One annotateIPs call: its index and suspectGateways are built once, and
+	// each output depends only on its own input IP.
+	annotated := annotateIPs(order, inv, mdText, mdText)
 	out := make([]string, 0, len(order))
-	for _, ip := range order {
-		out = append(out, annotateIPs([]string{ip}, inv, mdText, mdText)[0]+" — "+strings.Join(reasons[ip], ", "))
+	for i, ip := range order {
+		out = append(out, annotated[i]+" — "+strings.Join(reasons[ip], ", "))
 	}
 	return out
 }
 
-// sortRoutes orders advertised route prefixes numerically by address, then by
-// mask length, so 10.20.0.0/16 precedes 10.30.5.0/24 and 172.16.0.0/12. The
-// input is not mutated.
-func sortRoutes(routes []string) []string {
-	out := append([]string(nil), routes...)
-	sort.Slice(out, func(i, j int) bool {
-		ai, am := routeKey(out[i])
-		bi, bm := routeKey(out[j])
-		if ai != bi {
-			return ai < bi
+// sortRoutes orders advertised route prefixes (RIP IPv4, RIPng IPv6) numerically
+// by address, then by mask length, so 10.20.0.0/16 precedes 10.30.5.0/24 and
+// 172.16.0.0/12, and IPv4 precedes IPv6. The input is not mutated.
+func sortRoutes(routes []string) []string { return sortPrefixes(routes) }
+
+// sortPrefixes orders CIDR prefixes (the IPv6 ones from NDP, and the routes of
+// RIP and RIPng, IPv4 before IPv6) by address, then by mask length. A value
+// that is not a prefix goes last, in text order. The input is not mutated.
+func sortPrefixes(prefixes []string) []string {
+	out := append([]string(nil), prefixes...)
+	sort.SliceStable(out, func(i, j int) bool {
+		pi, erri := netip.ParsePrefix(out[i])
+		pj, errj := netip.ParsePrefix(out[j])
+		switch {
+		case erri != nil || errj != nil:
+			return erri == nil && errj != nil
+		case pi.Addr() != pj.Addr():
+			return pi.Addr().Less(pj.Addr())
 		}
-		return am < bm
+		return pi.Bits() < pj.Bits()
 	})
 	return out
-}
-
-// routeKey returns the numeric address and prefix length of a route string.
-func routeKey(prefix string) (uint32, int) {
-	ip, plen := prefix, 0
-	if slash := strings.LastIndexByte(prefix, '/'); slash >= 0 {
-		ip = prefix[:slash]
-		plen, _ = strconv.Atoi(prefix[slash+1:])
-	}
-	var addr uint32
-	if v4 := net.ParseIP(ip).To4(); v4 != nil {
-		addr = binary.BigEndian.Uint32(v4)
-	}
-	return addr, plen
 }
 
 // factValues returns the values of the facts of a given kind, in input order
@@ -1082,18 +1094,21 @@ func group(w io.Writer, title string, hs []model.Host) {
 // (JSON) report: the host graph plus the network-wide intel that the text
 // summary surfaces — infrastructure, queried-but-unseen names and IP conflicts.
 type Inventory struct {
-	Meta            *Meta              `json:"meta,omitempty"`
-	Hosts           []model.Host       `json:"hosts"`
-	Gateways        []string           `json:"gateways,omitempty"`
-	DNSServers      []string           `json:"dns_servers,omitempty"`
-	DHCPServers     []string           `json:"dhcp_servers,omitempty"`
-	Domains         []string           `json:"domains,omitempty"`
-	VLANs           []string           `json:"vlans,omitempty"`
-	VTPVLANs        []string           `json:"vtp_vlans,omitempty"`
-	VTPDomains      []string           `json:"vtp_domains,omitempty"`
-	STPRoots        []string           `json:"stp_roots,omitempty"`
-	MgmtIPs         []MgmtAddr         `json:"mgmt_ips,omitempty"`
-	Routes          []string           `json:"routes,omitempty"`
+	Meta        *Meta        `json:"meta,omitempty"`
+	Hosts       []model.Host `json:"hosts"`
+	Gateways    []string     `json:"gateways,omitempty"`
+	DNSServers  []string     `json:"dns_servers,omitempty"`
+	DHCPServers []string     `json:"dhcp_servers,omitempty"`
+	Domains     []string     `json:"domains,omitempty"`
+	VLANs       []string     `json:"vlans,omitempty"`
+	VTPVLANs    []string     `json:"vtp_vlans,omitempty"`
+	VTPDomains  []string     `json:"vtp_domains,omitempty"`
+	STPRoots    []string     `json:"stp_roots,omitempty"`
+	MgmtIPs     []MgmtAddr   `json:"mgmt_ips,omitempty"`
+	Routes      []string     `json:"routes,omitempty"`
+	// IPv6Prefixes are the on-link prefixes Router Advertisements announced
+	// (NDP, when the ROE enables ipv6_link_local), sorted by address.
+	IPv6Prefixes    []string           `json:"ipv6_prefixes,omitempty"`
 	QueriedUnseen   []UnseenName       `json:"queried_unseen,omitempty"`
 	SilentHosts     []string           `json:"silent_hosts,omitempty"`
 	Conflicts       []store.IPConflict `json:"conflicts,omitempty"`
@@ -1108,7 +1123,9 @@ type Inventory struct {
 	// new elements dropped because the cap was full (store.Store.Truncated):
 	// the oldest values were kept, so the inventory may miss later ones (a
 	// flood of forged gateways can hide the real one). Absent when nothing was
-	// dropped.
+	// dropped. "hosts" counts the new hosts refused at store.MaxHosts and
+	// "ip-macs" the new MACs of an IP not recorded at store.MaxMACsPerIP, and
+	// "conflict-ips" the new IPs not tracked for conflicts at store.MaxConflictIPs.
 	Truncated map[string]int `json:"truncated,omitempty"`
 	// OutOfScope counts, per field ("source", "gateway", "hostname",
 	// "summary", …), the removals the sensor's ROE filter made during this
@@ -1127,6 +1144,10 @@ type Meta struct {
 	Engagement string    `json:"engagement,omitempty"`
 	Operator   string    `json:"operator,omitempty"`
 	Generated  time.Time `json:"generated_at,omitempty"`
+	// IPv6LinkLocal is the ROE's ipv6_link_local: whether IPv6 link-local
+	// addresses were in scope (and the NDP parser ran). Always written, true
+	// or false, so a report shows the scope it was produced under.
+	IPv6LinkLocal bool `json:"ipv6_link_local"`
 }
 
 // BuildInventory assembles an Inventory from a store snapshot. queriers maps
@@ -1153,6 +1174,10 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 	// gateway may be missing from them, so nothing is downgraded.
 	infraTruncated := trunc["facts:gateway"] > 0 || trunc["facts:dns"] > 0 ||
 		trunc["facts:dhcp-server"] > 0 || trunc["facts:mgmt-ip"] > 0 || trunc["vrrp-pairs"] > 0
+	// A conflict whose IP hit the MAC cap lists only the first MACs seen, and one
+	// past the IP cap may be missing altogether: windows are incomplete, so
+	// nothing is called a reuse over time (fail-closed, for every conflict).
+	infraTruncated = infraTruncated || trunc["ip-macs"] > 0 || trunc["conflict-ips"] > 0
 	out := make([]store.IPConflict, 0, len(conflicts))
 	for _, c := range conflicts {
 		cc := c
@@ -1177,6 +1202,7 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		STPRoots:        factValues(facts, "stp-root"),
 		MgmtIPs:         mgmtAddrs(factValues(facts, "mgmt-ip")),
 		Routes:          sortRoutes(factValues(facts, "route")),
+		IPv6Prefixes:    sortPrefixes(factValues(facts, "ipv6-prefix")),
 		QueriedUnseen:   unresolvedNames(hosts, queriers),
 		SilentHosts:     sortIPs(silentHosts(hosts, wantedIPs)),
 		Conflicts:       out,
@@ -1330,9 +1356,10 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
 
 	p("# Passive network inventory\n\n")
-	if m := inv.Meta; m != nil && (m.Engagement != "" || m.Operator != "" || m.Tool != "" || !m.Generated.IsZero()) {
-		p("_%s · engagement %s · operator %s · generated %s_\n\n",
-			dashIfEmpty(mdText(m.Tool)), dashIfEmpty(mdText(m.Engagement)), dashIfEmpty(mdText(m.Operator)), m.Generated.UTC().Format(time.RFC3339))
+	if m := inv.Meta; m != nil && (m.Engagement != "" || m.Operator != "" || m.Tool != "" || !m.Generated.IsZero() || m.IPv6LinkLocal) {
+		p("_%s · engagement %s · operator %s · generated %s · IPv6 link-local in scope: %s_\n\n",
+			dashIfEmpty(mdText(m.Tool)), dashIfEmpty(mdText(m.Engagement)), dashIfEmpty(mdText(m.Operator)), m.Generated.UTC().Format(time.RFC3339),
+			yesNo(m.IPv6LinkLocal))
 	}
 	p("%d host(s) observed, without transmitting.\n", len(inv.Hosts))
 	if from, to, ok := captureWindow(inv.Hosts); ok {
@@ -1373,7 +1400,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("\n")
 
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
-	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.MgmtIPs) > 0 || len(inv.Routes) > 0 {
+	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.MgmtIPs) > 0 || len(inv.Routes) > 0 || len(inv.IPv6Prefixes) > 0 {
 		p("## Infrastructure\n\n")
 		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv, mdText, mdText))
 		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv, mdText, mdText))
@@ -1404,6 +1431,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 			mdList(w, "Management IPs (CDP/LLDP)", labels)
 		}
 		mdList(w, "Advertised routes", mdTexts(inv.Routes))
+		mdList(w, "Advertised IPv6 prefixes (NDP)", mdTexts(inv.IPv6Prefixes))
 		p("\n")
 	}
 
@@ -1439,7 +1467,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 	// inject routes into the segment, so these belong next to the conflicts.
 	if len(inv.WeakRoutingAuth) > 0 {
 		p("## Weak routing authentication\n\n")
-		p("Routers whose OSPF/EIGRP/RIP authentication is absent or cleartext\n")
+		p("Routers whose OSPF/EIGRP/RIP/RIPng authentication is absent or cleartext\n")
 		p("(`none`/`simple`), so an attacker can inject routes into the segment:\n\n")
 		for _, a := range inv.WeakRoutingAuth {
 			p("- %s %s\n", mdCode(a.IP), mdCode(a.Service))
@@ -1657,4 +1685,12 @@ func csvSafe(s string) string {
 		return "'" + s
 	}
 	return s
+}
+
+// yesNo renders a boolean for a human reader.
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
 }

@@ -3,7 +3,6 @@ package protocols
 import (
 	"net"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -22,7 +21,7 @@ func (VRRP) Protocol() model.Protocol { return model.ProtoVRRP }
 
 // Parse implements sensor.Parser.
 func (VRRP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 	l := pkt.Layer(layers.LayerTypeVRRP)
 	if l == nil {
 		return nil, false

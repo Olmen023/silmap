@@ -4,7 +4,6 @@ import (
 	"net"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -21,7 +20,7 @@ func (MDNS) Protocol() model.Protocol { return model.ProtoMDNS }
 
 // Parse implements sensor.Parser.
 func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {
@@ -31,7 +30,7 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 5353 && u.DstPort != 5353 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 
@@ -227,7 +226,7 @@ func serviceLabel(name string) string {
 	// sender, and a free-form one such as "ospf-x/auth-none" would otherwise
 	// pass for a label another parser builds. A valid name cannot contain "/",
 	// so it can never take the "<proto>-…/auth-…" or "dtp-<mode>/<oper>" shape
-	// of the OSPF/EIGRP/RIP/DTP labels the report turns into findings; a name
+	// of the OSPF/EIGRP/RIP/RIPng/DTP labels the report turns into findings; a name
 	// such as "ospf-x" or "dtp-y" is therefore kept as an ordinary service.
 	for _, proto := range []string{"._tcp", "._udp"} {
 		if k := strings.Index(s, proto); k > 0 {

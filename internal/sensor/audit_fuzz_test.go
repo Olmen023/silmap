@@ -100,7 +100,7 @@ func FuzzAuditLog(f *testing.F) {
 	// Past bufio.Scanner's default 64 KiB token, the limit around a reader
 	// of the log; audit.go itself has no size threshold.
 	long := strings.Repeat("A", 64<<10+1)
-	f.Add("ACME", "hugo", "eth0", "deadline", uint64(1), uint64(2), uint64(3), 4, 5, 30, false)
+	f.Add("ACME", "analyst", "eth0", "deadline", uint64(1), uint64(2), uint64(3), 4, 5, 30, false)
 	f.Add("a\nb", "c\rd", "e\r\nf", "g\n{\"event\":\"forged\"}", uint64(0), uint64(0), uint64(0), 0, 0, 1, false)
 	f.Add("x y", "x y", "\u0085", "  ", uint64(1<<63), uint64(1<<64-1), uint64(1<<53+1), -1, -1, 1, true)
 	f.Add("bad\xff\xfe", "\xc3\x28", "\xed\xa0\x80", "\xf0\x28\x8c\x28", uint64(1), uint64(1), uint64(1), 1, 1, 1, true)
@@ -121,7 +121,7 @@ func FuzzAuditLog(f *testing.F) {
 			doc, err := json.Marshal(map[string]any{
 				"engagement": eng, "operator": op, "interfaces": []string{iface},
 				"in_scope_cidrs": []string{"10.0.0.0/24"}, "max_capture_minutes": mins,
-				"expires_at": expires.Format(time.RFC3339),
+				"expires_at": expires.Format(time.RFC3339), "ipv6_link_local": mins%2 == 0,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -137,6 +137,7 @@ func FuzzAuditLog(f *testing.F) {
 			r = &roe.ROE{
 				Engagement: eng, Operator: op, Interfaces: []string{iface, op},
 				InScopeCIDRs: []string{eng, iface}, MaxCaptureMinutes: mins, ExpiresAt: expires,
+				IPv6LinkLocal: mins%2 == 0,
 			}
 		}
 
@@ -186,7 +187,10 @@ func FuzzAuditLog(f *testing.F) {
 		}
 		for _, i := range []int{0, 4} {
 			s := recs[i]
-			auditKeys(t, s, "event", "engagement", "operator", "interfaces", "in_scope_cidrs", "max_capture_minutes", "expires_at")
+			auditKeys(t, s, "event", "engagement", "operator", "interfaces", "in_scope_cidrs", "max_capture_minutes", "expires_at", "ipv6_link_local")
+			if s["ipv6_link_local"] != r.IPv6LinkLocal {
+				t.Fatalf("ipv6_link_local = %v, want %v", s["ipv6_link_local"], r.IPv6LinkLocal)
+			}
 			if s["engagement"] != auditWant(r.Engagement) || s["operator"] != auditWant(r.Operator) {
 				t.Fatalf("session_start strings changed: %v", s)
 			}

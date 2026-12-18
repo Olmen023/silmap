@@ -3,7 +3,6 @@ package protocols
 import (
 	"net"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/fingerprint"
@@ -23,7 +22,7 @@ func (HSRP) Protocol() model.Protocol { return model.ProtoHSRP }
 
 // Parse implements sensor.Parser.
 func (HSRP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {
@@ -34,6 +33,11 @@ func (HSRP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 	if tunnelled(pkt) {
+		return nil, false
+	}
+	// HSRP v1/v2 on UDP 1985 exist only over IPv4 (HSRP for IPv6 is UDP 2029).
+	// Over IPv6 a virtual-MAC frame would take the payload VIP as SrcIP.
+	if pkt.Layer(layers.LayerTypeIPv4) == nil {
 		return nil, false
 	}
 	p := u.Payload

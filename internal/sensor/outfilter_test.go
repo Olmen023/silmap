@@ -78,17 +78,39 @@ func TestFilterReportHosts(t *testing.T) {
 	}
 }
 
-// TestFilterReportHostAtIPCap: a host whose IP list is at the store's cap may
-// have dropped an out-of-scope address unseen, so it goes even though every
-// stored IP is in scope.
+// TestFilterReportHostAtIPCap: a host whose IP list is full is kept, with its
+// data and its in-scope addresses: the store refuses a new address of a full
+// host together with everything its event carried, so the data of the host all
+// comes from addresses it records, which the scope check covers.
 func TestFilterReportHostAtIPCap(t *testing.T) {
+	var ips []string
+	for i := 1; i <= store.MaxPerHost; i++ {
+		ips = append(ips, "10.0.0."+strconv.Itoa(i))
+	}
+	full := model.Host{IP: ips[0], IPs: ips, MAC: "aa:aa:aa:aa:aa:09", Hostnames: []string{"busy"}, Services: []string{"ssh"}}
+	under := model.Host{IP: ips[0], IPs: ips[:store.MaxPerHost-1], MAC: "aa:aa:aa:aa:aa:0a"}
+	out, removed := FilterReport(loadTestROE(t), ReportData{Hosts: []model.Host{full, under}})
+	if len(out.Hosts) != 2 || removed["host"] != 0 {
+		t.Fatalf("hosts = %+v, removed %v; want both kept", out.Hosts, removed)
+	}
+	if got := out.Hosts[0]; got.MAC != full.MAC || len(got.IPs) != store.MaxPerHost ||
+		!reflect.DeepEqual(got.Hostnames, []string{"busy"}) || !reflect.DeepEqual(got.Services, []string{"ssh"}) {
+		t.Errorf("full host = %+v, want it whole", got)
+	}
+}
+
+// TestFilterReportLegacyHostAtIPCap: for hosts read from a database written
+// before the store refused a full host's new address whole, a full IP list may
+// have dropped an out-of-scope address whose data the host kept: such a host
+// is dropped, counted, while one under the cap is kept.
+func TestFilterReportLegacyHostAtIPCap(t *testing.T) {
 	var ips []string
 	for i := 1; i <= store.MaxPerHost; i++ {
 		ips = append(ips, "10.0.0."+strconv.Itoa(i))
 	}
 	full := model.Host{IP: ips[0], IPs: ips, MAC: "aa:aa:aa:aa:aa:09", Hostnames: []string{"busy"}}
 	under := model.Host{IP: ips[0], IPs: ips[:store.MaxPerHost-1], MAC: "aa:aa:aa:aa:aa:0a"}
-	out, removed := FilterReport(loadTestROE(t), ReportData{Hosts: []model.Host{full, under}})
+	out, removed := FilterReport(loadTestROE(t), ReportData{Hosts: []model.Host{full, under}, LegacyHostIPs: true})
 	if len(out.Hosts) != 1 || out.Hosts[0].MAC != under.MAC || removed["host"] != 1 {
 		t.Errorf("hosts = %+v, removed %v; want only the host under the cap kept", out.Hosts, removed)
 	}

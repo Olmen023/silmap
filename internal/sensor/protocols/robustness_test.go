@@ -28,9 +28,7 @@ func TestSafeDecodeRecovers(t *testing.T) {
 	}
 }
 
-func allParsers() []sensor.Parser {
-	return []sensor.Parser{ARP{}, MDNS{}, LLMNR{}, NBTNS{}, DHCP{}, Browser{}, SSDP{}, WSD{}, LLDP{}, CDP{}, HSRP{}, VRRP{}, STP{}, OSPF{}, EIGRP{}, MNDP{}, RIP{}, DTP{}, VTP{}}
-}
+func allParsers() []sensor.Parser { return Default(true) }
 
 // TestParsersDoNotPanicOnMalformedInput feeds truncated and garbage frames to
 // every parser. Parsers process untrusted network data, so they must never
@@ -64,7 +62,8 @@ func TestParsersDoNotPanicOnMalformedInput(t *testing.T) {
 
 // FuzzParsers runs every parser over arbitrary bytes. In a normal `go test`
 // run it exercises the seed corpus; with `go test -fuzz=FuzzParsers` it
-// actively searches for a panic.
+// actively searches for a panic or for a parser that writes to the frame
+// buffer (which the NoCopy decode forbids, see sensor.decodeOpts).
 func FuzzParsers(f *testing.F) {
 	f.Add([]byte{})
 	f.Add(make([]byte, 64))
@@ -77,8 +76,6 @@ func FuzzParsers(f *testing.F) {
 		}
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		for _, p := range allParsers() {
-			p.Parse(sensor.Frame{Iface: "eth0", Data: data})
-		}
+		checkNoMutation(t, "fuzz input", data)
 	})
 }

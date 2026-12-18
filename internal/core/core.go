@@ -2,6 +2,7 @@
 package core
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 
@@ -65,6 +66,7 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		e.Service = cleanText(e.Service)
 		e.Device = cleanText(e.Device)
 		e.Domain = cleanText(e.Domain)
+		e.NetDomain = cleanText(e.NetDomain)
 		e.Query = cleanText(e.Query)
 		e.OSHint = cleanText(e.OSHint)
 		e.STPRoot = cleanText(e.STPRoot)
@@ -114,15 +116,45 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		if v := mgmtFact(e.MgmtIP, e.Hostname); v != "" {
 			_ = c.store.AddNetFact("mgmt-ip", v)
 		}
-		// Advertised routes (RIP) are network-wide too: the subnets a router
+		// Advertised routes (RIP, RIPng) are network-wide too: the subnets a router
 		// says are reachable beyond this segment.
 		for _, r := range e.Routes {
 			_ = c.store.AddNetFact("route", cleanText(r))
 		}
+		// Advertised IPv6 on-link prefixes (NDP Router Advertisement), likewise
+		// network-wide. The report renders this fact kind in a later commit.
+		for _, p := range e.Prefixes {
+			_ = c.store.AddNetFact("ipv6-prefix", cleanText(p))
+		}
 		if e.SrcIP == "" && e.SrcMAC == "" {
 			continue
 		}
+		// Wanted names and IPs hang on the querier IP and the target, not on a
+		// host record, and the report scopes them on their own: a refused host
+		// address must not let a flood erase them.
+		if e.Query != "" {
+			_ = c.store.AddWantedName(e.SrcIP, e.Query)
+		}
+		if e.WantedIP != "" {
+			_ = c.store.AddWantedIP(e.WantedIP)
+		}
 		id, err := c.store.UpsertHost(e.SrcIP, e.SrcMAC, e.Iface, e.Timestamp)
+		if errors.Is(err, store.ErrHostsFull) {
+			// The store already holds store.MaxHosts hosts and this event came
+			// from a new one: all its host data is skipped, like the full-list
+			// case below. The network-wide facts and wanted names above were
+			// already recorded, and the hosts already known keep updating.
+			continue
+		}
+		if errors.Is(err, store.ErrHostIPsFull) {
+			// The host's address list is full and this event came from a new
+			// address: the host data it carries (source, names, services, OS,
+			// device, domain, vendor) was learnt at an address the host does
+			// not record, so none of it is kept. The network-wide facts and
+			// wanted names above were already recorded. Not an error: the
+			// capture goes on.
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -176,12 +208,6 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 			// vendor is hidden. Surface that rather than leaving the vendor
 			// blank, which would read the same as a merely-unknown OUI.
 			_ = c.store.SetVendor(id, fingerprint.LocallyAdministered)
-		}
-		if e.Query != "" {
-			_ = c.store.AddWantedName(e.SrcIP, e.Query)
-		}
-		if e.WantedIP != "" {
-			_ = c.store.AddWantedIP(e.WantedIP)
 		}
 	}
 	return nil

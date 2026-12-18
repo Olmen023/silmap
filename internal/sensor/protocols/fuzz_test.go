@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/netip"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -51,6 +53,10 @@ func fuzzCases(tb testing.TB) []fuzzCase {
 		{name: "rip", parser: RIP{}, seeds: ripSeeds(tb)},
 		{name: "dtp", parser: DTP{}, seeds: dtpSeeds(tb)},
 		{name: "vtp", parser: VTP{}, seeds: vtpSeeds(tb)},
+		{name: "ndp", parser: NDP{}, seeds: ndpSeeds(tb)},
+		{name: "dhcpv6", parser: DHCPv6{}, seeds: d6Seeds(tb)},
+		{name: "ripng", parser: RIPng{}, seeds: ripngSeeds(tb)},
+		{name: "mld", parser: MLD{}, seeds: mldSeeds(tb)},
 	}
 }
 
@@ -620,9 +626,9 @@ func layerEnd(data []byte, lt gopacket.LayerType) int {
 
 // routingShape reports whether a Service label has the exact form the report
 // turns into a routing-authentication finding ("ospf-area-<ipv4>/auth-<a>",
-// "eigrp-as-<n>/auth-<a>", "rip-v<n>/auth-<a>"). Services are pooled per
-// host whatever protocol reported them, so only OSPF, EIGRP and RIP may emit
-// one (see report.routingService).
+// "eigrp-as-<n>/auth-<a>", "rip-v<n>/auth-<a>", "ripng/auth-<a>"). Services
+// are pooled per host whatever protocol reported them, so only OSPF, EIGRP,
+// RIP and RIPng may emit one (see report.routingService).
 func routingShape(svc string) bool {
 	head, auth, ok := strings.Cut(svc, "/auth-")
 	if !ok {
@@ -633,7 +639,7 @@ func routingShape(svc string) bool {
 	default:
 		return false
 	}
-	return strings.HasPrefix(head, "ospf-area-") || strings.HasPrefix(head, "eigrp-as-") || strings.HasPrefix(head, "rip-v")
+	return strings.HasPrefix(head, "ospf-area-") || strings.HasPrefix(head, "eigrp-as-") || strings.HasPrefix(head, "rip-v") || (head == "ripng" && auth == "none")
 }
 
 // checkEventCommon asserts what every parser guarantees on a matched frame,
@@ -676,6 +682,9 @@ func checkEventCommon(t *testing.T, name string, p sensor.Parser, data []byte, e
 		}
 	}
 	for _, v := range ev.Routes {
+		if name == "ripng" {
+			continue // IPv6 prefixes, checked by propRIPng
+		}
 		if !isCanonicalPrefix(v) {
 			t.Errorf("%s: route %q is not a canonical IPv4 prefix", name, v)
 		}
@@ -712,19 +721,20 @@ func checkEventCommon(t *testing.T, name string, p sensor.Parser, data []byte, e
 	owner("VLANs", len(ev.VLANs) > 0, "vtp")
 	owner("VTPDomain", ev.VTPDomain != "", "vtp")
 	owner("VTPUpdater", ev.VTPUpdater != "", "vtp")
-	owner("Routers", len(ev.Routers) > 0, "hsrp", "vrrp", "dhcp")
-	owner("Routes", len(ev.Routes) > 0, "rip")
-	owner("Resolvers", len(ev.Resolvers) > 0, "dhcp")
-	owner("NetDomain", ev.NetDomain != "", "dhcp")
+	owner("Routers", len(ev.Routers) > 0, "hsrp", "vrrp", "dhcp", "ndp")
+	owner("Routes", len(ev.Routes) > 0, "rip", "ripng")
+	owner("Resolvers", len(ev.Resolvers) > 0, "dhcp", "ndp", "dhcpv6")
+	owner("NetDomain", ev.NetDomain != "", "dhcp", "ndp", "dhcpv6")
 	owner("DHCPServer", ev.DHCPServer != "", "dhcp")
 	owner("STPRoot", ev.STPRoot != "", "stp")
 	owner("MgmtIP", ev.MgmtIP != "", "cdp", "lldp")
-	owner("WantedIP", ev.WantedIP != "", "arp")
+	owner("WantedIP", ev.WantedIP != "", "arp", "ndp")
+	owner("Prefixes", len(ev.Prefixes) > 0, "ndp")
 	owner("Query", ev.Query != "", "llmnr", "nbtns", "mdns")
 	owner("Domain", ev.Domain != "", "nbtns", "browser")
 	// A routing or DTP service label drives a finding: no other protocol may
 	// emit that shape.
-	if routingShape(ev.Service) && name != "ospf" && name != "eigrp" && name != "rip" {
+	if routingShape(ev.Service) && name != "ospf" && name != "eigrp" && name != "rip" && name != "ripng" {
 		t.Errorf("%s: Service %q has the shape of a routing-authentication label", name, ev.Service)
 	}
 	if dtpLabelRe.MatchString(ev.Service) && name != "dtp" {
@@ -794,6 +804,10 @@ var fuzzProps = map[string]func(t *testing.T, data []byte, ev *model.Event){
 	"rip":     propRIP,
 	"dtp":     propDTP,
 	"vtp":     propVTP,
+	"ndp":     propNDP,
+	"dhcpv6":  propDHCPv6,
+	"ripng":   propRIPng,
+	"mld":     propMLD,
 }
 
 // arpName reports whether name lies under the ".arpa" reverse-mapping tree.
@@ -971,11 +985,15 @@ func propDHCP(t *testing.T, data []byte, ev *model.Event) {
 	}
 	// An address from yiaddr (the client has none of its own) comes only from
 	// a server reply, and never from an OFFER the client may still decline.
-	if ev.SrcIP != "" && d.ClientIP.IsUnspecified() && (d.Operation != layers.DHCPOpReply || code == 2) {
+	if ev.SrcIP != "" && !dhcpHostAddr(d.ClientIP) && (d.Operation != layers.DHCPOpReply || code == 2) {
 		t.Errorf("dhcp: SrcIP %q from yiaddr of op=%v type=%d", ev.SrcIP, d.Operation, code)
 	}
 	if ev.SrcIP == "" && ev.SrcMAC == "" {
 		t.Errorf("dhcp: event without a MAC or an IP")
+	}
+	// An event never comes from a frame the relay rule drops.
+	if dhcpRelayDropped(&d, udpDstPort(data)) {
+		t.Errorf("dhcp: event from a relayed message (giaddr %v)", d.RelayAgentIP)
 	}
 }
 func propBrowser(t *testing.T, data []byte, ev *model.Event) {
@@ -1297,6 +1315,118 @@ func propRIP(t *testing.T, data []byte, ev *model.Event) {
 	}
 }
 
+// ndpMessage returns the IPv6 header and the ICMPv6 message of data as the
+// NDP parser reads them, or ok=false.
+func ndpMessage(data []byte) (ip6 *layers.IPv6, msg []byte, ok bool) {
+	return icmp6Message(decodeFrame(data))
+}
+
+func propNDP(t *testing.T, data []byte, ev *model.Event) {
+	ip6, msg, ok := ndpMessage(data)
+	if !ok || ip6.HopLimit != 255 || msg[1] != 0 || msg[0] < 133 || msg[0] > 137 {
+		t.Fatalf("ndp: event for a frame that is no NDP message (ok=%v)", ok)
+	}
+	typ, body := msg[0], msg[4:]
+	isV6 := func(v string) bool { return strings.Contains(v, ":") && net.ParseIP(v) != nil }
+	if ev.SrcIP != "" && !isV6(ev.SrcIP) {
+		t.Errorf("ndp: SrcIP = %q is not an IPv6 address", ev.SrcIP)
+	}
+	if ev.WantedIP != "" {
+		if typ != 135 || !isV6(ev.WantedIP) || ev.WantedIP == ev.SrcIP {
+			t.Errorf("ndp: WantedIP %q from a type-%d message (SrcIP %q)", ev.WantedIP, typ, ev.SrcIP)
+		}
+	}
+	if !strings.HasPrefix(ev.Summary, "ndp ") {
+		t.Errorf("ndp: Summary = %q", ev.Summary)
+	}
+	if ev.Role != "" && ev.Role != "network-device" {
+		t.Errorf("ndp: Role = %q", ev.Role)
+	}
+	// The sender's MAC is the Ethernet source.
+	if eth := decodeFrame(data).Layer(layers.LayerTypeEthernet); eth == nil || ev.SrcMAC != eth.(*layers.Ethernet).SrcMAC.String() {
+		t.Errorf("ndp: SrcMAC = %q is not the Ethernet source", ev.SrcMAC)
+	}
+	// Only a Router Advertisement carries network-wide facts.
+	if typ != 134 && (len(ev.Routers) > 0 || len(ev.Prefixes) > 0 || len(ev.Resolvers) > 0 || ev.NetDomain != "" || ev.Service != "") {
+		t.Errorf("ndp: type %d carries router advertisement facts: %+v", typ, ev)
+	}
+	// An unspecified source (RS, DAD) is no host; any other event from it is
+	// about a target address only in DAD.
+	if ip6.SrcIP.IsUnspecified() && typ != 135 && ev.SrcIP != "" {
+		t.Errorf("ndp: type %d from :: attributed to %q", typ, ev.SrcIP)
+	}
+	switch typ {
+	case 134:
+		if len(body) < 12 {
+			t.Fatalf("ndp: RA event for a %d-byte body", len(body))
+		}
+		if ev.Role != "network-device" || ev.SrcIP != ip6.SrcIP.String() {
+			t.Errorf("ndp: RA Role %q SrcIP %q, want the sender as a network device", ev.Role, ev.SrcIP)
+		}
+		want := "ndp-ra"
+		if body[1]&0x80 != 0 {
+			want += "/managed"
+		}
+		if body[1]&0x40 != 0 {
+			want += "/other"
+		}
+		if ev.Service != want {
+			t.Errorf("ndp: RA Service = %q, want %q", ev.Service, want)
+		}
+		// A router (lifetime > 0) is only ever the IPv6 source.
+		if lifetime := int(body[2])<<8 | int(body[3]); lifetime > 0 {
+			if !reflect.DeepEqual(ev.Routers, []string{ip6.SrcIP.String()}) {
+				t.Errorf("ndp: RA lifetime %d, Routers = %v, want the IPv6 source", lifetime, ev.Routers)
+			}
+		} else if len(ev.Routers) != 0 {
+			t.Errorf("ndp: RA lifetime 0 names routers %v", ev.Routers)
+		}
+		if len(ev.Prefixes) > 16 || len(ev.Resolvers) > 8 {
+			t.Errorf("ndp: %d prefixes, %d resolvers (maximum 16 and 8)", len(ev.Prefixes), len(ev.Resolvers))
+		}
+		seen := map[string]bool{}
+		for _, p := range ev.Prefixes {
+			ip, n, err := net.ParseCIDR(p)
+			ones, _ := n.Mask.Size()
+			if err != nil || !strings.Contains(p, ":") || ip.Equal(net.IPv6zero) && ones == 0 || !ip.Equal(n.IP) || n.String() != p || ones < 1 || seen[p] {
+				t.Errorf("ndp: prefix %q is not a distinct canonical IPv6 prefix of length 1..128", p)
+			}
+			seen[p] = true
+		}
+		for _, r := range ev.Resolvers {
+			if !isV6(r) {
+				t.Errorf("ndp: resolver %q is not an IPv6 address", r)
+			}
+		}
+		if len(ev.NetDomain) > 255 || ev.NetDomain != strings.TrimSpace(ev.NetDomain) {
+			t.Errorf("ndp: NetDomain = %q", ev.NetDomain)
+		}
+		for _, c := range []byte(ev.NetDomain) {
+			if c < 0x20 || c > 0x7e {
+				t.Errorf("ndp: NetDomain = %q holds a non-printable byte", ev.NetDomain)
+				break
+			}
+		}
+	case 136:
+		// The advertised target only becomes the host when the sender is that
+		// host; otherwise the host is the IPv6 source.
+		if ev.SrcIP != ip6.SrcIP.String() && (len(body) < 20 || ev.SrcIP != net.IP(body[4:20]).String()) {
+			t.Errorf("ndp: NA SrcIP = %q is neither the source nor the target", ev.SrcIP)
+		}
+		if (body[0]&0x80 != 0) != (ev.Role == "network-device") {
+			t.Errorf("ndp: NA flags %#02x with Role %q", body[0], ev.Role)
+		}
+	case 137:
+		if ev.Role != "network-device" || ev.SrcIP != ip6.SrcIP.String() {
+			t.Errorf("ndp: Redirect Role %q SrcIP %q", ev.Role, ev.SrcIP)
+		}
+	default:
+		if ev.Role != "" {
+			t.Errorf("ndp: type %d has Role %q", typ, ev.Role)
+		}
+	}
+}
+
 func propDTP(t *testing.T, data []byte, ev *model.Event) {
 	m := dtpLabelRe.FindStringSubmatch(ev.Service)
 	if m == nil {
@@ -1467,3 +1597,228 @@ func FuzzMNDP(f *testing.F)    { fuzzOne(f, "mndp") }
 func FuzzRIP(f *testing.F)     { fuzzOne(f, "rip") }
 func FuzzDTP(f *testing.F)     { fuzzOne(f, "dtp") }
 func FuzzVTP(f *testing.F)     { fuzzOne(f, "vtp") }
+func FuzzNDP(f *testing.F)     { fuzzOne(f, "ndp") }
+func FuzzDHCPv6(f *testing.F)  { fuzzOne(f, "dhcpv6") }
+func FuzzRIPng(f *testing.F)   { fuzzOne(f, "ripng") }
+func FuzzMLD(f *testing.F)     { fuzzOne(f, "mld") }
+
+// propDHCPv6 holds what every DHCPv6 event guarantees: it comes from a
+// client or a server message on the right ports; network facts only from a
+// server's Advertise or Reply; identity only from a client; and nothing is
+// derived from a DUID or an assigned address.
+func propDHCPv6(t *testing.T, data []byte, ev *model.Event) {
+	ip6, sport, dport, msg, ok := udp6(decodeFrame(data))
+	if !ok || len(msg) < 4 {
+		t.Fatalf("dhcpv6: event for a frame that is no DHCPv6 message (ok=%v)", ok)
+	}
+	fromClient := sport == 546 && dport == 547
+	if !fromClient && !(sport == 547 && dport == 546) {
+		t.Fatalf("dhcpv6: event for ports %d to %d", sport, dport)
+	}
+	typ := msg[0]
+	if fromClient != dhcp6FromClient(typ) || !fromClient && !dhcp6FromServer(typ) {
+		t.Errorf("dhcpv6: message type %d on ports %d to %d", typ, sport, dport)
+	}
+	if ip6.SrcIP.IsMulticast() || ip6.SrcIP.IsUnspecified() || ip6.SrcIP.IsLoopback() || ip6.SrcIP.To4() != nil {
+		t.Errorf("dhcpv6: event from source %v", ip6.SrcIP)
+	}
+	if ev.SrcIP != ip6.SrcIP.String() || !strings.Contains(ev.SrcIP, ":") {
+		t.Errorf("dhcpv6: SrcIP = %q, want the IPv6 source %v", ev.SrcIP, ip6.SrcIP)
+	}
+	if eth := decodeFrame(data).Layer(layers.LayerTypeEthernet); eth == nil || ev.SrcMAC != eth.(*layers.Ethernet).SrcMAC.String() {
+		t.Errorf("dhcpv6: SrcMAC = %q is not the Ethernet source", ev.SrcMAC)
+	}
+	if ev.Role != "" || ev.TTL != 0 || len(ev.Routers) > 0 || len(ev.Prefixes) > 0 || ev.WantedIP != "" {
+		t.Errorf("dhcpv6: event sets role, TTL or routing facts: %+v", ev)
+	}
+	// The Summary is a fixed name and a hex DUID: no address and no colon for
+	// the sensor's scrubber to read as one.
+	if !strings.HasPrefix(ev.Summary, "dhcpv6 ") || strings.ContainsAny(ev.Summary, ":.") {
+		t.Errorf("dhcpv6: Summary = %q", ev.Summary)
+	}
+	printable := func(field, v string, max int) {
+		if len(v) > max || v != strings.TrimSpace(v) {
+			t.Errorf("dhcpv6: %s = %q (maximum %d bytes, trimmed)", field, v, max)
+		}
+		for _, c := range []byte(v) {
+			if c < 0x20 || c > 0x7e {
+				t.Errorf("dhcpv6: %s = %q holds a non-printable byte", field, v)
+				break
+			}
+		}
+	}
+	printable("Hostname", ev.Hostname, 255)
+	printable("OSHint", ev.OSHint, 64)
+	printable("NetDomain", ev.NetDomain, 255)
+	if strings.ContainsAny(ev.Hostname, " ") || strings.HasPrefix(ev.Hostname, ".") || strings.HasSuffix(ev.Hostname, ".") || strings.Contains(ev.Hostname, "..") {
+		t.Errorf("dhcpv6: Hostname = %q is not a dotted list of labels", ev.Hostname)
+	}
+	if ev.Domain != "" || ev.DHCPServer != "" {
+		t.Errorf("dhcpv6: sets Domain %q or DHCPServer %q", ev.Domain, ev.DHCPServer)
+	}
+	if fromClient {
+		if len(ev.Resolvers) > 0 || ev.NetDomain != "" || ev.Service != "" {
+			t.Errorf("dhcpv6: a client message sets network facts: %+v", ev)
+		}
+		return
+	}
+	if ev.Hostname != "" || ev.OSHint != "" {
+		t.Errorf("dhcpv6: a server message sets client identity: %+v", ev)
+	}
+	if typ == 10 {
+		if ev.Service != "" || len(ev.Resolvers) > 0 || ev.NetDomain != "" {
+			t.Errorf("dhcpv6: a Reconfigure sets more than the summary: %+v", ev)
+		}
+		return
+	}
+	if ev.Service != "dhcpv6-server-or-relay" {
+		t.Errorf("dhcpv6: server Service %q, want dhcpv6-server-or-relay", ev.Service)
+	}
+	if len(ev.Resolvers) > 8 {
+		t.Errorf("dhcpv6: %d resolvers (maximum 8)", len(ev.Resolvers))
+	}
+	for _, r := range ev.Resolvers {
+		ip := net.ParseIP(r)
+		if ip == nil || !strings.Contains(r, ":") || ip.IsMulticast() || ip.IsLoopback() || ip.IsUnspecified() || ip.To4() != nil {
+			t.Errorf("dhcpv6: resolver %q is not a host IPv6 address", r)
+		}
+	}
+}
+
+// propRIPng holds what every RIPng event guarantees: it comes from a response
+// sent from a link-local unicast address with hop limit 255, UDP 521 to 521;
+// the routes are distinct canonical IPv6 prefixes, sorted by address then
+// length, none of them the default, loopback, multicast, link-local or
+// IPv4-mapped; and the event carries nothing else (no count in the Summary,
+// since the sensor drops out-of-scope routes later).
+func propRIPng(t *testing.T, data []byte, ev *model.Event) {
+	ip6, sport, dport, p, ok := udp6(decodeFrame(data))
+	if !ok || sport != 521 || dport != 521 || len(p) < 4 || p[0] != 2 || p[1] != 1 {
+		t.Fatalf("ripng: event for a frame that is no RIPng response (ok=%v, ports %d to %d)", ok, sport, dport)
+	}
+	if ip6.HopLimit != 255 || !ip6.SrcIP.IsLinkLocalUnicast() {
+		t.Errorf("ripng: event from %v with hop limit %d", ip6.SrcIP, ip6.HopLimit)
+	}
+	if ev.SrcIP != ip6.SrcIP.String() || !strings.Contains(ev.SrcIP, ":") {
+		t.Errorf("ripng: SrcIP = %q, want the IPv6 source %v", ev.SrcIP, ip6.SrcIP)
+	}
+	if eth := decodeFrame(data).Layer(layers.LayerTypeEthernet); eth == nil || ev.SrcMAC != eth.(*layers.Ethernet).SrcMAC.String() {
+		t.Errorf("ripng: SrcMAC = %q is not the Ethernet source", ev.SrcMAC)
+	}
+	if ev.Role != "network-device" || ev.Service != "ripng/auth-none" || ev.Summary != "ripng response" {
+		t.Errorf("ripng: Role %q Service %q Summary %q", ev.Role, ev.Service, ev.Summary)
+	}
+	if len(ev.Routers) > 0 || len(ev.Prefixes) > 0 || len(ev.Resolvers) > 0 || ev.WantedIP != "" || ev.DHCPServer != "" {
+		t.Errorf("ripng: event sets facts beyond its routes: %+v", ev)
+	}
+	if len(ev.Routes) > ripngMaxRTEs || len(ev.Routes) > (len(p)-4)/20 {
+		t.Errorf("ripng: %d routes from %d entries (maximum %d)", len(ev.Routes), (len(p)-4)/20, ripngMaxRTEs)
+	}
+	var prev netip.Prefix
+	for i, r := range ev.Routes {
+		pf, err := netip.ParsePrefix(r)
+		if err != nil || !pf.Addr().Is6() || pf.Addr().Is4In6() || pf.Masked() != pf || pf.String() != r ||
+			pf.Bits() < 1 || pf.Addr().IsUnspecified() || pf.Addr().IsLoopback() || pf.Addr().IsMulticast() ||
+			pf.Addr().IsLinkLocalUnicast() {
+			t.Errorf("ripng: route %q is not a canonical routable IPv6 prefix", r)
+			continue
+		}
+		if i > 0 && (pf.Addr().Less(prev.Addr()) || pf.Addr() == prev.Addr() && pf.Bits() <= prev.Bits()) {
+			t.Errorf("ripng: routes %v are not strictly sorted/unique", ev.Routes)
+			break
+		}
+		prev = pf
+	}
+}
+
+// propMLD holds what every MLD event guarantees: it comes from one of the four
+// MLD message types with code 0, hop limit 1, a link-local unicast source that
+// is no IPv4-mapped address and a Router Alert (value 0) in the Hop-by-Hop
+// header; the event names that sender and nothing else (no address of the
+// message, no TTL); only a Query sets a role, and the Service is the fixed
+// querier label or a sorted, distinct list of the well-known groups the
+// message really holds.
+func propMLD(t *testing.T, data []byte, ev *model.Event) {
+	pkt := decodeFrame(data)
+	ip6, msg, ok := icmp6Message(pkt)
+	if !ok || msg[1] != 0 || (msg[0] != 130 && msg[0] != 131 && msg[0] != 132 && msg[0] != 143) {
+		t.Fatalf("mld: event for a frame that is no MLD message (ok=%v)", ok)
+	}
+	typ := msg[0]
+	if ip6.HopLimit != 1 || !ip6.SrcIP.IsLinkLocalUnicast() || ip6.SrcIP.To4() != nil {
+		t.Errorf("mld: event from %v with hop limit %d", ip6.SrcIP, ip6.HopLimit)
+	}
+	alert := false
+	if ip6.HopByHop != nil {
+		for _, o := range ip6.HopByHop.Options {
+			alert = alert || o.OptionType == 5 && bytes.Equal(o.OptionData, []byte{0, 0})
+		}
+	}
+	if !alert {
+		t.Error("mld: event for a message without a Router Alert (value 0)")
+	}
+	if ev.SrcIP != ip6.SrcIP.String() || !strings.Contains(ev.SrcIP, ":") {
+		t.Errorf("mld: SrcIP = %q, want the IPv6 source %v", ev.SrcIP, ip6.SrcIP)
+	}
+	if eth := pkt.Layer(layers.LayerTypeEthernet); eth == nil || ev.SrcMAC != eth.(*layers.Ethernet).SrcMAC.String() {
+		t.Errorf("mld: SrcMAC = %q is not the Ethernet source", ev.SrcMAC)
+	}
+	// Nothing but the sender and the fixed labels: no address read from the
+	// message (group, sources), no TTL, no name.
+	rest := *ev
+	rest.Timestamp, rest.Protocol, rest.Iface = model.Event{}.Timestamp, "", ""
+	rest.SrcIP, rest.SrcMAC, rest.Role, rest.Service, rest.Summary = "", "", "", "", ""
+	if !reflect.DeepEqual(rest, model.Event{}) {
+		t.Errorf("mld: event sets more than the sender, role, service and summary: %+v", ev)
+	}
+	switch typ {
+	case 130:
+		wantSummary := "mldv2 query"
+		if len(msg) == 24 {
+			wantSummary = "mldv1 query"
+		}
+		if ev.Role != "network-device" || ev.Service != "mld-querier" || ev.Summary != wantSummary {
+			t.Errorf("mld: query Role %q Service %q Summary %q", ev.Role, ev.Service, ev.Summary)
+		}
+		return
+	case 131:
+		if ev.Summary != "mldv1 report" {
+			t.Errorf("mld: Summary = %q", ev.Summary)
+		}
+	case 132:
+		if ev.Summary != "mldv1 done" || ev.Service != "" {
+			t.Errorf("mld: done Summary %q Service %q", ev.Summary, ev.Service)
+		}
+	case 143:
+		if ev.Summary != "mldv2 report" {
+			t.Errorf("mld: Summary = %q", ev.Summary)
+		}
+	}
+	if ev.Role != "" {
+		t.Errorf("mld: a non-query sets Role %q", ev.Role)
+	}
+	if ev.Service == "" {
+		return
+	}
+	names, found := strings.CutPrefix(ev.Service, "mld-joined-")
+	if !found {
+		t.Fatalf("mld: Service = %q", ev.Service)
+	}
+	parts := strings.Split(names, "+")
+	if len(parts) > len(mldGroups) || !sort.StringsAreSorted(parts) {
+		t.Errorf("mld: Service %q is not a sorted list of groups", ev.Service)
+	}
+	for i, name := range parts {
+		if i > 0 && parts[i-1] == name {
+			t.Errorf("mld: Service %q repeats %q", ev.Service, name)
+		}
+		// Every name is a well-known group that the message really holds.
+		held := false
+		for g, n := range mldGroups {
+			held = held || n == name && bytes.Contains(msg, g[:])
+		}
+		if !held {
+			t.Errorf("mld: Service %q names %q, which the message does not hold", ev.Service, name)
+		}
+	}
+}

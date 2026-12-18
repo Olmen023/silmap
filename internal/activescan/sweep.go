@@ -42,6 +42,10 @@ var ErrBadSource = errors.New("activescan: invalid source address (need a 6-byte
 // (stopped). Test for it with errors.Is.
 var ErrROEExpired = errors.New("activescan: ROE expired")
 
+// errAuditFailed stops a sweep whose auditor reports a lost trail; the
+// auditor's own error (from the SweepStop that follows) is joined to it.
+var errAuditFailed = errors.New("activescan: audit log failed, sweep stopped")
+
 // CheckSource reports ErrBadSource unless mac is a 6-byte MAC and ip an IPv4
 // address — what an ARP request needs as its sender. Callers can run it
 // before announcing a sweep so a bad interface (a tun device with no MAC, an
@@ -61,10 +65,12 @@ type Sender interface {
 	Close() error
 }
 
-// Auditor records the sweep in the engagement's audit trail.
+// Auditor records the sweep in the engagement's audit trail. Both methods
+// report a failure to write the trail, so the sweep can fail closed: without
+// an audit record it must not send a probe.
 type Auditor interface {
-	SweepStart(engagement string, targets int)
-	SweepStop(sent int)
+	SweepStart(engagement string, targets int) error
+	SweepStop(sent int) error
 }
 
 // Options parameterizes a sweep. SrcMAC/SrcIP are the probing interface's own
@@ -188,7 +194,9 @@ func BuildARPRequest(srcMAC net.HardwareAddr, srcIP, dstIP net.IP) ([]byte, erro
 // is refused before anything is audited or sent, and expiry is re-checked
 // before every probe so a sweep that outlives the engagement stops (auditing
 // what it sent) instead of probing on. An invalid source address returns
-// ErrBadSource before the sweep is audited or anything is sent.
+// ErrBadSource before the sweep is audited or anything is sent. A failed audit
+// write is refused too: if SweepStart cannot be recorded the sweep sends
+// nothing, and a SweepStop error is joined into the returned error.
 func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit Auditor) (int, error) {
 	if r.Expired() {
 		return 0, fmt.Errorf("%w, sweep refused", ErrROEExpired)
@@ -205,23 +213,20 @@ func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit A
 	targets := Targets(r, opts.MaxTargets)
 	rand.Shuffle(len(targets), func(i, j int) { targets[i], targets[j] = targets[j], targets[i] })
 	if audit != nil {
-		audit.SweepStart(r.Engagement, len(targets))
+		if err := audit.SweepStart(r.Engagement, len(targets)); err != nil {
+			return 0, fmt.Errorf("audit log: %w, sweep refused", err)
+		}
 	}
 	sent := 0
 	for _, t := range targets {
 		select {
 		case <-ctx.Done():
-			if audit != nil {
-				audit.SweepStop(sent)
-			}
-			return sent, ctx.Err()
+			return sent, auditStop(audit, sent, ctx.Err())
 		default:
 		}
 		if r.Expired() {
-			if audit != nil {
-				audit.SweepStop(sent)
-			}
-			return sent, fmt.Errorf("%w, sweep stopped after %d probe(s)", ErrROEExpired, sent)
+			return sent, auditStop(audit, sent,
+				fmt.Errorf("%w, sweep stopped after %d probe(s)", ErrROEExpired, sent))
 		}
 		if !r.InScope(t) || t.Equal(opts.SrcIP) {
 			continue
@@ -230,26 +235,39 @@ func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit A
 		if err != nil {
 			continue
 		}
-		if err := sender.Send(frame); err != nil {
-			if audit != nil {
-				audit.SweepStop(sent)
+		// An auditor that can report a lost trail (the sensor's AuditLog) is
+		// checked right before each probe, so none goes out once the log has
+		// failed, without waiting for the caller to cancel ctx.
+		if f, ok := audit.(interface{ Failed() <-chan struct{} }); ok {
+			select {
+			case <-f.Failed():
+				return sent, auditStop(audit, sent, errAuditFailed)
+			default:
 			}
-			return sent, err
+		}
+		if err := sender.Send(frame); err != nil {
+			return sent, auditStop(audit, sent, err)
 		}
 		sent++
 		select {
 		case <-ctx.Done():
-			if audit != nil {
-				audit.SweepStop(sent)
-			}
-			return sent, ctx.Err()
+			return sent, auditStop(audit, sent, ctx.Err())
 		case <-time.After(opts.Delay):
 		}
 	}
+	return sent, auditStop(audit, sent, nil)
+}
+
+// auditStop records the sweep's end and joins a failed audit write into the
+// error being returned, so the sent count is preserved but the caller still
+// sees that the trail was lost. With a nil auditor it returns err unchanged.
+func auditStop(audit Auditor, sent int, err error) error {
 	if audit != nil {
-		audit.SweepStop(sent)
+		if serr := audit.SweepStop(sent); serr != nil {
+			return errors.Join(err, serr)
+		}
 	}
-	return sent, nil
+	return err
 }
 
 func cloneIP(ip net.IP) net.IP {

@@ -40,7 +40,7 @@ func TestAuditLogRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &roe.ROE{
-		Engagement: "ACME-2026", Operator: "hugo", Interfaces: []string{"eth0"},
+		Engagement: "ACME-2026", Operator: "analyst", Interfaces: []string{"eth0"},
 		InScopeCIDRs: []string{"10.0.0.0/24"}, MaxCaptureMinutes: 30,
 		ExpiresAt: time.Date(2099, 12, 31, 23, 59, 59, 0, time.UTC),
 	}
@@ -61,7 +61,7 @@ func TestAuditLogRecords(t *testing.T) {
 			t.Errorf("record %d has no string timestamp: %+v", i, rec)
 		}
 	}
-	if recs[0]["event"] != "session_start" || recs[0]["engagement"] != "ACME-2026" || recs[0]["operator"] != "hugo" {
+	if recs[0]["event"] != "session_start" || recs[0]["engagement"] != "ACME-2026" || recs[0]["operator"] != "analyst" {
 		t.Errorf("session_start = %+v", recs[0])
 	}
 	// The authorization context must be captured so the trail is self-contained.

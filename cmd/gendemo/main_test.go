@@ -258,3 +258,53 @@ func TestMainBadPathExitsOne(t *testing.T) {
 		t.Errorf("stderr = %q, want a \"gendemo: \" prefix", stderr)
 	}
 }
+
+// TestMainIPv6Flag: with -ipv6 the path argument gets the IPv6 sample capture,
+// not the demo one.
+func TestMainIPv6Flag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v6.pcap")
+	oldArgs := os.Args
+	defer func() { os.Args = oldArgs }()
+	os.Args = []string{"gendemo", "-ipv6", path}
+	main()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	r, err := pcapgo.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for {
+		if _, _, err := r.ReadPacketData(); err != nil {
+			break
+		}
+		n++
+	}
+	if n != len(demo.IPv6Frames()) || n == len(demo.Frames()) {
+		t.Errorf("read %d packets, want the %d of the IPv6 sample", n, len(demo.IPv6Frames()))
+	}
+}
+
+// TestMainRejectsOddArguments: extra or unknown arguments are an error with a
+// usage line (exit 1, nothing on stdout, nothing written), not a file named
+// after a flag.
+func TestMainRejectsOddArguments(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{filepath.Join(dir, "out.pcap"), "-ipv6"},
+		{"-ipv6=true"},
+		{"-ipv6", filepath.Join(dir, "a.pcap"), "extra"},
+		{"-x"},
+	} {
+		stdout, stderr, code := runGendemo(t, args...)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, "usage: gendemo [-ipv6] [path]") {
+			t.Errorf("%q: code %d, stdout %q, stderr %q; want exit 1 and a usage line", args, code, stdout, stderr)
+		}
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "*")); len(m) != 0 {
+		t.Errorf("files written for rejected arguments: %v", m)
+	}
+}

@@ -5,12 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"silmap/internal/report"
-	"silmap/internal/roe"
 )
 
 // Subprocess harness: with SILMAP_TEST_MAIN set, the test binary runs the real
@@ -112,22 +110,6 @@ func TestRunSourceOutsideScope(t *testing.T) {
 	}
 	if inv.Removed["source"] < 1 {
 		t.Errorf("out_of_scope_removed = %v, want the dropped sender counted under source", inv.Removed)
-	}
-}
-
-// TestStartActiveSweepNeverTransmitsWithoutBackend: with an authorised
-// interface but no linux+cgo sender, the sweep must fail instead of starting.
-func TestStartActiveSweepNeverTransmitsWithoutBackend(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip("a linux+cgo build would open the real interface")
-	}
-	r, lerr := roe.Load(writeROE(t))
-	if lerr != nil {
-		t.Fatal(lerr)
-	}
-	wait, err := startActiveSweep(t.Context(), r, options{live: "eth0", activeDelay: 1, activeMax: 1}, nil)
-	if err == nil || wait != nil || !strings.Contains(err.Error(), "requires a linux + cgo build") {
-		t.Fatalf("err=%v wait=%v, want the missing-sender error and no running sweep", err, wait != nil)
 	}
 }
 

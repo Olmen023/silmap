@@ -1,21 +1,27 @@
 # silmap
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
-![Parsers](https://img.shields.io/badge/passive%20parsers-19-informational)
-![Packets sent](https://img.shields.io/badge/packets%20sent-0-success)
+![Parsers](https://img.shields.io/badge/passive%20parsers-23-informational)
+![Passive capture packets sent](https://img.shields.io/badge/passive%20capture%20packets%20sent-0-success)
 
 **TL;DR** — run silmap on a host inside a network you are authorized to assess
 and it builds an inventory of hosts, switches, routers, VLANs and gateways
-purely from the broadcast and multicast traffic already on the segment. Zero
-packets sent, every parser fuzzed, every session bound to a Rules of
+purely from the broadcast and multicast traffic already on the segment. The
+passive capture sends no packets (only the optional, ROE-gated active ARP
+sweep does), every parser is fuzzed, every session is bound to a Rules of
 Engagement file and an append-only audit log.
+
+> Stability: until 1.0, flags, the ROE format, the JSON and CSV output and the
+> SQLite schema may change between minor versions (see the
+> [CHANGELOG](CHANGELOG.md)).
 
 Passive internal-network inventory sensor for **authorized** red-team and
 pentest engagements. silmap builds a map of an internal segment from the
 traffic hosts broadcast on their own — ARP, mDNS, LLMNR, NBT-NS, DHCP, the
 Windows Browser protocol, SSDP, WS-Discovery, LLDP, CDP, HSRP, VRRP, OSPF,
-EIGRP, MNDP, RIP, DTP, VTP and STP — and correlates it into a host graph, **without ever
-putting a packet on the wire**.
+EIGRP, MNDP, RIP, DTP, VTP and STP, plus IPv6 Neighbor Discovery, DHCPv6,
+RIPng and MLD when the ROE opts in — and correlates it into a host graph,
+**without putting a packet on the wire** in passive mode.
 
 > Authorized use only. silmap refuses to start without a valid, unexpired
 > Rules of Engagement file that pins it to specific interfaces and in-scope
@@ -45,7 +51,7 @@ the crashing inputs it has found kept as regression seeds.
 
 ## Features
 
-- Nineteen passive parsers: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
+- Nineteen passive parsers by default, plus IPv6 NDP, DHCPv6, RIPng and MLD when the ROE opts in: ARP, mDNS, LLMNR, NBT-NS, DHCP, Windows Browser,
   SSDP/UPnP, WS-Discovery (printers, NAS, cameras, Windows hosts), LLDP and CDP
   (switches, routers and VoIP phones: system name, management IP, capabilities;
   CDP also carries the exact platform/model string), HSRP + VRRP (the virtual
@@ -72,7 +78,8 @@ the crashing inputs it has found kept as regression seeds.
 - Silent hosts: in-scope IPs the segment ARP-requests (who-has) that never
   announce themselves — silent or down hosts, and candidate targets, found
   passively.
-- Advertised routes: RIP responses reveal the prefixes a router advertises — the
+- Advertised routes: RIP (and, with IPv6 link-local scope, RIPng) responses
+  reveal the prefixes a router advertises — the
   subnets reachable beyond this segment — useful context for planning; a
   prefix that is not wholly inside one of the ROE's in-scope CIDRs (a
   foreign prefix, or a supernet such as 10.0.0.0/8) is removed by the sensor
@@ -86,14 +93,46 @@ the crashing inputs it has found kept as regression seeds.
   the removed addresses are kept nowhere. With a reused `-db` database, the
   report is filtered again by the current ROE (its CIDRs and interfaces), and
   what that removes is counted under the same keys plus `host` (a host seen at
-  an out-of-scope IP, on an unauthorised interface, or with a full IP list is
-  dropped whole), `host-ip`, `querier`, `conflict`, `role`, `os`,
+  an out-of-scope IP or on an unauthorised interface is dropped whole; so is
+  a host with a full IP list in a database written, even in part, by an
+  earlier silmap, see below), `host-ip`, `querier`, `conflict`, `role`, `os`,
   `os-signal`, `host-source`, `stp-root` and `fact`. Limits: the database
   keeps no sender or interface for a fact, a wanted name or IP or a conflict,
   so those are judged by their content only, and a host's interface is the
   first one its MAC was seen on.
-- Layer-2 and routing findings: routers whose OSPF/EIGRP/RIP authentication is
-  `none` or cleartext (route injection) and switch ports whose DTP mode is
+- Primary address: a host seen at both IPv4 and IPv6 addresses is listed by
+  its first IPv4 address; its IPv6 addresses (link-local `fe80::` and global)
+  follow as secondary addresses (`ips` in JSON and graph outputs), whichever
+  family was seen first. A host seen only over IPv6 keeps its first IPv6
+  address, and so does a host whose address list filled up with IPv6
+  addresses before any IPv4 one was seen (the cap below refuses the IPv4
+  address). The order is applied when the inventory is read, so databases
+  written by earlier versions are reported the same way.
+- Per-host address cap: a host keeps at most 64 addresses. Once full, it
+  takes no new address, and the event that brought the refused address adds
+  nothing else to the host (no name, service, OS hint, timestamps), so all of
+  a host's data comes from addresses it records or from sightings with no
+  address, and the scope check covers it. What that event says about the
+  network (gateways, DNS servers, names it looked up) is still recorded. A
+  flood of forged ARP replies or IPv6 Neighbor Advertisements with a
+  victim's MAC therefore cannot erase the victim from the report, but if the
+  flood comes first the victim may be listed with forged addresses only and
+  without its real address or name: a full list (see the truncated line) is
+  a sign of exactly that. The refusals are counted in the
+  `Truncated (cap reached, oldest kept)` line (`host-ips`), with no address.
+  A database written, even in part, by an earlier silmap carries no proof
+  that it followed this rule, so a full host read from one is still dropped
+  whole and counted under `host`; use a new `-db` file to lift that.
+- Flood caps: at most 65,536 hosts, 65,536 IPs tracked for conflicts and 16
+  MACs per IP, on top of the per-host (64 addresses) and per-fact-kind (256)
+  caps. Past a cap the first entries are kept and new ones are dropped and
+  counted in the `Truncated` line (`hosts`, `conflict-ips`, `ip-macs`). These
+  caps bound memory and the host inventory but not the SQLite observation
+  log: with `-db`, a flood still grows the database file on disk, since every
+  event is appended to the log. Tested with lowered caps and with the real
+  host cap in memory; not measured under a live flood.
+- Layer-2 and routing findings: routers whose OSPF/EIGRP/RIP/RIPng
+  authentication is `none` or cleartext (route injection) and switch ports whose DTP mode is
   `desirable` or `auto` (a host that answers gets a trunk to every VLAN), or
   that already trunk on the sensor's link, are
   counted in the findings line, listed in the summary and Markdown report and
@@ -127,11 +166,13 @@ the crashing inputs it has found kept as regression seeds.
   holding gateway IPs only (a VRRP virtual MAC with several VIPs) is not
   flagged. Known false positives: proxy ARP (a router answering for
   hosts behind it), routers or firewalls with several addresses on one segment
-  (secondary addresses, VRRP/HSRP/CARP running with the real MAC), and, an open
-  question not yet checked, Apple's Bonjour Sleep Proxy answering ARP for
-  sleeping hosts. A passive sensor cannot tell these from an attack: treat the
+  (secondary addresses, VRRP/HSRP/CARP running with the real MAC), and similar
+  devices that answer ARP on behalf of others. A passive sensor cannot tell
+  these from an attack: treat the
   line as a lead to verify (switch CAM/ARP tables), not a verdict.
-- Output as text, JSON, Markdown or CSV, to stdout or a file. The Markdown
+- Output as text, JSON, Markdown (`-format md`, or its alias `markdown`) or
+  CSV, to stdout or a file (JSON and CSV fields:
+  [docs/output-formats.md](docs/output-formats.md)). The Markdown
   report is engagement-ready: it leads with a ranked "Priority targets"
   shortlist (DCs, gateways, DHCP/DNS servers, network devices, servers), then
   the host table, infrastructure and conflicts. Exports are self-documenting:
@@ -139,7 +180,12 @@ the crashing inputs it has found kept as regression seeds.
   header and the JSON `meta` object.
 - SQLite persistence, one database per engagement.
 - ROE enforcement (interfaces, in-scope CIDRs, time-box, expiry) and an
-  append-only audit log of every capture session.
+  append-only audit log of every capture session. The audit log fails closed:
+  the session and its ROE are recorded before any frame is processed or any
+  probe is sent; if that record cannot be written (disk full, I/O error)
+  nothing starts. A write that fails later stops the capture and the active
+  sweep (no event is emitted and no new probe starts after it), then silmap writes the report with
+  what it already captured, says so on stderr and exits 1.
 
 ## Architecture
 
@@ -156,13 +202,15 @@ sensor (capture + scope guard, passive-only)  ──events──▶  core (corre
 - `internal/roe`    — loads and enforces the Rules of Engagement (authorized
   interfaces, in-scope CIDRs, capture time-box, expiry). Fails closed.
 - `internal/sensor` — the only network-facing layer. The `PacketSource` seam
-  is receive-only by construction: there is no transmit path anywhere. Its
+  is receive-only by construction: the sensor package has no transmit path.
+  The only code that transmits is the separate, opt-in `internal/activescan`
+  module (see [Active sweep](#active-sweep-opt-in)). Its
   scope guard drops an event whose source or management address is outside
   the ROE (or does not parse), and strips out-of-scope addresses from the rest
   — ARP who-has targets, gateways, DNS servers, the DHCP server and the VTP
   updater — so nothing outside the ROE reaches the store or any report.
-- `internal/store`  — persistence; SQLite schema is pinned, in-memory impl
-  runs today.
+- `internal/store`  — persistence; an in-memory store and a pure-Go SQLite
+  backend (`-db`), both in use.
 - `internal/core`   — correlates events into the host graph.
 - `internal/report` — renders the inventory (text / JSON / Markdown / CSV).
 
@@ -180,10 +228,17 @@ the `PacketSource` seam:
 - **Live** (`-live`): `gopacket/pcap`, built on linux with cgo, or on
   Windows with `-tags npcap` (pure Go, loading Npcap's `wpcap.dll` at run time;
   `//go:build (linux && cgo) || (windows && npcap)`); non-promiscuous and
-  narrowed by a BPF filter. The default Windows build leaves it out, so offline
-  analysis loads no DLL at all.
+  narrowed by a BPF filter (printed at start-up). The filter widens to
+  IPv6 link-local/multicast ICMPv6 (NDP, MLD), DHCPv6 and RIPng traffic only
+  when the ROE sets `"ipv6_link_local": true`; otherwise it is the default one,
+  unchanged. The capture is not promiscuous, so multicast groups the sensor
+  host has not joined (ff02::1:2, ff02::9, ff02::16, other hosts' solicited-node
+  groups) may be dropped by the network card; what reliably arrives is ff02::1
+  (Router Advertisements, MLD queries) and unicast to the sensor. The default
+  Windows build leaves it out, so offline analysis loads no DLL at all.
 
-Nineteen passive parsers feed the correlator:
+Nineteen passive parsers feed the correlator by default, and four more (NDP,
+DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
 
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
@@ -239,6 +294,68 @@ Nineteen passive parsers feed the correlator:
   line, kept apart from the native VLAN CDP/LLDP report so a large or forged
   advert cannot crowd it out). VTPv3 Summary/Subset adverts are not decoded beyond marking
   the sender a VTPv3 switch. The MD5 digest is never read.
+- **NDP** (ICMPv6 133–137; only with `"ipv6_link_local": true` in the ROE) —
+  IPv6 Neighbor Discovery: Router Advertisements name the IPv6 default
+  gateway, whether hosts get addresses from DHCPv6 (`ndp-ra/managed`) or other
+  settings from it (`/other`), the advertised on-link prefixes (kept only when
+  they lie inside an in-scope network; listed as "Advertised IPv6 prefixes
+  (NDP)" in the summary and Markdown report and as `ipv6_prefixes` in the
+  JSON inventory), RDNSS resolvers and the DNSSL search
+  domain; Neighbor Solicitations and Duplicate Address Detection reveal hosts
+  and the addresses they are about to use; Neighbor Advertisements bind a MAC
+  to its link-local, global and privacy addresses, but only when the
+  advertisement is backed by the frame's own MAC and is authoritative (a
+  proxy's advertisement binds nothing). Messages with a hop limit other than
+  255 (possibly from off-link), Router Advertisements and Redirects not sent
+  from a link-local address, fragmented ones, and unspecified, multicast,
+  loopback or IPv4-mapped addresses where a host's own address belongs are
+  dropped; the extension-header chain and options are parsed by hand, with
+  caps on headers, options, prefixes and resolvers. Live, the capture filter
+  takes ICMPv6 only with this opt-in.
+- **DHCPv6** (UDP 546/547; only with `"ipv6_link_local": true` in the ROE) —
+  client messages (Solicit, Request, Confirm, Renew, Rebind, Release,
+  Decline, Information-request) give the host's name (the Client FQDN, kept
+  whole as a hostname, like mDNS and LLMNR names; it never fills the NetBIOS
+  domain/workgroup field) and its vendor class (e.g. `MSFT 5.0`, an OS hint);
+  server Advertise/Reply messages give the DNS servers and search domain
+  handed out, taken only from server messages, so a crafted client packet
+  cannot inject them. The on-link sender of an Advertise/Reply is labelled
+  `dhcpv6-server-or-relay`, not listed as a DHCP server: with a relay agent
+  it is the relay, and the server's own identity (a DUID) carries no
+  address. The client and server DUIDs go
+  to the event log only; the MAC inside a DUID is never trusted, the host's
+  MAC is the frame's own source. Addresses a server assigns are not turned
+  into hosts (nothing binds them to a MAC). Relay messages, mismatched
+  message types and ports, and multicast, loopback, unspecified or
+  IPv4-mapped sources are dropped; options are parsed by hand and capped.
+- **RIPng** (UDP 521; only with `"ipv6_link_local": true` in the ROE) — RIPng
+  responses leak an IPv6 router (by its link-local address and MAC) and the
+  IPv6 prefixes it advertises, listed with the RIP routes and kept only when
+  wholly inside an in-scope network, like them. Only responses from port 521
+  to port 521, sent from a link-local address with hop limit 255 (as RFC
+  2080 requires), are read; the default route, unreachable routes (metric
+  16), next-hop entries and non-routable prefixes are skipped, and at most
+  72 entries (a full 1500-byte packet) are read. Requests are ignored.
+  RIPng has no authentication of its own: it relies on IPsec, and packets
+  protected by IPsec (AH or ESP) are not parsed, so every RIPng response
+  silmap reads travelled unprotected. The router is listed as
+  `ripng/auth-none`, which flags a route-injection risk like RIP's `none`.
+- **MLD** (ICMPv6 130/131/132/143; only with `"ipv6_link_local": true` in the
+  ROE) — Multicast Listener Discovery (v1 and v2): every IPv6 host reports
+  the multicast groups it listens to, so reports reveal hosts by link-local
+  address and MAC even when they say nothing else, and queries reveal the
+  querier (a router or switch, `mld-querier`). Joined link-local groups from
+  a fixed table become one hint per report, e.g. `mld-joined-llmnr+mdns`
+  (mDNS, LLMNR, SSDP, DHCPv6 agents, all-routers, OSPF, RIPng, EIGRP, PIM,
+  VRRP); "joined" because clients listen to mDNS and LLMNR too. A host that
+  reports its groups in several messages can carry several such hints
+  (subject to the per-host service cap).
+  Solicited-node and other groups give no hint, and source addresses in
+  MLDv2 records are never read. Only messages with hop limit 1, the Router
+  Alert option and a link-local unicast source are read (reports sent from
+  `::` during address configuration are dropped: NDP covers that step);
+  MLDv2 records are bounds-checked and capped at 64, and records of an unknown
+  type are skipped, as RFC 3810 requires.
 
 The correlator projects hostnames, services, domain/role, a normalized OS
 family with a confidence score (corroborated across the DHCP vendor class, mDNS
@@ -257,8 +374,8 @@ the report never shows what lies outside it, and the file is left untouched.
 
 ## Active sweep (opt-in)
 
-silmap's core is strictly passive: the `PacketSource` seam has no transmit
-path. The single exception is a deliberately separate module (`internal/
+silmap's capture path is strictly passive: the `PacketSource` seam has no
+transmit path. The single exception is a deliberately separate module (`internal/
 activescan`) that, only when `-active-arp` is passed, sends a slow ARP sweep of
 the in-scope CIDRs. ARP stays on the local segment (layer 2, never routed) and
 has no port-scan signature, so a paced sweep is about the quietest way to
@@ -283,8 +400,8 @@ sudo ./silmap -roe configs/roe.json -live eth0 -active-arp -active-delay 300ms
 ## Download
 
 Each tagged release on GitHub carries ready-made binaries and a
-`SHA256SUMS` file (the arm64 binaries and the provenance attestations start
-with the first release after 0.1.0):
+`SHA256SUMS` file (the arm64 binaries and the provenance attestations are
+available since 0.2.0):
 
 | Binary | Runs on | Can do |
 |---|---|---|
@@ -301,6 +418,43 @@ provenance that ties it to the release workflow and the tagged commit
 sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify silmap_<v>_linux_amd64 --repo <owner>/silmap
 ```
+
+## Install the capture library
+
+Offline analysis (`-pcap`) needs nothing beyond the binary. Live capture
+(`-live`) needs a build with a live backend and the packet-capture library:
+
+```sh
+# Debian / Ubuntu
+sudo apt install libpcap-dev        # headers, to build; running a _live binary needs only the libpcap runtime package
+# Fedora
+sudo dnf install libpcap-devel
+```
+
+The `_live` release binaries need only the libpcap runtime library. Building
+the live backend from source needs the headers above and `CGO_ENABLED=1`.
+macOS has no live backend: a macOS build is offline-only (`-pcap`).
+
+On Windows install [Npcap](https://npcap.com) and use the `_npcap` release
+binary, or build with `-tags npcap`. silmap loads `wpcap.dll` at run time
+through gopacket, which also looks in Npcap's own folder, so Npcap's optional
+"WinPcap API-compatible mode" is not needed (not tested with that mode off or
+on separately).
+
+## Quick start
+
+```sh
+git clone <this repository> && cd silmap
+make demo                                        # synthetic capture, no wire access needed
+cp configs/roe.example.json configs/roe.json     # edit: engagement, interfaces, in_scope_cidrs
+go build -o silmap ./cmd/silmap
+./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -summary
+```
+
+For a live capture, build with libpcap as described above, list the
+interfaces with `./silmap -list-ifaces`, put the one you will use in the ROE
+and run `sudo ./silmap -roe configs/roe.json -live eth0`. Capture needs
+privileges: run it as root (e.g. with `sudo`).
 
 ## Build & run
 
@@ -347,8 +501,40 @@ and Npcap on Windows (loaded at runtime — no SDK or cgo needed); `-list-ifaces
 (on a build with a live backend) shows the local
 interface names (`\Device\NPF_{...}` on Windows).
 A `Makefile` wraps the common targets: `make build`, `make test`, `make live`,
-`make demo` (the one-command showcase above, which exercises all nineteen
-parsers) and `make fuzz` (fuzz the parsers).
+`make demo` (the one-command showcase above, which exercises the nineteen
+parsers that run by default) and `make fuzz` (fuzz the parsers).
+`go run ./cmd/gendemo -ipv6 <file>` writes a second synthetic capture with
+IPv6 traffic (a Router Advertisement, Duplicate Address Detection, a Neighbor
+Advertisement and a DHCPv6 exchange) for an ROE with `"ipv6_link_local":
+true` and an IPv6 network such as `2001:db8:1::/48` in `in_scope_cidrs`.
+
+### Rules of Engagement file
+
+The ROE (`configs/roe.example.json` is a starting point) is strict JSON: an
+unknown key is an error, so a typo can never widen the scope silently.
+
+| Field | Meaning |
+|---|---|
+| `engagement`, `operator` | Required. Who and what the capture is for; stamped into the audit log and the report |
+| `interfaces` | Required, at least one. The only interfaces silmap may capture on (and the active sweep may transmit on) |
+| `in_scope_cidrs` | Required, at least one. The authorized networks, IPv4 or IPv6; anything outside is dropped or scrubbed, unless `ipv6_link_local` admits it |
+| `max_capture_minutes` | Required, greater than 0 and at most 153722867 (the largest value that fits a Go duration). Time-box of one capture session |
+| `expires_at` | Required, RFC 3339 (e.g. `2027-12-31T23:59:59Z`). End of the engagement; silmap refuses to start after it |
+| `ipv6_link_local` | Optional, default `false`. `true` also authorizes IPv6 link-local addresses (`fe80::/10`) seen through an authorized interface, so what the parsers see over IPv6 link-local (mDNS, SSDP, LLDP management addresses) is kept instead of dropped, and turns on the NDP, DHCPv6, RIPng and MLD parsers. Global IPv6 addresses still need an IPv6 entry in `in_scope_cidrs` |
+
+`engagement`, `operator`, `interfaces`, `in_scope_cidrs`,
+`max_capture_minutes` and `expires_at` are required: a missing or empty one is
+an error (for example `roe: engagement is required` or
+`roe: max_capture_minutes must be > 0`), as is an expired
+`expires_at`. Only `ipv6_link_local` is optional.
+
+Every `session_start` record in the audit log repeats these fields, including
+`ipv6_link_local` (true or false), so the trail shows the scope each capture
+ran under. The report metadata carries `ipv6_link_local` too, true or false:
+the `meta` object of the JSON report and of the JSON graph, a `<graph>`
+attribute in GraphML, and the header line of the Markdown report ("IPv6
+link-local in scope: yes/no"). The text and CSV formats have no metadata and
+are unchanged.
 
 ## Example output
 
@@ -386,7 +572,7 @@ Summary — 13 host(s)
   VTP domain: LAB (revision 42, updater 10.0.0.3)
   STP root bridge: 00:1b:0d:00:00:03 (priority 32768)
   Management IPs (CDP/LLDP): 10.0.0.3 (core-sw)
-  Advertised routes (RIP): 10.0.0.0/24
+  Advertised routes (RIP/RIPng): 10.0.0.0/24
   Weak routing auth (route injection risk): 10.0.0.2 ospf-area-0.0.0.0/auth-none
   Weak routing auth (route injection risk): 10.0.0.3 eigrp-as-100/auth-none
   Weak routing auth (route injection risk): 10.0.1.2 rip-v2/auth-none
@@ -484,7 +670,7 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
 | `-db` | | SQLite file to persist the inventory (default: in-memory); a reused file is never modified, and the report is re-filtered by the current ROE (CIDRs and interfaces) |
 | `-out` | `.` | Directory for the SQLite store and the audit log |
-| `-format` | `text` | Output format: `text`, `json`, `md`, `csv`, `graph` or `graphml` |
+| `-format` | `text` | Output format: `text`, `json`, `md` (alias `markdown`), `csv`, `graph` or `graphml` |
 | `-json` | `false` | Shortcut for `-format json` |
 | `-o` | | Write the report to a file instead of stdout |
 | `-summary` | `false` | Print a grouped targets summary after a text report |
@@ -494,11 +680,33 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-active-max` | `1024` | Max active ARP probes to send |
 | `-version` | | Print version and exit |
 
+Boolean flags (`-summary`, `-json`, `-active-arp`, `-active-dry-run` and
+`-list-ifaces`) take no separate value: write `-active-arp` or
+`-active-arp=true` / `-active-arp=false`, never `-active-arp true` (the stray
+`true` is a usage error, exit 2).
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `silmap: cannot open "eth0" for live capture: ...` followed by a libpcap message about permission | The process may not capture on that interface. Run as root. The text after the colon comes from libpcap and varies by version |
+| On Windows, `silmap: cannot open "\Device\NPF_{...}" for live capture: ...; install Npcap (https://npcap.com) and use -list-ifaces to see the \Device\NPF_{...} names` | Npcap is missing or not loadable, or the interface name is wrong. Install Npcap and copy the exact name from `-list-ifaces`; an admin-only Npcap install needs an administrator console |
+| `silmap: live capture requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed; use -pcap for offline analysis on this platform` | This binary has no live backend. Use a `_live` / `_npcap` release binary or build as described above |
+| `-live refused: interface "eth1" is not in the ROE's authorized interfaces [eth0]` (`-active-arp refused: ...` for the sweep) | Add the interface to `interfaces` in the ROE, or capture on an authorized one. With `-pcap`, `-iface` is only a label but must still match an ROE interface or every frame is dropped |
+| `roe: engagement expired at 2026-...` | `expires_at` in the ROE is in the past. Renew the authorization, then update the file; silmap does not start on an expired ROE |
+| `unsupported pcap link type 113: only Ethernet (1) is supported; convert the capture (e.g. editcap -T ether) or capture on one Ethernet interface instead of "any"` (the number varies, and the message may follow `capture source error, no frame read:`) | The pcap is not Ethernet-framed, for example captured with `tcpdump -i any`. Capture on one Ethernet interface or convert it |
+| `read roe: open configs/roe.json: ...` plus a hint naming `configs/roe.example.json` | The ROE file is missing; copy the example and pass it with `-roe` |
+
 ## Disclaimer
 
 silmap is intended for authorized security assessments only. You are
 responsible for complying with the law and with the scope and rules of
 engagement of your assessment. The authors accept no liability for misuse.
+
+## Security
+
+Report vulnerabilities privately through GitHub's private vulnerability
+reporting, not as public issues; see [SECURITY.md](SECURITY.md).
 
 ## License
 

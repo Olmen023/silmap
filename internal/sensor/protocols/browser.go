@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -25,7 +24,7 @@ func (Browser) Protocol() model.Protocol { return model.ProtoBrowser }
 
 // Parse implements sensor.Parser.
 func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {
@@ -35,7 +34,7 @@ func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 138 && u.DstPort != 138 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 	p := u.Payload

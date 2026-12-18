@@ -31,6 +31,10 @@ const (
 	ProtoRIP     Protocol = "rip"
 	ProtoDTP     Protocol = "dtp"
 	ProtoVTP     Protocol = "vtp"
+	ProtoNDP     Protocol = "ndp"
+	ProtoDHCPv6  Protocol = "dhcpv6"
+	ProtoRIPng   Protocol = "ripng"
+	ProtoMLD     Protocol = "mld"
 )
 
 // Event is a normalized observation emitted by a protocol parser. It flows
@@ -68,12 +72,16 @@ type Event struct {
 	// default gateways — DHCP routers (opt 3) or an HSRP virtual IP — plus DNS
 	// servers (DHCP opt 6) and the DHCP domain name (opt 15).
 	Routers []string
-	// Routes are the prefixes a router advertises (RIP), e.g. "10.20.0.0/16":
+	// Routes are the prefixes a router advertises (RIP, RIPng), e.g. "10.20.0.0/16":
 	// the subnets reachable beyond this segment, network-wide intel for planning
 	// an authorized engagement.
 	Routes    []string
 	Resolvers []string
 	NetDomain string
+	// Prefixes are the IPv6 on-link prefixes a router advertises (NDP Router
+	// Advertisement Prefix Information), in "2001:db8:1::/64" form: network-wide
+	// intel like Routes.
+	Prefixes []string
 	// DHCPServer is the DHCP server's own IP (option 54), a high-value target
 	// (often the domain controller) distinct from the gateway it hands out.
 	DHCPServer string
@@ -96,10 +104,12 @@ type Event struct {
 type Host struct {
 	ID int64  `json:"-"` // internal store id, not part of the report
 	IP string `json:"ip"`
-	// IPs is every address seen for the host, in order of arrival and without
-	// duplicates (bounded like the other per-host lists): a MAC that answers
-	// for several addresses keeps them all. IPs[0] is IP, kept on its own for
-	// compatibility.
+	// IPs is every address seen for the host, without duplicates (bounded like
+	// the other per-host lists): a MAC that answers for several addresses keeps
+	// them all. IPv4 addresses come first, then IPv6 ones (link-local or
+	// global), each group in order of arrival. IPs[0] is IP, kept on its own for
+	// compatibility: a host with any IPv4 address has an IPv4 IP, whatever it
+	// was first seen with; the IPv6 addresses are secondary.
 	IPs          []string `json:"ips,omitempty"`
 	MAC          string   `json:"mac"`
 	Hostnames    []string `json:"hostnames,omitempty"`

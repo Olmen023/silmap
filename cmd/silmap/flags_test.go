@@ -47,6 +47,10 @@ func TestRunROEFailures(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want it to contain %q", err, c.want)
 			}
+			// Only a missing file gets the first-run hint.
+			if strings.Contains(err.Error(), "roe.example.json") {
+				t.Errorf("err = %v, want no missing-file hint for an invalid ROE", err)
+			}
 			if _, e := os.Stat(filepath.Join(outDir, "silmap-audit.jsonl")); e == nil {
 				t.Error("audit log created although the ROE was rejected")
 			}
@@ -201,7 +205,7 @@ func TestBuildSource(t *testing.T) {
 	var src sensor.PacketSource
 	var err error
 	captureStderr(t, func() {
-		src, err = buildSource("", "", "eth0")
+		src, err = buildSource("", "", "eth0", false)
 	})
 	if err != nil || src == nil {
 		t.Fatalf("stub source: %v, %v", src, err)
@@ -209,7 +213,7 @@ func TestBuildSource(t *testing.T) {
 	src.Close()
 
 	captureStderr(t, func() {
-		src, err = buildSource("", writeDemoPcap(t), "eth0")
+		src, err = buildSource("", writeDemoPcap(t), "eth0", false)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +226,7 @@ func TestBuildSource(t *testing.T) {
 	// -live takes precedence over -pcap: with both set, a live failure is reported
 	// rather than silently falling back to the file.
 	if runtime.GOOS != "linux" {
-		if _, err := buildSource("eth0", writeDemoPcap(t), "eth0"); err == nil {
+		if _, err := buildSource("eth0", writeDemoPcap(t), "eth0", false); err == nil {
 			t.Error("-live must win over -pcap and fail on a non-live build")
 		}
 	}

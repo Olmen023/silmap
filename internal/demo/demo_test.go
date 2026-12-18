@@ -148,13 +148,7 @@ func replay(t *testing.T) (*store.Memory, sensor.Stats, report.Inventory) {
 	defer audit.Close()
 
 	st := store.NewMemory()
-	s := sensor.New(r, sensor.NewPcapFileSource(pcap, "eth0"), audit,
-		protocols.ARP{}, protocols.MDNS{}, protocols.LLMNR{},
-		protocols.NBTNS{}, protocols.DHCP{}, protocols.Browser{}, protocols.SSDP{},
-		protocols.WSD{}, protocols.LLDP{}, protocols.CDP{}, protocols.HSRP{}, protocols.VRRP{},
-		protocols.STP{}, protocols.OSPF{}, protocols.EIGRP{}, protocols.MNDP{}, protocols.RIP{},
-		protocols.DTP{}, protocols.VTP{},
-	)
+	s := sensor.New(r, sensor.NewPcapFileSource(pcap, "eth0"), audit, protocols.Default(false)...)
 	runErr := make(chan error, 1)
 	go func() { runErr <- s.Run(context.Background()) }()
 	if err := core.New(st).Consume(s.Events()); err != nil {
@@ -207,6 +201,20 @@ func TestDemoROEFilterShowcase(t *testing.T) {
 			if strings.Contains(out, bad) {
 				t.Errorf("%s output leaks removed prefix %s", format, bad)
 			}
+		}
+	}
+}
+
+// TestIPv6FramesDeterministic: the IPv6 sample capture is byte-identical on
+// every call.
+func TestIPv6FramesDeterministic(t *testing.T) {
+	a, b := IPv6Frames(), IPv6Frames()
+	if len(a) == 0 || len(a) != len(b) {
+		t.Fatalf("frames = %d and %d", len(a), len(b))
+	}
+	for i := range a {
+		if len(a[i]) == 0 || !bytes.Equal(a[i], b[i]) {
+			t.Errorf("frame %d is empty or differs between calls", i)
 		}
 	}
 }

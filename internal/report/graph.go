@@ -426,6 +426,10 @@ func GraphML(w io.Writer, inv Inventory) error {
 			keys = append(keys, graphmlKey{ID: "g_generated_at", For: "graph", AttrName: "generated_at", AttrType: "string"})
 			graph.Data = append(graph.Data, graphmlData{Key: "g_generated_at", Value: m.Generated.UTC().Format(time.RFC3339)})
 		}
+		// Always present with the metadata, true or false: the scope the
+		// graph was produced under.
+		keys = append(keys, graphmlKey{ID: "g_ipv6_link_local", For: "graph", AttrName: "ipv6_link_local", AttrType: "boolean"})
+		graph.Data = append(graph.Data, graphmlData{Key: "g_ipv6_link_local", Value: strconv.FormatBool(m.IPv6LinkLocal)})
 	}
 
 	for _, n := range g.Nodes {
@@ -511,9 +515,10 @@ func GraphJSON(w io.Writer, inv Inventory) error {
 		if !m.Generated.IsZero() {
 			meta["generated_at"] = m.Generated.UTC().Format(time.RFC3339)
 		}
-		if len(meta) > 0 {
-			out["meta"] = meta
-		}
+		// Always written with the metadata, true or false, so meta is never
+		// empty once Meta is set.
+		meta["ipv6_link_local"] = m.IPv6LinkLocal
+		out["meta"] = meta
 	}
 
 	enc := json.NewEncoder(w)

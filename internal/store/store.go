@@ -5,6 +5,7 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"net"
 	"sort"
 	"strings"
@@ -124,11 +125,23 @@ CREATE TABLE IF NOT EXISTS vrrp_vips (
     ip TEXT NOT NULL, mac TEXT NOT NULL,
     UNIQUE(ip, mac)
 );
+-- The (source IP, source MAC) bindings kept for Conflicts, at most MaxMACsPerIP
+-- MACs per IP (first come, first kept); a binding over the cap stays in the
+-- observation log but is not recorded here. See SQLite.SaveObservation.
+CREATE TABLE IF NOT EXISTS ip_macs (
+    ip TEXT NOT NULL, mac TEXT NOT NULL,
+    UNIQUE(ip, mac)
+);
 -- Store.Truncated: the new elements each cap dropped, kept across runs so a
 -- reused database still reports a cap an earlier capture filled. IF NOT EXISTS
 -- adds it to a database written before it existed.
 CREATE TABLE IF NOT EXISTS truncated (
     key TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0
+);
+-- Facts about the database file itself. host_ip_cap: every host was written by a
+-- silmap that refuses a full host's new address whole (see OpenSQLite).
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY, value TEXT NOT NULL
 );
 -- UpsertHost looks a host up by mac, or by ip when the MAC is unknown;
 -- AddWantedName checks whether a name is already known.
@@ -142,9 +155,29 @@ CREATE INDEX IF NOT EXISTS observations_ip_mac ON observations(src_ip, src_mac, 
   WHERE src_ip != '' AND src_mac != '';
 `
 
+// ErrHostIPsFull is returned by UpsertHost (with the host's id) when it
+// refused a new address because the host already holds MaxPerHost. It is not a
+// failure of the store: see Store.UpsertHost.
+var ErrHostIPsFull = errors.New("store: host IP list is full, address refused")
+
+// ErrHostsFull is returned by UpsertHost (with id 0) when it refused a NEW host
+// because the store already holds MaxHosts. Like ErrHostIPsFull it is not a
+// failure of the store: see Store.UpsertHost.
+var ErrHostsFull = errors.New("store: host table is full, new host refused")
+
 // Store persists raw observations and the derived host graph.
 type Store interface {
 	SaveObservation(model.Event) error
+	// UpsertHost creates or refreshes a host and returns its id. A host holds at
+	// most MaxPerHost addresses: when ip is NEW and the list is full, it is
+	// refused, counted in Truncated()["host-ips"], NOTHING else of the host
+	// changes (not even its last_seen) and the host's id comes back with
+	// ErrHostIPsFull. The caller must then not attach anything the event
+	// carried to that host: it was learnt at an address the host does not
+	// record, so the report's per-address scope check cannot vouch for it.
+	// The store also holds at most MaxHosts hosts: a NEW host past that is
+	// refused, counted in Truncated()["hosts"], and comes back with id 0 and
+	// ErrHostsFull (the caller attaches nothing; existing hosts keep updating).
 	UpsertHost(ip, mac, iface string, ts time.Time) (int64, error)
 	AddHostname(hostID int64, name string) error
 	AddService(hostID int64, proto model.Protocol, name string) error
@@ -177,8 +210,14 @@ type Store interface {
 	// one whose MACs were seen one after another is marked Sequential.
 	Conflicts() []IPConflict
 	Hosts() []model.Host
+	// LegacyHostIPs reports whether hosts read from this store may hold data
+	// learnt at an address a full host refused (a database written, even in
+	// part, by a silmap that merged it): the report then drops a full host.
+	// Always false for the in-memory store.
+	LegacyHostIPs() bool
 	// Truncated counts, per cap, the NEW elements dropped because the cap was
-	// already reached (first come, first kept): "facts:<kind>", "host-ips", "host-names",
+	// already reached (first come, first kept): "facts:<kind>", "hosts", "ip-macs", "conflict-ips",
+	// "host-ips", "host-names",
 	// "host-services", "os-families", "os-signals", "wanted-names",
 	// "wanted-queriers", "wanted-ips" and "vrrp-pairs". A duplicate of a stored
 	// element is not a drop. nil when nothing was dropped. The in-memory store
@@ -197,6 +236,9 @@ type Store interface {
 const (
 	truncHostNames      = "host-names"
 	truncHostIPs        = "host-ips"
+	truncHosts          = "hosts"
+	truncIPMACs         = "ip-macs"
+	truncConflictIPs    = "conflict-ips"
 	truncHostServices   = "host-services"
 	truncOSFamilies     = "os-families"
 	truncOSSignals      = "os-signals"
@@ -296,15 +338,25 @@ func infraFactIP(v string) string {
 // not depend on the order the events (or pcaps) arrive in.
 type sighting struct{ first, last time.Time }
 
-// addSighting widens the (ip, mac) window in b to cover t. Shared by both
-// store backends.
-func addSighting(b map[string]map[string]sighting, ip, mac string, t time.Time) {
+// addSighting widens the (ip, mac) window in b to cover t. A NEW ip when b
+// already tracks maxConflictIPs of them is not recorded (refused is
+// truncConflictIPs), nor is a NEW mac for an ip that already holds maxMACsPerIP
+// (truncIPMACs); refused is "" when the sighting was recorded (an already-held
+// mac always widens its window). Used by the in-memory store and by the SQLite
+// Conflicts read, whose input is already capped.
+func addSighting(b map[string]map[string]sighting, ip, mac string, t time.Time) (refused string) {
 	macs := b[ip]
+	w, ok := macs[mac]
+	if macs == nil && len(b) >= maxConflictIPs {
+		return truncConflictIPs
+	}
+	if !ok && len(macs) >= maxMACsPerIP {
+		return truncIPMACs
+	}
 	if macs == nil {
 		macs = map[string]sighting{}
 		b[ip] = macs
 	}
-	w, ok := macs[mac]
 	switch {
 	case !ok:
 		w = sighting{first: t, last: t}
@@ -317,6 +369,7 @@ func addSighting(b map[string]map[string]sighting, ip, mac string, t time.Time) 
 		}
 	}
 	macs[mac] = w
+	return ""
 }
 
 // sequentialSightings returns the MACs' windows in chronological order and
@@ -618,7 +671,9 @@ func (m *Memory) SaveObservation(e model.Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if e.SrcIP != "" && e.SrcMAC != "" {
-		addSighting(m.bindings, e.SrcIP, e.SrcMAC, e.Timestamp)
+		if key := addSighting(m.bindings, e.SrcIP, e.SrcMAC, e.Timestamp); key != "" {
+			m.trunc[key]++
+		}
 	}
 	for _, p := range vrrpPairs(e) {
 		vip, mac := p[0], p[1]
@@ -638,14 +693,28 @@ func (m *Memory) SaveObservation(e model.Event) error {
 	return nil
 }
 
-// UpsertHost creates or refreshes a host keyed by (IP, MAC). Sightings may
-// arrive out of order (several pcaps of one engagement), so LastSeen only moves
-// forward and FirstSeen only moves backward: LastSeen never precedes FirstSeen.
+// LegacyHostIPs is always false: the in-memory store is written only by this
+// version, within this run.
+func (m *Memory) LegacyHostIPs() bool { return false }
+
+// UpsertHost creates or refreshes a host keyed by (IP, MAC); a new address that
+// the host's full list refuses returns ErrHostIPsFull and changes nothing else.
+// Sightings may arrive out of order (several pcaps of one engagement), so
+// LastSeen only moves forward and FirstSeen only moves backward: LastSeen never
+// precedes FirstSeen.
 func (m *Memory) UpsertHost(ip, mac, iface string, ts time.Time) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := identityKey(ip, mac)
 	if h, ok := m.byKey[k]; ok {
+		// A new address the full list refuses is counted and nothing else of
+		// the host changes, not even LastSeen (see Store.UpsertHost).
+		ips, dropped := addCapped(h.IPs, ip)
+		if dropped {
+			m.trunc[truncHostIPs]++
+			return h.ID, ErrHostIPsFull
+		}
+		h.IPs = ips
 		if ts.After(h.LastSeen) {
 			h.LastSeen = ts
 		}
@@ -655,13 +724,14 @@ func (m *Memory) UpsertHost(ip, mac, iface string, ts time.Time) (int64, error) 
 		if h.IP == "" && ip != "" {
 			h.IP = ip
 		}
-		var dropped bool
-		if h.IPs, dropped = addCapped(h.IPs, ip); dropped {
-			m.trunc[truncHostIPs]++
-		}
 		// No MAC to fill in: a host found by a MAC key was created with that
 		// MAC, and one found by an IP key is only looked up without a MAC.
 		return h.ID, nil
+	}
+	// A NEW host past the cap is refused (existing hosts above keep updating).
+	if len(m.byID) >= maxHostsLimit {
+		m.trunc[truncHosts]++
+		return 0, ErrHostsFull
 	}
 	m.nextID++
 	h := &model.Host{ID: m.nextID, IP: ip, MAC: mac, Iface: iface, FirstSeen: ts, LastSeen: ts}
@@ -800,10 +870,51 @@ func (m *Memory) Hosts() []model.Host {
 	defer m.mu.Unlock()
 	out := make([]model.Host, 0, len(m.byID))
 	for _, h := range m.byID {
-		out = append(out, *h)
+		c := *h
+		ipv4First(&c)
+		out = append(out, c)
 	}
 	sortHosts(out)
 	return out
+}
+
+// ipv4First makes a host's primary address an IPv4 one whenever it has any:
+// IPv4 addresses come first in IPs, in arrival order, then the IPv6 ones in
+// arrival order, and IP is IPs[0] if that is IPv4. A host that was first seen
+// over IPv6 (a Neighbor Discovery or DHCPv6 packet, a link-local address)
+// therefore reports the IPv4 it later answers ARP with as its address, and
+// keeps the IPv6 ones as secondary. A host with no IPv4 keeps the IPv6 address
+// it was first seen with. It is applied when hosts are read, by both backends,
+// so a database written before this rule reads the same as a new one, and the
+// stored first address (which the per-host cap and the IP-keyed lookups use)
+// never changes. IPs is replaced, not edited in place: the caller's slice may be
+// shared with the store.
+func ipv4First(h *model.Host) {
+	if len(h.IPs) < 2 {
+		return
+	}
+	out := make([]string, 0, len(h.IPs))
+	for _, ip := range h.IPs {
+		if isIPv4(ip) {
+			out = append(out, ip)
+		}
+	}
+	if len(out) == 0 {
+		return
+	}
+	for _, ip := range h.IPs {
+		if !isIPv4(ip) {
+			out = append(out, ip)
+		}
+	}
+	h.IPs = out
+	h.IP = out[0]
+}
+
+// isIPv4 reports whether s is a textual IPv4 address.
+func isIPv4(s string) bool {
+	ip := net.ParseIP(s)
+	return ip != nil && ip.To4() != nil
 }
 
 // sortHosts orders hosts numerically by IP, then by MAC. Hosts are keyed by
@@ -836,6 +947,39 @@ const MaxPerHost = 64
 // or the database without limit. Well above what a real segment advertises.
 // Exported so writers (core) can stop at the cap instead of amplifying writes.
 const MaxFactsPerKind = 256
+
+// MaxHosts bounds the hosts a store holds (the in-memory host map, or the
+// SQLite hosts table and the per-host rows hanging off it), so a flood of
+// frames with random source MACs or IPs (DHCP starvation, ARP storms) cannot
+// grow the host inventory without limit. It does NOT bound the SQLite
+// observation log, which keeps every event. Once reached, a NEW host is refused
+// (UpsertHost returns ErrHostsFull and Truncated()["hosts"] counts it) while
+// the hosts already held keep updating. Far above any real segment; a database
+// that already holds more is never trimmed, only closed to new hosts.
+const MaxHosts = 65536
+
+// MaxConflictIPs bounds the distinct source IPs tracked for Conflicts (the
+// in-memory bindings, or the SQLite ip_macs rows), so a flood of random source
+// IPs cannot grow them without limit. A NEW IP past it is not tracked (first
+// come, first kept) and Truncated()["conflict-ips"] counts it: a conflict on
+// that IP would go unseen, so the report treats the inventory as truncated.
+const MaxConflictIPs = MaxHosts
+
+// MaxMACsPerIP bounds the distinct source MACs recorded per source IP for
+// Conflicts. Past it a NEW MAC for that IP is not recorded (first come, first
+// kept) and Truncated()["ip-macs"] counts it; the IP stays flagged as a
+// conflict, since it already holds more than one MAC. A real conflict involves
+// two or three MACs; the observation log itself keeps every event.
+const MaxMACsPerIP = 16
+
+// maxHostsLimit, maxMACsPerIP and maxConflictIPs are the limits the stores apply: the exported
+// documented values, as variables only so tests can lower them to reach the cap
+// without sixty thousand inserts.
+var (
+	maxHostsLimit  = MaxHosts
+	maxMACsPerIP   = MaxMACsPerIP
+	maxConflictIPs = MaxConflictIPs
+)
 
 // maxOSFamilies and maxOSSignals bound the OS guesses kept per host: distinct
 // families, and distinct signals per family. fingerprint.OS accepts any hint

@@ -3,7 +3,6 @@ package protocols
 import (
 	"net"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -23,7 +22,7 @@ func (LLDP) Protocol() model.Protocol { return model.ProtoLLDP }
 
 // Parse implements sensor.Parser.
 func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 	if pkt.Layer(layers.LayerTypeLinkLayerDiscovery) == nil {
 		return nil, false
 	}
@@ -100,7 +99,7 @@ func lldpMgmtIP(m layers.LLDPMgmtAddress) string {
 			return net.IP(m.Address).String()
 		}
 	case layers.IANAAddressFamilyIPV6:
-		if len(m.Address) == 16 {
+		if len(m.Address) == 16 && !mapped6(m.Address) {
 			return net.IP(m.Address).String()
 		}
 	}

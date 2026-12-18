@@ -285,13 +285,13 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 func TestReportMetadata(t *testing.T) {
 	gen := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil, nil, nil)
-	inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "ACME-2026", Operator: "hugo", Generated: gen}
+	inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "ACME-2026", Operator: "analyst", Generated: gen}
 
 	var md bytes.Buffer
 	if err := Markdown(&md, inv); err != nil {
 		t.Fatal(err)
 	}
-	if want := "_silmap v1.2.3 · engagement ACME-2026 · operator hugo · generated 2026-11-19T10:00:00Z_"; !strings.Contains(md.String(), want) {
+	if want := "_silmap v1.2.3 · engagement ACME-2026 · operator analyst · generated 2026-11-19T10:00:00Z · IPv6 link-local in scope: no_"; !strings.Contains(md.String(), want) {
 		t.Errorf("markdown missing metadata header %q in:\n%s", want, md.String())
 	}
 
@@ -303,8 +303,61 @@ func TestReportMetadata(t *testing.T) {
 	if err := json.Unmarshal(js.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Meta == nil || got.Meta.Engagement != "ACME-2026" || got.Meta.Operator != "hugo" {
-		t.Errorf("json meta = %+v, want engagement ACME-2026 / operator hugo", got.Meta)
+	if got.Meta == nil || got.Meta.Engagement != "ACME-2026" || got.Meta.Operator != "analyst" {
+		t.Errorf("json meta = %+v, want engagement ACME-2026 / operator analyst", got.Meta)
+	}
+}
+
+// TestReportMetadataIPv6LinkLocal: the ROE's ipv6_link_local reaches every
+// format that carries metadata, false included, so a report shows its scope.
+func TestReportMetadataIPv6LinkLocal(t *testing.T) {
+	gen := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
+	for _, on := range []bool{false, true} {
+		inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil, nil, nil)
+		inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "E", Operator: "analyst", Generated: gen, IPv6LinkLocal: on}
+		word := map[bool]string{false: "no", true: "yes"}[on]
+
+		var md bytes.Buffer
+		if err := Markdown(&md, inv); err != nil {
+			t.Fatal(err)
+		}
+		if want := "IPv6 link-local in scope: " + word + "_"; !strings.Contains(md.String(), want) {
+			t.Errorf("on=%v: markdown missing %q", on, want)
+		}
+
+		var js bytes.Buffer
+		if err := JSON(&js, inv); err != nil {
+			t.Fatal(err)
+		}
+		var raw struct {
+			Meta map[string]any `json:"meta"`
+		}
+		if err := json.Unmarshal(js.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := raw.Meta["ipv6_link_local"].(bool); !ok || v != on {
+			t.Errorf("on=%v: json meta ipv6_link_local = %#v, want the boolean %v", on, raw.Meta["ipv6_link_local"], on)
+		}
+
+		var gj bytes.Buffer
+		if err := GraphJSON(&gj, inv); err != nil {
+			t.Fatal(err)
+		}
+		raw.Meta = nil
+		if err := json.Unmarshal(gj.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := raw.Meta["ipv6_link_local"].(bool); !ok || v != on {
+			t.Errorf("on=%v: graph json meta ipv6_link_local = %#v, want the boolean %v", on, raw.Meta["ipv6_link_local"], on)
+		}
+
+		var gml bytes.Buffer
+		if err := GraphML(&gml, inv); err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf(`<data key="g_ipv6_link_local">%v</data>`, on); !strings.Contains(gml.String(), want) {
+			t.Errorf("on=%v: graphml missing %s", on, want)
+		}
 	}
 }
 
@@ -530,7 +583,7 @@ func TestAdvertisedRoutes(t *testing.T) {
 	var sum bytes.Buffer
 	Summary(&sum, inv)
 	out := sum.String()
-	if want := "  Advertised routes (RIP): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12"; !strings.Contains(out, want) {
+	if want := "  Advertised routes (RIP/RIPng): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12"; !strings.Contains(out, want) {
 		t.Errorf("summary missing advertised routes %q in:\n%s", want, out)
 	}
 	if strings.Index(out, "  STP root bridge:") > strings.Index(out, "  Advertised routes") {
@@ -557,6 +610,7 @@ func TestWeakRoutingServiceClassification(t *testing.T) {
 		"eigrp-as-200/auth-simple",
 		"rip-v2/auth-none",
 		"rip-v2/auth-simple",
+		"ripng/auth-none",
 	}
 	for _, svc := range weak {
 		if !weakRoutingService(svc) {
@@ -570,6 +624,7 @@ func TestWeakRoutingServiceClassification(t *testing.T) {
 		"eigrp-as-100/auth-sha256",
 		"rip-v2/auth-md5",
 		"rip-v2/auth-unknown",
+		"ripng/auth-md5",
 		"afp", // unrelated service
 		"routeros-6.49.10",
 	}
@@ -577,6 +632,41 @@ func TestWeakRoutingServiceClassification(t *testing.T) {
 		if weakRoutingService(svc) {
 			t.Errorf("weakRoutingService(%q) = true, want false", svc)
 		}
+	}
+}
+
+// TestWeakRoutingAuthRIPng: a RIPng router (no authentication, no IPsec) is a
+// weak routing auth finding like a RIP one: in the findings line, the summary,
+// the Markdown section and the priority targets, under the "ripng" protocol.
+func TestWeakRoutingAuthRIPng(t *testing.T) {
+	inv := BuildInventory([]model.Host{
+		{IP: "fe80::1", Services: []string{"ripng/auth-none"}},
+	}, nil, nil, nil, nil, nil)
+	if want := "1 router with weak routing auth"; !strings.Contains(findingsLine(inv), want) {
+		t.Errorf("findingsLine = %q, want substring %q", findingsLine(inv), want)
+	}
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if want := "  Weak routing auth (route injection risk): fe80::1 ripng/auth-none"; !strings.Contains(sum.String(), want) {
+		t.Errorf("summary missing %q in:\n%s", want, sum.String())
+	}
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## Weak routing authentication", "- `fe80::1` `ripng/auth-none`"} {
+		if !strings.Contains(md.String(), want) {
+			t.Errorf("markdown missing %q in:\n%s", want, md.String())
+		}
+	}
+	found := false
+	for _, line := range priorityTargets(inv) {
+		if strings.Contains(line, "fe80::1") && strings.Contains(line, "weak routing auth (ripng)") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("priorityTargets missing weak routing auth (ripng): %v", priorityTargets(inv))
 	}
 }
 
@@ -1213,7 +1303,7 @@ func TestMarkdownHostileValues(t *testing.T) {
 }
 
 // TestForgedRoutingAndDTPServices checks that only the exact labels the
-// OSPF/EIGRP/RIP/DTP parsers build become findings: a look-alike service
+// OSPF/EIGRP/RIP/RIPng/DTP parsers build become findings: a look-alike service
 // (an mDNS "_ospf-x/auth-none._tcp" type, an NBT-NS "<20>" label, …) does not.
 func TestForgedRoutingAndDTPServices(t *testing.T) {
 	forged := []string{
@@ -1221,6 +1311,8 @@ func TestForgedRoutingAndDTPServices(t *testing.T) {
 		"ospf-area-1.2.3.4/auth-none<20>", "ospf-area-1.2.3/auth-simple",
 		"eigrp-as-070/auth-none", "eigrp-as-65536/auth-none", "eigrp-as-+1/auth-none",
 		"rip-v256/auth-none", "rip-v2/auth-none/x", "rip-x/auth-none",
+		"ripng-x/auth-none", "ripng2/auth-none", "ripng/auth-none/x", "ripng/auth-none<20>",
+		"ripng/auth-simple", // RIPng has no auth modes: only the parser's "none" label is genuine
 		"dtp-desirable/x", "dtp-auto/trunkx", "dtp-x/trunk", "dtp-auto/access/trunk",
 	}
 	for _, svc := range forged {
@@ -1246,6 +1338,7 @@ func TestForgedRoutingAndDTPServices(t *testing.T) {
 	// The genuine labels still parse.
 	for svc, proto := range map[string]string{
 		"ospf-area-10.0.0.1/auth-simple": "ospf", "eigrp-as-65535/auth-none": "eigrp", "rip-v1/auth-none": "rip",
+		"ripng/auth-none": "ripng",
 	} {
 		if !weakRoutingService(svc) || weakRoutingProto(svc) != proto {
 			t.Errorf("%q: weak=%v proto=%q, want weak %s", svc, weakRoutingService(svc), weakRoutingProto(svc), proto)
@@ -1399,7 +1492,7 @@ func TestTextQuotesHostileAnnotations(t *testing.T) {
 		"DHCP domain: corp.local, \"a=b\"\n",
 		"STP root bridge: \"x] [y\"\n",
 		"Management IPs (CDP/LLDP): 10.0.0.3 (\"sw@core\")\n",
-		"Advertised routes (RIP): 10.20.0.0/16\n",
+		"Advertised routes (RIP/RIPng): 10.20.0.0/16\n",
 		"Poisoning candidate (queried, unseen): \"x=y\" (asked by 10.0.0.70)\n",
 	} {
 		if !strings.Contains(out, want) {
@@ -1506,7 +1599,7 @@ func TestSequentialConflictAnnotated(t *testing.T) {
 // hit, a real gateway/DNS/DHCP server/VIP may be missing from the lists, so a
 // Sequential conflict loses its annotation.
 func TestSequentialNotDowngradedWhenInfraTruncated(t *testing.T) {
-	for _, k := range []string{"facts:gateway", "facts:dns", "facts:dhcp-server", "facts:mgmt-ip", "vrrp-pairs"} {
+	for _, k := range []string{"facts:gateway", "facts:dns", "facts:dhcp-server", "facts:mgmt-ip", "vrrp-pairs", "ip-macs", "conflict-ips"} {
 		c := []store.IPConflict{{IP: "10.0.0.40", MACs: []string{"aa:aa:aa:aa:aa:0a", "bb:bb:bb:bb:bb:0b"}, Sequential: true}}
 		inv := BuildInventory(nil, nil, nil, nil, c, map[string]int{k: 3})
 		if len(inv.Conflicts) != 1 || inv.Conflicts[0].Sequential {
@@ -1595,5 +1688,83 @@ func TestOutOfScopeCounts(t *testing.T) {
 	}
 	if strings.Contains(s.String(), outOfScopeLabel) || strings.Contains(j.String(), "out_of_scope_removed") {
 		t.Errorf("counts shown with none removed:\n%s\n%s", s.String(), j.String())
+	}
+}
+
+// TestUnresolvedNamesFQDN: a host known by its fully qualified name (DHCPv6
+// Client FQDN) answers a lookup for its short name, so it is not reported as
+// unseen; an unrelated short name still is.
+func TestUnresolvedNamesFQDN(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.5", Hostnames: []string{"pc1.corp.example"}}}
+	got := unresolvedNames(hosts, map[string][]string{"PC1": {"10.0.0.9"}, "PC2": {"10.0.0.9"}, "corp": {"10.0.0.9"}})
+	var names []string
+	for _, u := range got {
+		names = append(names, u.Name)
+	}
+	if want := []string{"PC2", "corp"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("unseen names = %v, want %v", names, want)
+	}
+}
+
+// TestAdvertisedIPv6Prefixes checks the "ipv6-prefix" facts surface in the
+// inventory (sorted by address, then mask length, an unparseable value last),
+// the JSON, the text summary and the Markdown infrastructure list.
+func TestAdvertisedIPv6Prefixes(t *testing.T) {
+	facts := []store.NetFact{
+		{Kind: "ipv6-prefix", Value: "2001:db8:2::/64"},
+		{Kind: "ipv6-prefix", Value: "junk"},
+		{Kind: "ipv6-prefix", Value: "2001:db8:1::/64"},
+		{Kind: "ipv6-prefix", Value: "2001:db8:1::/48"},
+	}
+	inv := BuildInventory(nil, nil, nil, facts, nil, nil)
+	want := []string{"2001:db8:1::/48", "2001:db8:1::/64", "2001:db8:2::/64", "junk"}
+	if !equalStrings(inv.IPv6Prefixes, want) {
+		t.Fatalf("IPv6Prefixes = %v, want %v", inv.IPv6Prefixes, want)
+	}
+
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if w := "  Advertised IPv6 prefixes (NDP): 2001:db8:1::/48, 2001:db8:1::/64, 2001:db8:2::/64, junk"; !strings.Contains(sum.String(), w) {
+		t.Errorf("summary missing %q in:\n%s", w, sum.String())
+	}
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if w := "- **Advertised IPv6 prefixes (NDP):** 2001:db8:1::/48, 2001:db8:1::/64, 2001:db8:2::/64, junk"; !strings.Contains(md.String(), w) {
+		t.Errorf("markdown missing %q in:\n%s", w, md.String())
+	}
+	js, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), `"ipv6_prefixes":["2001:db8:1::/48","2001:db8:1::/64","2001:db8:2::/64","junk"]`) {
+		t.Errorf("json missing ipv6_prefixes: %s", js)
+	}
+	// Without the facts, nothing is rendered or serialised.
+	empty := BuildInventory(nil, nil, nil, nil, nil, nil)
+	var s2 bytes.Buffer
+	Summary(&s2, empty)
+	js, _ = json.Marshal(empty)
+	if strings.Contains(s2.String(), "IPv6 prefixes") || strings.Contains(string(js), "ipv6_prefixes") {
+		t.Errorf("empty inventory mentions IPv6 prefixes:\n%s\n%s", s2.String(), js)
+	}
+}
+
+// TestSortRoutesMixedIPv4IPv6: RIP (IPv4) and RIPng (IPv6) routes share one
+// list, ordered numerically by address then length, IPv4 first. IPv6 prefixes
+// that differ only late in the address, or sit under the same address, keep
+// their numeric order whatever the input order.
+func TestSortRoutesMixedIPv4IPv6(t *testing.T) {
+	in := []string{
+		"2001:db8::10:0/112", "172.16.0.0/12", "2001:db8::9:0/112", "2001:db8:1::/64",
+		"10.30.5.0/24", "2001:db8::/32", "10.20.0.0/16", "2001:db8:1::/48",
+	}
+	want := []string{
+		"10.20.0.0/16", "10.30.5.0/24", "172.16.0.0/12",
+		"2001:db8::/32", "2001:db8::9:0/112", "2001:db8::10:0/112", "2001:db8:1::/48", "2001:db8:1::/64",
+	}
+	if got := sortRoutes(in); !reflect.DeepEqual(got, want) {
+		t.Errorf("sortRoutes = %v, want %v", got, want)
 	}
 }
