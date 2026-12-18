@@ -90,7 +90,7 @@ var mldGroups = func() map[[16]byte]string {
 
 // Parse implements sensor.Parser.
 func (MLD) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
 	ip6, msg, ok := icmp6Message(pkt)
 	if !ok {
 		return nil, false

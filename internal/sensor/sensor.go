@@ -24,6 +24,14 @@ import (
 
 // Frame is a raw link-layer frame handed to parsers. The sensor only ever
 // receives frames; it never constructs or sends them.
+//
+// Data belongs to the frame: a PacketSource must hand out a fresh buffer per
+// frame and never reuse or modify it afterwards, and parsers must only read it.
+// The parsers decode it with gopacket's NoCopy option, so they rely on this.
+// Both sources comply: LiveSource reads with pcap.Handle.ReadPacketData and
+// PcapFileSource with pcapgo.Reader.ReadPacketData, which allocate a new slice
+// per packet (unlike their ZeroCopyReadPacketData variants, which reuse one
+// and must not be used here).
 type Frame struct {
 	Iface string
 	Data  []byte

@@ -45,7 +45,7 @@ const (
 
 // Parse implements sensor.Parser.
 func (RIPng) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
 	ip6, sport, dport, p, ok := udp6(pkt)
 	if !ok || sport != ripngPort || dport != ripngPort {
 		return nil, false

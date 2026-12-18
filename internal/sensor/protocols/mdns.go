@@ -21,7 +21,7 @@ func (MDNS) Protocol() model.Protocol { return model.ProtoMDNS }
 
 // Parse implements sensor.Parser.
 func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {

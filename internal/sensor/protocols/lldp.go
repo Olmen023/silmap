@@ -23,7 +23,7 @@ func (LLDP) Protocol() model.Protocol { return model.ProtoLLDP }
 
 // Parse implements sensor.Parser.
 func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
 	if pkt.Layer(layers.LayerTypeLinkLayerDiscovery) == nil {
 		return nil, false
 	}

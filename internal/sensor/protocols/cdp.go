@@ -24,7 +24,7 @@ func (CDP) Protocol() model.Protocol { return model.ProtoCDP }
 
 // Parse implements sensor.Parser.
 func (CDP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
 	l := pkt.Layer(layers.LayerTypeCiscoDiscoveryInfo)
 	if l == nil {
 		return nil, false

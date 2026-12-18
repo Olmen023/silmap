@@ -7,6 +7,19 @@ import (
 	"github.com/google/gopacket/layers"
 )
 
+// decodeOpts are the gopacket options every parser decodes a frame with. Lazy
+// decodes a layer only when a parser asks for it. NoCopy skips the defensive
+// copy gopacket would otherwise make of the frame for each of the ~23 parsers
+// that see it. That is safe because:
+//   - every Frame producer hands out a buffer of its own (see sensor.Frame),
+//     never reused while the parsers read it;
+//   - no parser writes to f.Data (FuzzParsers checks every seed with all
+//     parsers, checkParse each parser alone);
+//   - nothing outlives Parse holding a sub-slice of f.Data: model.Event carries
+//     only strings, integers and []uint16 built value by value, and string()
+//     conversions copy.
+var decodeOpts = gopacket.DecodeOptions{Lazy: true, NoCopy: true}
+
 // safeDecodeDNS decodes a DNS wire-format payload (mDNS/LLMNR) into d,
 // recovering from a panic. gopacket's DNS decoder can panic on malformed
 // untrusted input (e.g. a bad name-compression pointer); a crafted packet must

@@ -22,7 +22,7 @@ func (VRRP) Protocol() model.Protocol { return model.ProtoVRRP }
 
 // Parse implements sensor.Parser.
 func (VRRP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
 	l := pkt.Layer(layers.LayerTypeVRRP)
 	if l == nil {
 		return nil, false

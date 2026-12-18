@@ -25,7 +25,7 @@ func (Browser) Protocol() model.Protocol { return model.ProtoBrowser }
 
 // Parse implements sensor.Parser.
 func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {

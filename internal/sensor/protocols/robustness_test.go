@@ -62,7 +62,8 @@ func TestParsersDoNotPanicOnMalformedInput(t *testing.T) {
 
 // FuzzParsers runs every parser over arbitrary bytes. In a normal `go test`
 // run it exercises the seed corpus; with `go test -fuzz=FuzzParsers` it
-// actively searches for a panic.
+// actively searches for a panic or for a parser that writes to the frame
+// buffer (which the NoCopy decode forbids, see decodeOpts).
 func FuzzParsers(f *testing.F) {
 	f.Add([]byte{})
 	f.Add(make([]byte, 64))
@@ -75,8 +76,6 @@ func FuzzParsers(f *testing.F) {
 		}
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		for _, p := range allParsers() {
-			p.Parse(sensor.Frame{Iface: "eth0", Data: data})
-		}
+		checkNoMutation(t, "fuzz input", data)
 	})
 }

@@ -36,7 +36,7 @@ func (DTP) Protocol() model.Protocol { return model.ProtoDTP }
 
 // Parse implements sensor.Parser.
 func (DTP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
 	l := pkt.Layer(layers.LayerTypeSNAP)
 	if l == nil {
 		return nil, false

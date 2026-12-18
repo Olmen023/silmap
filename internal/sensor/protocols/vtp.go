@@ -56,7 +56,7 @@ func (VTP) Protocol() model.Protocol { return model.ProtoVTP }
 
 // Parse implements sensor.Parser.
 func (VTP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, decodeOpts)
 	l := pkt.Layer(layers.LayerTypeSNAP)
 	if l == nil {
 		return nil, false
