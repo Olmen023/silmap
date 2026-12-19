@@ -697,6 +697,11 @@ Boolean flags (`-summary`, `-json`, `-active-arp`, `-active-dry-run` and
 `-active-arp=true` / `-active-arp=false`, never `-active-arp true` (the stray
 `true` is a usage error, exit 2).
 
+`-o`, `-db`, `-roe`, `-pcap` and the audit log in `-out` must be different
+files: silmap exits 1 before writing anything if two of them that include an
+output resolve to the same file (symlinks, hard links, relative paths and SQLite
+`file:` URIs included).
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |

@@ -9,6 +9,16 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **Output paths can no longer overwrite the audit log, the ROE or the
+  capture.** `-o` naming the audit log (`<-out>/silmap-audit.jsonl`), the ROE
+  or the pcap replaced it with the report at the end of the run, and `-db`
+  naming the audit log made SQLite initialise a database in the file the audit
+  trail appends to. silmap now exits 1 at startup, before creating or opening
+  any file, when two of `-o`, the audit log, `-db`, `-roe` and `-pcap` name the
+  same file and at least one of them is written. Symlinks (dangling ones too),
+  hard links, relative versus absolute spellings, SQLite `file:` URIs and, on
+  Windows and macOS, letter case are taken into account; an in-memory `-db`
+  and a device `-o` are exempt.
 - **A store write failure stops the capture at once again.** With `-db`, a
   failed write (disk full, a locked file) left the sensor blocked until the
   ROE time-box or Ctrl-C ended it, recording nothing more: the fix listed

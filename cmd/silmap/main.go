@@ -168,6 +168,12 @@ func run(o options) (err error) {
 		return fmt.Errorf("unknown output format %q (want text, json, md, csv, graph or graphml)", o.format)
 	}
 
+	// Two flags naming one file would let the report overwrite the audit log,
+	// the ROE or the capture: refuse before anything is created or opened.
+	if err := checkPathClash(o); err != nil {
+		return err
+	}
+
 	// Fail on an unwritable -o before a capture that may last hours, not
 	// after it, when the inventory would only live in memory.
 	if err := checkOutWritable(o.outFile); err != nil {
@@ -183,7 +189,7 @@ func run(o options) (err error) {
 	// idempotent, so the later explicit close and s.Run's own close are fine.
 	defer src.Close()
 
-	audit, err := newAuditLog(filepath.Join(o.outDir, "silmap-audit.jsonl"))
+	audit, err := newAuditLog(filepath.Join(o.outDir, auditLogName))
 	if err != nil {
 		return err
 	}
