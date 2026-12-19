@@ -95,7 +95,7 @@ One IP seen with more than one MAC.
 | `mac` | string | |
 | `ip` | string | The host's primary address; omitted when empty |
 | `gateway_ips` | array of strings | Gateway IPs the MAC claims |
-| `other_ips` | array of strings | Its other addresses |
+| `other_ips` | array of strings | Its other addresses that count as evidence (IPv4, or an IPv6 gateway address when an IPv4 gateway is known) |
 | `claimed_by_others` | array of strings | Addresses a different MAC also claims (the stronger evidence); omitted when empty |
 
 ### truncated and out_of_scope_removed

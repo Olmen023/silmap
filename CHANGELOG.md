@@ -16,6 +16,14 @@ version may change flags or report formats.
   that data out and the run still exited 0. Any store write error now stops
   the capture with `store_error`, exit 1 and no report. A refused, capped or
   duplicate value is still not an error.
+- **A dual-stack gateway is no longer flagged as suspected ARP spoofing.**
+  With the opt-in IPv6 parsers, a router that is the IPv4 gateway and is also
+  seen from its fe80:: or global IPv6 address (MLD, NS, mDNS) was listed as a
+  suspect, and the gateway line stopped naming it. The heuristic now counts
+  IPv4 addresses, plus an IPv6 address only when it is itself a known gateway
+  and an IPv4 gateway is known too, so a station sending rogue Router
+  Advertisements next to its own IPv4 address is still flagged and never
+  named as the gateway. `other_ips` lists only the counted addresses.
 - **Output paths can no longer overwrite the audit log, the ROE or the
   capture.** `-o` naming the audit log (`<-out>/silmap-audit.jsonl`), the ROE
   or the pcap replaced it with the report at the end of the run, and `-db`

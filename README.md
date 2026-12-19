@@ -166,7 +166,11 @@ the crashing inputs it has found kept as regression seeds.
   also claims (an IP conflict, or another host's own IP — typically the real
   router owning the gateway) are listed as the stronger evidence. A MAC
   holding gateway IPs only (a VRRP virtual MAC with several VIPs) is not
-  flagged. More generally, an IP in a conflict is never named after a
+  flagged. Only IPv4 addresses count, plus an IPv6 address that is itself a
+  known gateway when an IPv4 gateway is also known: a dual-stack router seen
+  from its fe80:: address is not flagged, while a station sending rogue IPv6
+  Router Advertisements next to its own IPv4 is. A rogue RA is missed when no
+  IPv4 gateway was seen, and a second IPv6 router with its own IPv4 is flagged. More generally, an IP in a conflict is never named after a
   claimant: the DNS, DHCP and gateway lists, the Markdown priority targets and
   the graph's infrastructure roles show it bare (the conflict line lists the
   claimants), unless the MAC is expected there (an FHRP virtual MAC or a VRRP
