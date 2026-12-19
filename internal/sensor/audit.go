@@ -145,9 +145,11 @@ func (a *AuditLog) SweepStop(sent int) error {
 
 // SessionStop records the close of a capture session with its counters and why
 // it ended: "deadline" (the ROE time-box or expiry elapsed), "interrupted" (the
-// operator stopped it), "source_exhausted" (the pcap/live source ended) or
+// operator stopped it), "source_exhausted" (the pcap/live source ended),
 // "source_error" (the source failed: an adapter unplugged, a missing,
-// truncated or unreadable pcap, or a non-Ethernet link type). The reason is
+// truncated or unreadable pcap, or a non-Ethernet link type) or "store_error"
+// (the event consumer failed, e.g. a -db write error, and the capture stopped
+// without waiting for the deadline). The reason is
 // evidence in its own right — it shows a capture closed within the
 // authorized window rather than being cut off unexpectedly.
 func (a *AuditLog) SessionStop(frames, dropped, events uint64, reason string) error {
