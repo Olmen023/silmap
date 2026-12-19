@@ -379,7 +379,7 @@ func TestEdgeBrowseRole(t *testing.T) {
 		{"host full", cat(slot, edgeBrowseBody(0x01, 6, 1, 0x10)), "dc", "host-announce", "Windows 7 / Server 2008 R2"},
 		{"lowercase mailslot", cat("\\mailslot\\browse\x00", edgeBrowseBody(0x01, 5, 1, 0x02)), "server", "host-announce", "Windows XP"},
 		{"domain announce", cat(slot, edgeBrowseBody(0x0c, 10, 0, 0x01)), "workstation", "domain-announce", "Windows 10/11 / Server 2016+"},
-		{"local master", cat(slot, edgeBrowseBody(0x0f, 5, 2, 0x20)), "dc", "local-master-announce", "Windows Server 2003"},
+		{"local master", cat(slot, edgeBrowseBody(0x0f, 5, 2, 0x08)), "dc", "local-master-announce", "Windows Server 2003"},
 		// Truncated announcements: 23 bytes lack the OS version, 24..27 lack the
 		// ServerType flags. No read past the end.
 		{"cut at 23", cat(slot, edgeBrowseBody(0x01, 6, 1, 0x10)[:23]), "", "host-announce", ""},

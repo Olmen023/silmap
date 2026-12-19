@@ -220,8 +220,10 @@ func serverTypeRole(flags uint32) string {
 	const (
 		svWorkstation = 0x00000001
 		svServer      = 0x00000002
-		svDomainCtrl  = 0x00000010
-		svDomainBak   = 0x00000020
+		// SV_TYPE_DOMAIN_CTRL and SV_TYPE_DOMAIN_BAKCTRL from lmserver.h
+		// (MS-BRWS ServerType). 0x20 is SV_TYPE_TIME_SOURCE, not a DC.
+		svDomainCtrl = 0x00000008
+		svDomainBak  = 0x00000010
 	)
 	switch {
 	case flags&(svDomainCtrl|svDomainBak) != 0:

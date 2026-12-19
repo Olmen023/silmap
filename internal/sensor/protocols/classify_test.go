@@ -226,8 +226,11 @@ func TestBrowseOSVersionAndRole(t *testing.T) {
 		}
 	}
 	roles := map[uint32]string{
-		0x00000010: "dc",          // domain controller
-		0x00000020: "dc",          // backup domain controller
+		0x00000008: "dc",          // SV_TYPE_DOMAIN_CTRL
+		0x00000010: "dc",          // SV_TYPE_DOMAIN_BAKCTRL
+		0x0000000a: "dc",          // PDC also announces the server bit
+		0x00000020: "",            // SV_TYPE_TIME_SOURCE alone is no role
+		0x00000022: "server",      // time source + server is a plain server
 		0x00000002: "server",      // server
 		0x00000001: "workstation", // workstation
 		0x00000000: "",            // nothing

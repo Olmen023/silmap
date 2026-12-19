@@ -9,6 +9,11 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **Browser reads the domain-controller flags correctly.** The role taken
+  from a Browser announcement's server type used the wrong bits (0x10 and
+  0x20 instead of `SV_TYPE_DOMAIN_CTRL` 0x08 and `SV_TYPE_DOMAIN_BAKCTRL`
+  0x10), so a primary domain controller was reported as a plain server and
+  a host announcing only the time-source bit (0x20) as a domain controller.
 - **Node-status queries are no longer unresolved names.** An NBT-NS
   node-status query (`nbtstat -A`: name `*` or question type NBSTAT) was
   recorded as a name lookup, so `*` or the queried host appeared among the
