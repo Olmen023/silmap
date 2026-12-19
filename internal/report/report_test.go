@@ -198,7 +198,8 @@ func TestCSVFormulaInjection(t *testing.T) {
 		if err := CSV(&b, hosts); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(b.String(), "'"+name) {
+		// The list column also escapes "|" as "\|".
+		if !strings.Contains(b.String(), "'"+strings.ReplaceAll(name, "|", `\|`)) {
 			t.Errorf("formula hostname %q not neutralized in:\n%s", name, b.String())
 		}
 	}

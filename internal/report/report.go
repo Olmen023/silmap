@@ -1685,12 +1685,12 @@ func CSV(w io.Writer, hosts []model.Host) error {
 	}
 	for _, h := range hosts {
 		row := []string{
-			h.IP, h.MAC, strings.Join(h.Hostnames, "|"), h.OS,
-			fmt.Sprintf("%.2f", h.OSConfidence), strings.Join(h.OSSignals, "|"),
+			h.IP, h.MAC, csvList(h.Hostnames), h.OS,
+			fmt.Sprintf("%.2f", h.OSConfidence), csvList(h.OSSignals),
 			h.Device, h.Vendor, h.Domain, h.Role,
-			strings.Join(h.Services, "|"), strings.Join(h.Sources, "|"),
+			csvList(h.Services), csvList(h.Sources),
 			h.FirstSeen.Format(time.RFC3339), h.LastSeen.Format(time.RFC3339),
-			strings.Join(h.IPs, "|"),
+			csvList(h.IPs),
 		}
 		for i, f := range row {
 			row[i] = csvSafe(f)
@@ -1701,6 +1701,23 @@ func CSV(w io.Writer, hosts []model.Host) error {
 	}
 	cw.Flush()
 	return cw.Error()
+}
+
+// csvListEscaper escapes the list separator and its own escape character.
+var csvListEscaper = strings.NewReplacer(`\`, `\\`, `|`, `\|`)
+
+// csvList joins the elements of a list-valued column with "|". Each element is
+// first made formula-safe on its own (csvSafe only looks at the start of the
+// cell) and then has "\" and "|" escaped as "\\" and "\|", so a value that
+// contains the separator cannot read as two elements. The per-element formula
+// protection holds only for a consumer that splits on unescaped "|"; splitting
+// on every "|" is not safe for untrusted data.
+func csvList(vals []string) string {
+	esc := make([]string, len(vals))
+	for i, v := range vals {
+		esc[i] = csvListEscaper.Replace(csvSafe(v))
+	}
+	return strings.Join(esc, "|")
 }
 
 // csvSafe neutralizes spreadsheet formula injection: hostnames, vendor classes

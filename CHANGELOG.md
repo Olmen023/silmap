@@ -198,6 +198,15 @@ version may change flags or report formats.
 
 ### Changed
 
+- **CSV list columns escape their elements** (format change). `hostnames`,
+  `os_signals`, `services`, `sources` and `ips` join their values with `|`,
+  but a value containing `|` (a DHCP hostname accepts any byte) read as two,
+  and the formula guard only looked at the start of the cell, so splitting
+  `pc|=HYPERLINK(...)` gave a cell starting with `=`. Each element now has
+  `\` written as `\\` and `|` as `\|`, and gets the formula guard itself.
+  Split on unescaped `|` only: `docs/output-formats.md` explains how, and why
+  splitting on every `|` is unsafe for untrusted data. Single-valued columns
+  are unchanged.
 - **The ROE loader rejects mis-cased and repeated keys** (behaviour
   change). `encoding/json` matched keys without regard to case, Unicode folds
   included (`ſ` for `s`, the Kelvin sign for `k`), and let the last duplicate

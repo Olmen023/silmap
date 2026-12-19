@@ -121,19 +121,19 @@ are incomplete. The in-memory store never reports it.
 |---|---|
 | `ip` | Primary address |
 | `mac` | |
-| `hostnames` | Joined with `\|` |
+| `hostnames` | Joined with `\|`, each element escaped (see below) |
 | `os` | |
 | `os_confidence` | Two decimals (`0.00` when unknown) |
-| `os_signals` | Joined with `\|` |
+| `os_signals` | Joined with `\|`, each element escaped (see below) |
 | `device` | |
 | `vendor` | |
 | `domain` | |
 | `role` | |
-| `services` | Joined with `\|` |
-| `sources` | Joined with `\|` |
+| `services` | Joined with `\|`, each element escaped (see below) |
+| `sources` | Joined with `\|`, each element escaped (see below) |
 | `first_seen` | RFC 3339 |
 | `last_seen` | RFC 3339 |
-| `ips` | Every address, joined with `\|` (empty when the host has no list) |
+| `ips` | Every address, joined with `\|`, each element escaped (see below) (empty when the host has no list) |
 
 Differences from the JSON: the CSV has no `iface` column, none of the
 network-wide sections (gateways, conflicts, and so on) and no metadata.
@@ -145,3 +145,21 @@ the Unicode minus sign −), gets a leading
 apostrophe (`'`). A value that starts with one of those characters is
 therefore not byte-identical to the host's data; strip the apostrophe when
 you feed the CSV to another tool.
+
+In the list columns (`hostnames`, `os_signals`, `services`, `sources`, `ips`)
+the formula check is applied to every element, not only to the start of the
+cell, so for the list `[pc, =1]` the stored cell is `pc|'=1`. Each element is also
+escaped before joining, because a hostname may legitimately contain `|`
+(DHCP option 12 accepts any bytes): `\` becomes `\\` and `|` becomes `\|`.
+
+To read a list cell, split it on every `|` that is not preceded by an odd
+number of backslashes (a `|` after `\\` is a separator, a `|` after `\` is
+data), then unescape each element by turning `\\` into `\` and `\|` into `|`
+(a single left-to-right pass). Then strip a leading apostrophe if you need the
+original value. The scalar columns are not escaped: they are written as before.
+A host with one hostname `a|b` is stored as `a\|b`, one element, not two.
+The per-element formula protection holds only for this escape-aware split:
+splitting on every `|` (for example Excel's Text to columns) is not safe for
+untrusted data, because `x|=cmd` is stored as `x\|=cmd` and a naive split
+yields a piece that starts with `=`.
+An empty list and a list holding one empty string give the same empty cell.

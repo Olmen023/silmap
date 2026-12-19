@@ -441,8 +441,8 @@ func FuzzStructuredReports(f *testing.F) {
 				}
 			}
 		}
-		if got := records[1][2]; got != csvSafe(v) {
-			t.Fatalf("value %q: CSV hostnames = %q, want %q", v, got, csvSafe(v))
+		if got, want := records[1][2], csvList([]string{v}); got != want {
+			t.Fatalf("value %q: CSV hostnames = %q, want %q", v, got, want)
 		}
 	})
 }
