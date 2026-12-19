@@ -128,8 +128,10 @@ func llmnrSeeds(tb testing.TB) [][]byte {
 	query := &layers.DNS{QR: false, Questions: []layers.DNSQuestion{{Name: []byte("WPAD"), Type: layers.DNSTypeA, Class: layers.DNSClassIN}}}
 	// A reverse lookup (".arpa" is never a host name nor a poisoning candidate).
 	reverse := &layers.DNS{QR: false, Questions: []layers.DNSQuestion{{Name: []byte("30.0.0.10.in-addr.arpa"), Type: layers.DNSTypePTR, Class: layers.DNSClassIN}}}
+	// A uniqueness probe (type ANY for the sender's own name) is no lookup.
+	probe := &layers.DNS{QR: false, Questions: []layers.DNSQuestion{{Name: []byte("WORKSTATION1"), Type: llmnrTypeANY, Class: layers.DNSClassIN}}}
 	return [][]byte{serialize(tb, eth, ip, udp, resp), serialize(tb, eth, ip, udp, query),
-		serialize(tb, eth, ip, udp, reverse)}
+		serialize(tb, eth, ip, udp, reverse), serialize(tb, eth, ip, udp, probe)}
 }
 
 func nbtnsSeeds(tb testing.TB) [][]byte {
@@ -909,6 +911,10 @@ func propLLMNR(t *testing.T, data []byte, ev *model.Event) {
 	case arpName(string(dns.Questions[0].Name)):
 		if ev.Query != "" {
 			t.Errorf("llmnr: a reverse query names poisoning candidate %q", ev.Query)
+		}
+	case dns.Questions[0].Type == llmnrTypeANY:
+		if ev.Query != "" {
+			t.Errorf("llmnr: a type-ANY uniqueness probe names poisoning candidate %q", ev.Query)
 		}
 	default:
 		if ev.Query != string(dns.Questions[0].Name) {

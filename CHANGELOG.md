@@ -9,6 +9,11 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **An LLMNR uniqueness probe is not a poisoning candidate.** A type-ANY
+  query, the way a host verifies its own name before using it (RFC 4795
+  section 4.1), was recorded as a name the host looked for, so it could be
+  listed as a queried-but-unseen name. It now only sets the event summary;
+  A and AAAA lookups are unchanged.
 - **Only real HSRP is read as HSRP.** Any IPv4 UDP datagram with 1985 as
   its source or destination port, a first payload byte of 0 and at least 20
   bytes was parsed as an HSRPv1 hello: one side of a TFTP transfer, or any

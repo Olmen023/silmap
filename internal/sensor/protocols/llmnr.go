@@ -23,6 +23,9 @@ import (
 // reversed address is the responder's own source IP.
 type LLMNR struct{}
 
+// llmnrTypeANY is QTYPE ANY (255), which gopacket does not name.
+const llmnrTypeANY = layers.DNSType(255)
+
 // Protocol implements sensor.Parser.
 func (LLMNR) Protocol() model.Protocol { return model.ProtoLLMNR }
 
@@ -90,6 +93,14 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 		// Reverse query: it asks who owns an address. That is no name the host
 		// expects to exist, so it is not a Query (no poisoning candidate).
 		ev.Summary = "llmnr reverse query for " + string(dns.Questions[0].Name)
+	case !dns.QR && len(dns.Questions) > 0 && dns.Questions[0].Type == llmnrTypeANY:
+		// Uniqueness verification (RFC 4795 section 4.1): at start-up, on wake
+		// or on a new address a responder queries its OWN name to check that
+		// nobody else holds it, and implementations send that query with type
+		// ANY. Resolvers look names up with A/AAAA, so this is no lookup:
+		// answering it yields a name conflict, not a connection. It is not a Query (no poisoning candidate). The name is
+		// not taken as the Hostname either: the claim is still tentative.
+		ev.Summary = "llmnr uniqueness probe for " + string(dns.Questions[0].Name)
 	case !dns.QR && len(dns.Questions) > 0:
 		// Query (QR=0): a name the host expects to exist on the segment. The
 		// QR guard matters — a negative/empty response (QR=1, no answer) can echo
