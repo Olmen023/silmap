@@ -9,6 +9,13 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **A store write failure stops the capture at once again.** With `-db`, a
+  failed write (disk full, a locked file) left the sensor blocked until the
+  ROE time-box or Ctrl-C ended it, recording nothing more: the fix listed
+  under the store-error entry below had been lost in a later change. The
+  capture and any active sweep now stop as soon as the store fails, the audit
+  trail ends with `session_stop` reason `store_error`, and silmap exits 1
+  with the store error and no report, as before.
 - **An IP in a conflict is no longer named after a claimant.** A spoofer
   whose first frame claimed the DNS server's address was printed as that
   server ("DNS servers: 10.0.0.53 (attacker, Linux)"). A contested IP is now

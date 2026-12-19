@@ -204,7 +204,14 @@ func run(o options) (err error) {
 	// not only to the passive capture loop: the sweep transmits, so it must not
 	// outlive the authorized window. The deadline is the earlier of the time-box
 	// and the engagement expiry.
-	ctx, cancel := context.WithDeadline(ctx, r.CaptureDeadline(time.Now()))
+	ctx, cancelDeadline := context.WithDeadline(ctx, r.CaptureDeadline(time.Now()))
+	defer cancelDeadline()
+	// A store write failure must stop the capture and the active sweep at once:
+	// nobody drains the event channel once the correlator has returned, so the
+	// capture would otherwise block until the deadline. The cause lets Run tell
+	// the audit trail why it stopped (store_error).
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	cancel := func() { cancelCause(nil) }
 	defer cancel()
 
 	// Fail closed on the audit trail: if it is lost, the passive loop and an
@@ -239,7 +246,13 @@ func run(o options) (err error) {
 
 	corr := core.New(st)
 	errc := make(chan error, 1)
-	go func() { errc <- corr.Consume(s.Events()) }()
+	go func() {
+		err := corr.Consume(s.Events())
+		if err != nil {
+			cancelCause(fmt.Errorf("%w: %w", sensor.ErrConsumer, err))
+		}
+		errc <- err
+	}()
 
 	// An audit failure must not be returned before the correlator has drained
 	// the (now closed) event channel and the report is written: the captured

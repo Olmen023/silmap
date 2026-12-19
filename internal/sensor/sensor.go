@@ -174,10 +174,21 @@ func safeParse(p Parser, f Frame) (ev *model.Event, matched bool) {
 	return p.Parse(f)
 }
 
-// stopReason maps the context error that ended a capture to an audit reason:
-// a deadline (the ROE time-box or expiry) versus an operator interrupt.
-func stopReason(err error) string {
-	if errors.Is(err, context.DeadlineExceeded) {
+// ErrConsumer is the cancellation cause a caller gives the context (with
+// context.WithCancelCause) when the consumer of the event channel fails and so
+// stops draining it. Run then records the stop as store_error instead of
+// interrupted, and does not wait for the ROE deadline on a full channel.
+var ErrConsumer = errors.New("event consumer failed")
+
+// stopReason maps the cancellation cause of the capture context to an audit
+// reason: a deadline (the ROE time-box or expiry), a failed event consumer
+// (store_error) or anything else, an operator interrupt.
+func stopReason(cause error) string {
+	switch {
+	case errors.Is(cause, ErrConsumer):
+		// First: the store's own error may itself wrap a deadline.
+		return "store_error"
+	case errors.Is(cause, context.DeadlineExceeded):
 		return "deadline"
 	}
 	return "interrupted"
@@ -242,7 +253,7 @@ func (s *Sensor) Run(ctx context.Context) (err error) {
 		case <-s.audit.Failed():
 			return fmt.Errorf("capture stopped: %w", s.audit.Err())
 		case <-ctx.Done():
-			reason = stopReason(ctx.Err())
+			reason = stopReason(context.Cause(ctx))
 			return nil
 		case f, ok := <-s.source.Frames():
 			if !ok {
@@ -312,7 +323,7 @@ func (s *Sensor) Run(ctx context.Context) (err error) {
 				case <-s.audit.Failed():
 					return fmt.Errorf("capture stopped: %w", s.audit.Err())
 				case <-ctx.Done():
-					reason = stopReason(ctx.Err())
+					reason = stopReason(context.Cause(ctx))
 					return nil
 				}
 			}
