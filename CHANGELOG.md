@@ -9,6 +9,14 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **An IP in a conflict is no longer named after a claimant.** A spoofer
+  whose first frame claimed the DNS server's address was printed as that
+  server ("DNS servers: 10.0.0.53 (attacker, Linux)"). A contested IP is now
+  shown bare in the DNS, DHCP and gateway lists and in the Markdown priority
+  targets, and gives no infrastructure role to a claimant's graph node; the
+  conflict line still lists the claimants. A MAC expected there (an FHRP
+  virtual MAC or a VRRP node) still names it. The JSON and the graph's edges
+  are unchanged.
 - **Live capture on an interface outside the ROE is refused at startup.**
   `-live <iface>` on an interface that is not in the ROE's authorized
   interfaces now exits with status 1 and the same wording as the `-active-arp`

@@ -166,7 +166,14 @@ the crashing inputs it has found kept as regression seeds.
   also claims (an IP conflict, or another host's own IP — typically the real
   router owning the gateway) are listed as the stronger evidence. A MAC
   holding gateway IPs only (a VRRP virtual MAC with several VIPs) is not
-  flagged. Known false positives: proxy ARP (a router answering for
+  flagged. More generally, an IP in a conflict is never named after a
+  claimant: the DNS, DHCP and gateway lists, the Markdown priority targets and
+  the graph's infrastructure roles show it bare (the conflict line lists the
+  claimants), unless the MAC is expected there (an FHRP virtual MAC or a VRRP
+  node). With a single claimant and a silent real server there is no
+  conflict, so a name next to an infrastructure IP only means that host
+  claimed the address; it does not prove the host is the server.
+  Known false positives: proxy ARP (a router answering for
   hosts behind it), routers or firewalls with several addresses on one segment
   (secondary addresses, VRRP/HSRP/CARP running with the real MAC), and similar
   devices that answer ARP on behalf of others. A passive sensor cannot tell

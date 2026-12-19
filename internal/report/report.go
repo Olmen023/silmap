@@ -720,6 +720,34 @@ func dashIfEmpty(s string) string {
 	return s
 }
 
+// contestedNamer returns the predicate "may the host with this MAC be named
+// after this IP?". An IP that is not contested is free to name its owner. A
+// contested IP (claimed by several MACs) names nobody except a MAC in the
+// conflict's Expected set (an FHRP virtual MAC or a VRRP cluster node): a
+// host's primary IP is just the first one seen for its MAC, so a spoofer whose
+// first frame claimed the DNS or DHCP server's address would otherwise be
+// printed as that server. The conflict line already lists every claimant.
+func contestedNamer(conflicts []store.IPConflict) func(mac, ip string) bool {
+	if len(conflicts) == 0 {
+		return func(string, string) bool { return true }
+	}
+	allowed := make(map[string]map[string]bool, len(conflicts))
+	for _, c := range conflicts {
+		set := allowed[c.IP]
+		if set == nil {
+			set = map[string]bool{}
+			allowed[c.IP] = set
+		}
+		for _, e := range expectedMACs(c) {
+			set[strings.ToLower(e)] = true
+		}
+	}
+	return func(mac, ip string) bool {
+		set, contested := allowed[ip]
+		return !contested || set[strings.ToLower(mac)]
+	}
+}
+
 // annotateIPs renders each infrastructure IP, appending the identity of the
 // host that owns it (hostname and/or OS) when one announced itself — so a
 // gateway or DNS server that is also a discovered host is shown as such. The
@@ -729,10 +757,20 @@ func dashIfEmpty(s string) string {
 // A host suspected of ARP-spoofing a gateway (inv.SuspectedARPSpoofing) never
 // names a gateway IP it claims, whether primary or secondary: the IP is shown
 // bare, so the report does not credit the impersonator with the gateway role.
+//
+// The same holds for every IP in inv.Conflicts that it annotates, infrastructure
+// or not (the priority targets pass servers and domain controllers too): while
+// several MACs claim an address its owner is ambiguous, and a host's primary IP
+// is only the first one seen for its MAC. Such an IP names a host only when that
+// host's MAC is Expected in the conflict (an FHRP virtual MAC or a VRRP cluster
+// node); otherwise it is shown bare and the conflict line lists the claimants.
 func annotateIPs(ips []string, inv Inventory, name, osFmt func(string) string) []string {
 	hosts := inv.Hosts
 	barred := suspectGateways(inv)
-	names := func(h model.Host, ip string) bool { return !barred[h.MAC][ip] }
+	mayName := contestedNamer(inv.Conflicts)
+	names := func(h model.Host, ip string) bool {
+		return !barred[h.MAC][ip] && mayName(h.MAC, ip)
+	}
 	byIP := make(map[string]model.Host, len(hosts))
 	for _, h := range hosts {
 		if names(h, h.IP) {
@@ -1126,6 +1164,8 @@ type Inventory struct {
 	// dropped. "hosts" counts the new hosts refused at store.MaxHosts and
 	// "ip-macs" the new MACs of an IP not recorded at store.MaxMACsPerIP, and
 	// "conflict-ips" the new IPs not tracked for conflicts at store.MaxConflictIPs.
+	// "observations" counts the rows of the observation log dropped at
+	// store.MaxObservations (only the SQLite store reports it).
 	Truncated map[string]int `json:"truncated,omitempty"`
 	// OutOfScope counts, per field ("source", "gateway", "hostname",
 	// "summary", …), the removals the sensor's ROE filter made during this

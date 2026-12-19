@@ -105,7 +105,12 @@ func BuildGraph(inv Inventory) Graph {
 	// A host suspected of ARP-spoofing a gateway (inv.SuspectedARPSpoofing)
 	// owns no gateway IP it claims: the address then materializes as an "ip:"
 	// node carrying the gateway role, and the host is marked "suspect" instead.
+	// Ownership (hostByIP, which the queried edges use) is not affected by
+	// conflicts; only the infrastructure role is: a contested IP gives the
+	// infra role solely to a host whose MAC is Expected in the conflict
+	// (contestedNamer), so no claimant is credited with it.
 	barred := suspectGateways(inv)
+	mayName := contestedNamer(inv.Conflicts)
 	owned := func(h model.Host) []string {
 		var out []string
 		if h.IP != "" && !barred[h.MAC][h.IP] {
@@ -143,17 +148,23 @@ func BuildGraph(inv Inventory) Graph {
 		set("services", strings.Join(h.Services, ","))
 		set("sources", strings.Join(h.Sources, ","))
 		ips := owned(h)
+		var infraIPs []string
+		for _, ip := range ips {
+			if mayName(h.MAC, ip) {
+				infraIPs = append(infraIPs, ip)
+			}
+		}
 		var infra []string
-		if anyIn(inv.Gateways, ips) {
+		if anyIn(inv.Gateways, infraIPs) {
 			infra = append(infra, "gateway")
 		}
-		if anyIn(inv.DNSServers, ips) {
+		if anyIn(inv.DNSServers, infraIPs) {
 			infra = append(infra, "dns")
 		}
-		if anyIn(inv.DHCPServers, ips) {
+		if anyIn(inv.DHCPServers, infraIPs) {
 			infra = append(infra, "dhcp-server")
 		}
-		for _, ip := range ips {
+		for _, ip := range infraIPs {
 			if mgmtIPs[ip] {
 				infra = append(infra, "mgmt")
 				break

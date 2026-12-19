@@ -128,8 +128,9 @@ func TestReportBranches(t *testing.T) {
 	}
 	// priorityTargets: the DC/gateway IP appears once carrying all its reasons,
 	// including the contested (ARP-spoofing) one, and a contested-only IP is on
-	// the shortlist too.
-	if want := "10.0.0.1 (DC01) — domain controller, gateway, contested — possible ARP spoofing"; !strings.Contains(md.String(), want) {
+	// the shortlist too. The gateway is contested by two ordinary MACs, so it is
+	// shown bare: DC01 is only one of the claimants.
+	if want := "10.0.0.1 — domain controller, gateway, contested — possible ARP spoofing"; !strings.Contains(md.String(), want) {
 		t.Errorf("markdown priority targets missing %q in:\n%s", want, md.String())
 	}
 	if want := "10.0.0.42 — contested — possible ARP spoofing"; !strings.Contains(md.String(), want) {
