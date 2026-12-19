@@ -60,7 +60,7 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 	switch {
 	case dns.QR && len(dns.Answers) > 0 && isReverseResponse(&dns):
 		// Reverse response: only a PTR for the responder's own address names it.
-		ev.Hostname = llmnrPTRHostname(&dns, ip)
+		ev.Hostname = ptrOwnHostname(&dns, ip)
 		ev.Summary = "llmnr reverse response"
 		if ev.Hostname != "" {
 			ev.Summary += " " + ev.Hostname
@@ -112,13 +112,13 @@ func isReverseResponse(d *layers.DNS) bool {
 	return false
 }
 
-// llmnrPTRHostname returns the host name a reverse (PTR) response gives for
-// the responder, or "". It is accepted only when the PTR owner name maps back
+// ptrOwnHostname (shared with mDNS) returns the host name a reverse (PTR)
+// response gives for the responder, or "". It is accepted only when the PTR owner name maps back
 // to the responder's own source IP — the owner of an address answers for it —
 // and the target is a plain host name (not ".arpa", not a service name).
 // Anything else (a PTR for another address, e.g. answered over the other IP
 // family, or a malformed reverse name) leaves the responder unnamed.
-func llmnrPTRHostname(d *layers.DNS, srcIP string) string {
+func ptrOwnHostname(d *layers.DNS, srcIP string) string {
 	src := net.ParseIP(srcIP)
 	if src == nil {
 		return ""

@@ -9,6 +9,15 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **Browser and mDNS no longer misname hosts.** A Browser datagram took its
+  destination NetBIOS name as the sender's domain, so a domain controller's
+  direct reply to `CLIENT7<00>` gave it the domain `CLIENT7`, for good (the
+  first domain wins). The destination is now the domain only when it names a
+  group or domain: suffix `<1b>`, `<1c>`, `<1d>` or `<1e>`, or `<00>` on a
+  group or broadcast datagram. In mDNS a reverse-lookup response recorded the
+  `.arpa` name as the hostname; as in LLMNR, a `.arpa` name is now never a
+  hostname or a lookup, and a reverse PTR names the sender, with its target,
+  only when it maps to the sender's own address.
 - **Every store write failure stops the capture.** The correlator ignored
   the error of every write but the observation log and the host upsert, so
   with `-db` a briefly locked file or an I/O error on a hostname, network fact,

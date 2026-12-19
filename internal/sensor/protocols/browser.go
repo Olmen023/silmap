@@ -51,10 +51,13 @@ func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
 
 	// The destination NetBIOS name (after the 34-byte source name field) is
 	// the workgroup/domain the host announces into.
-	// "__MSBROWSE__" is the master-browser group, not a workgroup.
+	// "__MSBROWSE__" is the master-browser group, not a workgroup. The name is
+	// taken as the domain only when it names a group or domain (browserGroupDest):
+	// a direct datagram to a host name (a DC's reply to CLIENT7<00>) is not the
+	// sender's domain.
 	domain := ""
 	if len(p) >= 14+34 {
-		if dn, _, ok := decodeNBName(p[14+34:]); ok && !strings.Contains(dn, "__MSBROWSE__") {
+		if dn, suf, ok := decodeNBName(p[14+34:]); ok && !strings.Contains(dn, "__MSBROWSE__") && browserGroupDest(p[0], suf) {
 			domain = dn
 		}
 	}
@@ -80,6 +83,21 @@ func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
 		Summary:   strings.TrimSpace("browser " + op + " " + role),
 	}
 	return ev, true
+}
+
+// browserGroupDest reports whether a datagram's destination NetBIOS name (type
+// msgType, suffix suf) names a group or domain. The 0x1b, 0x1c, 0x1d and 0x1e
+// suffixes always do; <00> is a workgroup name only for a group (0x11) or
+// broadcast (0x12) datagram, since for a direct unique datagram (0x10) it is a
+// host's name. Anything else (<20>, <03>, ...) names a host or a service.
+func browserGroupDest(msgType, suf byte) bool {
+	switch suf {
+	case 0x1b, 0x1c, 0x1d, 0x1e:
+		return true
+	case 0x00:
+		return msgType == 0x11 || msgType == 0x12
+	}
+	return false
 }
 
 // browseRole locates the mailslot browse payload and, for announcement

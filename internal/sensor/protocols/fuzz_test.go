@@ -855,6 +855,10 @@ func propMDNS(t *testing.T, data []byte, ev *model.Event) {
 	if !safeDecodeDNS(&dns, udpPayload(data)) {
 		t.Fatal("mdns: event for a payload that is not DNS")
 	}
+	// A ".arpa" name is never a hostname nor a looked-up name.
+	if arpName(ev.Hostname) || arpName(ev.Query) {
+		t.Errorf("mdns: .arpa name taken as host/query: %+v", ev)
+	}
 	if ev.Service != "" && !serviceRe.MatchString(ev.Service) {
 		t.Errorf("mdns: Service = %q is not a service label (no '/', lower-case)", ev.Service)
 	}
@@ -1007,6 +1011,20 @@ func propBrowser(t *testing.T, data []byte, ev *model.Event) {
 	// The announced domain is a NetBIOS name or the 16-byte ServerName field.
 	if len(ev.Domain) > 16 {
 		t.Errorf("browser: Domain = %q is longer than the 16-byte field", ev.Domain)
+	}
+	// Outside a DomainAnnouncement the domain is the destination NetBIOS name,
+	// and only when that names a group or domain: <1b>-<1e>, or <00> for a
+	// group/broadcast datagram.
+	if ev.Domain != "" && !strings.HasPrefix(ev.Summary, "browser domain-announce") {
+		if len(p) < 14+34 {
+			t.Errorf("browser: Domain = %q from a %d-byte datagram with no destination name", ev.Domain, len(p))
+			return
+		}
+		dn, suf, ok := decodeNBName(p[14+34:])
+		group := suf >= 0x1b && suf <= 0x1e || suf == 0x00 && (p[0] == 0x11 || p[0] == 0x12)
+		if !ok || dn != ev.Domain || !group {
+			t.Errorf("browser: Domain = %q from destination %q<%02x> of datagram type %#x", ev.Domain, dn, suf, p[0])
+		}
 	}
 	switch ev.Role {
 	case "", "dc", "server", "workstation":

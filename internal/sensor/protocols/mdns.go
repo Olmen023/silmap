@@ -68,6 +68,11 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		}
 		ev.Hostname = own
 		if ev.Hostname == "" {
+			// A reverse PTR names the sender only when it maps back to the
+			// sender's own IP; a ".arpa" name is never a hostname.
+			ev.Hostname = ptrOwnHostname(&dns, ip)
+		}
+		if ev.Hostname == "" {
 			ev.Hostname = firstHostname(&dns)
 		}
 		// With both the sender's own address and another host's in one
@@ -119,7 +124,7 @@ func mdnsAddrOwner(d *layers.DNS, srcIP string) (own string, foreign, mixed bool
 		}
 		if rr.IP.Equal(src) {
 			matched = true
-			if own == "" && len(rr.Name) > 0 {
+			if own == "" && len(rr.Name) > 0 && !isArpaName(string(rr.Name)) {
 				own = string(rr.Name)
 			}
 		} else {
@@ -141,7 +146,7 @@ func mdnsNameQuery(d *layers.DNS) string {
 			continue
 		}
 		name := string(q.Name)
-		if name != "" && !strings.HasPrefix(name, "_") {
+		if name != "" && !strings.HasPrefix(name, "_") && !isArpaName(name) {
 			return name
 		}
 	}
@@ -278,17 +283,17 @@ func validServiceName(s string) bool {
 // recording one as a hostname would mislabel the host.
 func firstHostname(d *layers.DNS) string {
 	for _, a := range d.Answers {
-		if (a.Type == layers.DNSTypeA || a.Type == layers.DNSTypeAAAA) && len(a.Name) > 0 {
+		if (a.Type == layers.DNSTypeA || a.Type == layers.DNSTypeAAAA) && len(a.Name) > 0 && !isArpaName(string(a.Name)) {
 			return string(a.Name)
 		}
 	}
 	for _, a := range d.Answers {
-		if n := string(a.Name); n != "" && !isServiceName(n) {
+		if n := string(a.Name); n != "" && !isServiceName(n) && !isArpaName(n) {
 			return n
 		}
 	}
 	for _, q := range d.Questions {
-		if n := string(q.Name); n != "" && !isServiceName(n) {
+		if n := string(q.Name); n != "" && !isServiceName(n) && !isArpaName(n) {
 			return n
 		}
 	}
