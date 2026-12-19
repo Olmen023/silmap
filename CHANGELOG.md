@@ -9,6 +9,14 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **A domain controller no longer stays a "server".** A host's role was
+  first-wins, and NBT-NS and Browser give a domain controller both
+  "server" (its `<20>` name, a server announcement) and "dc" (`<1c>` or
+  `<1b>`), so a DC whose server record was captured first stayed "server"
+  and the result depended on capture order. "dc" now replaces "server"
+  or "workstation", in memory and in SQLite, and is never replaced; other
+  roles (a network device, a phone) stay first-wins, so a late forged
+  `<1c>` cannot relabel a router.
 - **Browser reads the domain-controller flags correctly.** The role taken
   from a Browser announcement's server type used the wrong bits (0x10 and
   0x20 instead of `SV_TYPE_DOMAIN_CTRL` 0x08 and `SV_TYPE_DOMAIN_BAKCTRL`

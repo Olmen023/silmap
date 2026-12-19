@@ -172,8 +172,9 @@ func TestPerHostListsArrivalOrderParity(t *testing.T) {
 }
 
 // TestSQLiteDomainRelsBounded guarantees a flood of distinct (domain, role)
-// pairs leaves at most two domain_rels rows per host (the first domain and the
-// first role, as the in-memory store keeps), and the projection still matches.
+// pairs leaves at most three domain_rels rows per host (the first domain, the
+// first role and the single "dc" upgrade row), and the projection still
+// matches the in-memory store: the first domain, role "dc".
 func TestSQLiteDomainRelsBounded(t *testing.T) {
 	db, err := OpenSQLite(filepath.Join(t.TempDir(), "rels.db"))
 	if err != nil {
@@ -182,16 +183,21 @@ func TestSQLiteDomainRelsBounded(t *testing.T) {
 	defer db.Close()
 	id, err := db.UpsertHost("10.0.0.5", "aa:bb:cc:00:00:05", "eth0", time.Now())
 	noErr(t, err)
-	noErr(t, db.AddDomainRel(id, "", "dc"))
+	noErr(t, db.AddDomainRel(id, "D00", ""))
+	noErr(t, db.AddDomainRel(id, "", "server"))
 	for i := 0; i < 50; i++ {
-		noErr(t, db.AddDomainRel(id, fmt.Sprintf("D%02d", i), fmt.Sprintf("r%02d", i)))
+		role := fmt.Sprintf("r%02d", i)
+		if i%2 == 0 {
+			role = "dc"
+		}
+		noErr(t, db.AddDomainRel(id, fmt.Sprintf("D%02d", i), role))
 	}
 	var n int
 	if err := db.db.QueryRow(`SELECT COUNT(*) FROM domain_rels WHERE host_id=?`, id).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 2 {
-		t.Errorf("domain_rels rows = %d, want 2 (first domain, first role)", n)
+	if n != 3 {
+		t.Errorf("domain_rels rows = %d, want 3 (first domain, first role, one dc upgrade)", n)
 	}
 	if h := db.Hosts()[0]; h.Domain != "D00" || h.Role != "dc" {
 		t.Errorf("domain/role = %q/%q, want D00/dc", h.Domain, h.Role)

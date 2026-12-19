@@ -1076,9 +1076,15 @@ func (s *SQLite) AddOSGuess(hostID int64, family string, confidence float64, sig
 }
 
 // AddDomainRel records the host's domain and/or role, first non-empty of each
-// wins as in the in-memory store. Only a value the host still lacks is stored,
-// so a host holds at most two rows however many (domain, role) pairs a flood
-// announces; Hosts reads them in arrival order.
+// wins as in the in-memory store, except that role "dc" may follow a role of
+// "server" or "workstation" (the ambiguous NetBIOS/Browser roles: a DC's
+// HOST<20> "server" can be seen before its DOMAIN<1c> "dc", and the result
+// must not depend on capture order). It never follows "network-device" or
+// "phone". Only a value the host still lacks is stored, plus one "dc" row, so a
+// host holds at most three rows however many (domain, role) pairs a flood
+// announces; Hosts reads them in arrival order and applies the same upgrade.
+// Trade-off: a forged late <1c> can relabel only a NetBIOS server or
+// workstation; the spoofing power is unchanged in kind.
 func (s *SQLite) AddDomainRel(hostID int64, domain, role string) error {
 	if domain == "" && role == "" {
 		return nil
@@ -1088,12 +1094,13 @@ func (s *SQLite) AddDomainRel(hostID int64, domain, role string) error {
 		 SELECT ?, d, r FROM (SELECT
 		   CASE WHEN ? != '' AND NOT EXISTS(SELECT 1 FROM domain_rels WHERE host_id=? AND domain != '')
 		        THEN ? ELSE '' END AS d,
-		   CASE WHEN ? != '' AND NOT EXISTS(SELECT 1 FROM domain_rels WHERE host_id=? AND role != '')
+		   CASE WHEN ? != '' AND (NOT EXISTS(SELECT 1 FROM domain_rels WHERE host_id=? AND role != '')
+		        OR (? = 'dc' AND NOT EXISTS(SELECT 1 FROM domain_rels WHERE host_id=? AND role NOT IN ('', 'server', 'workstation'))))
 		        THEN ? ELSE '' END AS r)
 		 WHERE d != '' OR r != ''`,
 		hostID,
 		domain, hostID, domain,
-		role, hostID, role)
+		role, hostID, role, hostID, role)
 }
 
 // exec runs a single-statement write in the batch.
@@ -1445,7 +1452,8 @@ func (s *SQLite) Hosts() []model.Host {
 			if dom != "" && h.Domain == "" {
 				h.Domain = dom
 			}
-			if role != "" && h.Role == "" {
+			// First role wins, but "dc" upgrades server/workstation (as in Memory).
+			if role != "" && (h.Role == "" || (role == "dc" && (h.Role == "server" || h.Role == "workstation"))) {
 				h.Role = role
 			}
 		}

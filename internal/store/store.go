@@ -812,7 +812,17 @@ func (m *Memory) AddOSGuess(hostID int64, family string, confidence float64, sig
 	return nil
 }
 
-// AddDomainRel records the host's domain and/or role (first non-empty wins).
+// AddDomainRel records the host's domain and/or role. The first non-empty
+// domain wins, and so does the first role, with one exception: "dc" may
+// replace a role of "server" or "workstation" only. Those are the ambiguous
+// NetBIOS/Browser roles: a DC announces HOST<20> (role "server") and
+// DOMAIN<1c> (role "dc") in no fixed order, and Browser announcements also
+// give "server"/"workstation", so pure first-wins made the result depend on
+// capture order. "dc" never replaces "network-device" or "phone"
+// (CDP/NDP/EIGRP/RIP) and is never replaced. Trade-off: a forged late <1c> can
+// relabel only a NetBIOS server or workstation as "dc"; before, it could do
+// that by arriving first, so the spoofing power is unchanged in kind. The
+// SQLite store (AddDomainRel and the Hosts projection) must stay in step.
 func (m *Memory) AddDomainRel(hostID int64, domain, role string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -820,7 +830,7 @@ func (m *Memory) AddDomainRel(hostID int64, domain, role string) error {
 		if domain != "" && h.Domain == "" {
 			h.Domain = domain
 		}
-		if role != "" && h.Role == "" {
+		if role != "" && (h.Role == "" || (role == "dc" && (h.Role == "server" || h.Role == "workstation"))) {
 			h.Role = role
 		}
 	}
