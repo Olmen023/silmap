@@ -166,6 +166,13 @@ var ErrHostIPsFull = errors.New("store: host IP list is full, address refused")
 var ErrHostsFull = errors.New("store: host table is full, new host refused")
 
 // Store persists raw observations and the derived host graph.
+//
+// Error contract of every write method: a value the store refuses, caps or
+// already holds, or one for an unknown host id, is NOT an error (a cap is
+// counted in Truncated and the call returns nil). The only refusals reported
+// through a return value are UpsertHost's two sentinels, ErrHostsFull and
+// ErrHostIPsFull. Any other error means the store itself failed, and the
+// caller must stop the capture (core.Consume does).
 type Store interface {
 	SaveObservation(model.Event) error
 	// UpsertHost creates or refreshes a host and returns its id. A host holds at

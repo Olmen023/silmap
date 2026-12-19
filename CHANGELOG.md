@@ -9,6 +9,13 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **Every store write failure stops the capture.** The correlator ignored
+  the error of every write but the observation log and the host upsert, so
+  with `-db` a briefly locked file or an I/O error on a hostname, network fact,
+  service, OS guess, device, domain, vendor, source or wanted name/IP left
+  that data out and the run still exited 0. Any store write error now stops
+  the capture with `store_error`, exit 1 and no report. A refused, capped or
+  duplicate value is still not an error.
 - **Output paths can no longer overwrite the audit log, the ROE or the
   capture.** `-o` naming the audit log (`<-out>/silmap-audit.jsonl`), the ROE
   or the pcap replaced it with the report at the end of the run, and `-db`
