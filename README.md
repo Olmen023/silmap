@@ -408,7 +408,8 @@ locally-administered / randomized MAC — the U/L bit set, no real OUI — so a
 privacy-randomizing client or a forged/spoofed address stands out) into the host
 graph. Persistence is available via a pure-Go SQLite backend (`-db`); without
 it the store is in-memory. A reused database is read through the current ROE:
-the report never shows what lies outside it, and the file is left untouched.
+the report never shows what lies outside it, and that filter removes nothing
+from the file (it filters the report only).
 
 ## Active sweep (opt-in)
 
@@ -719,7 +720,7 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-live` | | Capture live on an interface (linux + cgo build, or a Windows `-tags npcap` build with Npcap); not together with `-pcap` |
 | `-list-ifaces` | | List the local capture interfaces and exit (no ROE or audit); takes no other flag |
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
-| `-db` | | SQLite file to persist the inventory (default: in-memory); a reused file is never modified, and the report is re-filtered by the current ROE (CIDRs and interfaces) |
+| `-db` | | SQLite file to persist the inventory (default: in-memory). A reused file keeps what it holds and gains what this run captures. The report is re-filtered by the current ROE (CIDRs and interfaces); that filter changes the output only and deletes nothing from the file. The file is opened read-write by default, also for a re-export with no capture source (journal mode, schema and index upkeep on open and close), so its bytes and modification time can change: work on a copy if its hash is evidence |
 | `-out` | `.` | Directory for the audit log (`silmap-audit.jsonl`). `-db` and `-o` paths are used as given, not placed in it |
 | `-format` | `text` | Output format: `text`, `json`, `md` (alias `markdown`), `csv`, `graph` or `graphml` |
 | `-json` | `false` | Shortcut for `-format json` |

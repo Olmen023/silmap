@@ -21,6 +21,11 @@ version may change flags or report formats.
   log, recorded a `session_start` and only then failed. It now fails (exit 1)
   before the capture source, the audit log or the database is opened;
   `-active-dry-run` still previews the sweep on every build.
+- **The README no longer says a reused `-db` file is never modified.** A
+  reused database keeps what it holds and gains what the run captures, and it
+  is opened read-write even for a re-export with no capture source, so its
+  bytes can change; only the ROE filter leaves it alone. The `-db` flag row
+  and the persistence paragraph now say so.
 - **A device announcing address 0.0.0.0 is kept.** A CDP or LLDP
   management address of 0.0.0.0 (or `::`), or an MNDP announcement sent
   from 0.0.0.0 with no usable IPv4 TLV (a phone before DHCP, a switch or
