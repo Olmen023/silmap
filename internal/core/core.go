@@ -215,7 +215,13 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 				return err
 			}
 		}
-		if e.Protocol == model.ProtoMDNS && e.Service != "" {
+		// The mDNS service is a weak Apple hint. It is dropped when the model
+		// says otherwise: a known non-Apple model (Samba's "MacSamba") on any
+		// service, or a model OSFromDevice already judges on a device-info
+		// announcement. An unrecognised model keeps the hint (e.g.
+		// AudioAccessory5,1).
+		if e.Protocol == model.ProtoMDNS && e.Service != "" && !fingerprint.IsNonAppleModel(e.Device) &&
+			!(e.Service == "device-info" && deviceFamily(e.Device) != "") {
 			if fam, conf := fingerprint.OSFromService(e.Service); fam != "" {
 				if err := c.store.AddOSGuess(id, fam, conf, "mdns:"+e.Service); err != nil {
 					return err
@@ -261,4 +267,10 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		}
 	}
 	return nil
+}
+
+// deviceFamily returns the OS family OSFromDevice names for a model, or "".
+func deviceFamily(device string) string {
+	fam, _ := fingerprint.OSFromDevice(device)
+	return fam
 }

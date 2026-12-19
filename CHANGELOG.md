@@ -9,6 +9,18 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **A Samba server is no longer guessed to be Apple from mDNS.** Samba's
+  vfs_fruit announces `model=MacSamba` on `_device-info._tcp`; the model
+  matched the "mac" prefix (Apple 0.8) and the device-info service added a
+  weak Apple hint (0.6). `MacSamba` now gives no OS guess, and in the same
+  announcement no mDNS service adds an Apple hint either. A device-info
+  announcement whose model is recognised is judged by the model alone; an
+  unrecognised Apple model (e.g. `AudioAccessory5,1`) keeps the weak hint.
+- **DNS-SD enumeration is no longer recorded as a service.** A response
+  answering service-type enumeration (`_services._dns-sd._udp`) or a
+  domain-enumeration query (`b`, `db`, `lb`, `r`, `dr._dns-sd._udp`) gave
+  the host service "dns-sd", hiding a real service later in the same
+  packet. These names are now skipped.
 - **Name matching ignores case and a trailing dot.** The report trimmed
   `.local` before lower-casing, so a query for `PRINTER.LOCAL` was listed
   in `queried_unseen` as a poisoning candidate although host "printer" was

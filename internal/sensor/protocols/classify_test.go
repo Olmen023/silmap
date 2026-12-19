@@ -46,6 +46,14 @@ func TestMDNSHostnameAndService(t *testing.T) {
 	if got := mdnsService(d); got != "afp" {
 		t.Errorf("mdnsService = %q, want afp (from the question)", got)
 	}
+	// A service-type enumeration question does not shadow the real service after it.
+	enum := &layers.DNS{
+		Questions: []layers.DNSQuestion{{Name: []byte("_services._dns-sd._udp.local")}},
+		Answers:   []layers.DNSResourceRecord{{Name: []byte("_ipp._tcp.local"), Type: layers.DNSTypePTR}},
+	}
+	if got := mdnsService(enum); got != "printer" {
+		t.Errorf("mdnsService past enumeration = %q, want printer", got)
+	}
 
 	// Falls back to the first question name when there is no A/AAAA answer.
 	q := &layers.DNS{Questions: []layers.DNSQuestion{{Name: []byte("host.local")}}}
@@ -79,6 +87,8 @@ func TestServiceLabel(t *testing.T) {
 		"_rfb._tcp.local":         "vnc",
 		"_http._tcp.local":        "http",
 		"_custom._tcp.local":      "custom", // generic leading token
+		"b._dns-sd._udp.local":    "",       // RFC 6763 domain enumeration
+		"_dns-sd._udp.local":      "",       // leading label (HasPrefix branch)
 		"host.local":              "",       // not a service type
 		"":                        "",
 	}

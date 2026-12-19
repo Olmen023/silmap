@@ -194,6 +194,13 @@ func mdnsService(d *layers.DNS) string {
 
 func serviceLabel(name string) string {
 	s := strings.ToLower(name)
+	// RFC 6763 §9 service-type enumeration (_services._dns-sd._udp) and §11
+	// domain enumeration (b/db/lb/r/dr._dns-sd._udp) are meta-queries, not a
+	// service the sender offers; "dns-sd" must not be recorded, and mdnsService
+	// moves on to the next name.
+	if strings.HasPrefix(s, "_dns-sd._udp") || strings.Contains(s, "._dns-sd._udp") {
+		return ""
+	}
 	if !strings.Contains(s, "._tcp") && !strings.Contains(s, "._udp") {
 		return ""
 	}
