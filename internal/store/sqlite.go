@@ -1077,10 +1077,9 @@ func (s *SQLite) AddOSGuess(hostID int64, family string, confidence float64, sig
 
 // AddDomainRel records the host's domain and/or role, first non-empty of each
 // wins as in the in-memory store, except that role "dc" may follow a role of
-// "server" or "workstation" (the ambiguous NetBIOS/Browser roles: a DC's
-// HOST<20> "server" can be seen before its DOMAIN<1c> "dc", and the result
-// must not depend on capture order). It never follows "network-device" or
-// "phone". Only a value the host still lacks is stored, plus one "dc" row, so a
+// "server" or "workstation" (a DC's Browser role can be seen before its
+// DOMAIN<1c> "dc", and the result must not depend on capture order). It never
+// follows "network-device" or "phone". Only a value the host still lacks is stored, plus one "dc" row, so a
 // host holds at most three rows however many (domain, role) pairs a flood
 // announces; Hosts reads them in arrival order and applies the same upgrade.
 // Trade-off: a forged late <1c> can relabel only a NetBIOS server or

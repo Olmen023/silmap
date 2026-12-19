@@ -72,7 +72,7 @@ func Frames() [][]byte {
 		arpReply(mac("00:03:93:00:00:50"), net.IP{10, 0, 0, 50}),
 	)
 
-	// mDNS A record for the NAS, with a device-info/afp hint → Apple.
+	// mDNS A record for the NAS announcing AFP (no OS hint: AFP alone is not Apple).
 	out = append(out, mdnsA(mac("00:03:93:00:00:50"), net.IP{10, 0, 0, 50}, "nas.local", "_afpovertcp._tcp.local"))
 
 	// SSDP NOTIFY from a Raspberry Pi media server (10.0.0.55): the UPnP device
@@ -89,15 +89,20 @@ func Frames() [][]byte {
 	out = append(out, dhcpAck(mac("00:14:22:00:00:70"), net.IP{10, 0, 0, 70}))
 
 	// NBT-NS name registration from a Windows file server (10.0.0.60): the 0x20
-	// suffix marks the file-server service (role=server), and the broadcast
-	// carries the host's real default TTL (128 → Windows), demonstrating
-	// TTL-based OS fingerprinting from NBT-NS, the other TTL source.
+	// suffix names the file-server service but sets no role (every Windows
+	// desktop registers it too), and the broadcast carries the host's real
+	// default TTL (128 → Windows), demonstrating TTL-based OS fingerprinting
+	// from NBT-NS, the other TTL source. Its Browser announcement carries
+	// SV_TYPE_SERVER_NT (0x00009003), which is what makes it role=server.
 	out = append(out, nbtns(mac("00:14:22:00:00:60"), net.IP{10, 0, 0, 60}, "FILESRV01", 0x20))
+	out = append(out, browse(mac("00:14:22:00:00:60"), net.IP{10, 0, 0, 60}, "FILESRV01", "CORP", 10, 0, 0x00009003))
 
 	// Windows Browser HostAnnouncement from a workstation (10.0.0.65): the
 	// NetBIOS datagram carries its workgroup (CORP) and OS version 10.0, so
 	// Browser corroborates OS=Windows via the version string (not just TTL).
-	out = append(out, browse(mac("00:14:22:00:00:65"), net.IP{10, 0, 0, 65}, "DESKTOP07", "CORP", 10, 0, 0x00000001))
+	// ServerType 0x00011003 is what Windows 10 sends: Workstation, Server, NT
+	// and Potential Browser bits, without SV_TYPE_SERVER_NT, so a workstation.
+	out = append(out, browse(mac("00:14:22:00:00:65"), net.IP{10, 0, 0, 65}, "DESKTOP07", "CORP", 10, 0, 0x00011003))
 
 	// HSRP: the virtual gateway 10.0.0.1, announced by the active router
 	// 10.0.0.2. As on a real network the hello leaves from the group's virtual

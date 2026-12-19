@@ -9,6 +9,15 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **A Windows desktop is no longer reported as a "server".** Windows 10
+  and 11 announce the Browser Server and Workstation bits together
+  (`0x00011003`) and register `NAME<20>`, and both gave role "server", so
+  every desktop was listed under "Servers:" and as a priority target. A
+  Browser announcement now gives "server" only with `SV_TYPE_SERVER_NT` or
+  the Server bit without the Workstation bit, "workstation" otherwise, and
+  NBT-NS `<20>` sets no role (its service label and hostname are kept). A
+  server that sends no Browser announcements (Computer Browser removed
+  with SMB1) now gets no role rather than a guessed one.
 - **AirPlay, AFP and HomeKit no longer mean Apple.** Every mDNS
   `_airplay`, `_raop`, `_hap` or `_afpovertcp` announcement added an Apple
   OS guess (0.6), so smart TVs and speakers, HomeKit accessories and NAS
@@ -53,10 +62,10 @@ version may change flags or report formats.
   still listed as infrastructure); a device that advertises Router stays a
   network device.
 - **A domain controller no longer stays a "server".** A host's role was
-  first-wins, and NBT-NS and Browser give a domain controller both
-  "server" (its `<20>` name, a server announcement) and "dc" (`<1c>` or
-  `<1b>`), so a DC whose server record was captured first stayed "server"
-  and the result depended on capture order. "dc" now replaces "server"
+  first-wins, and a domain controller could be given "server" or
+  "workstation" (by a Browser announcement) as well as "dc" (`<1c>` or
+  `<1b>`), so a DC whose other record was captured first kept it and the
+  result depended on capture order. "dc" now replaces "server"
   or "workstation", in memory and in SQLite, and is never replaced; other
   roles (a network device, a phone) stay first-wins, so a late forged
   `<1c>` cannot relabel a router.

@@ -249,6 +249,8 @@ func TestBrowseOSVersionAndRole(t *testing.T) {
 		0x00000002: "server",      // server
 		0x00000001: "workstation", // workstation
 		0x00000000: "",            // nothing
+		0x00011003: "workstation", // Windows 10 desktop: Server bit too, but no SERVER_NT
+		0x00009003: "server",      // Windows Server: SV_TYPE_SERVER_NT wins over Workstation
 	}
 	for flags, want := range roles {
 		if got := serverTypeRole(flags); got != want {

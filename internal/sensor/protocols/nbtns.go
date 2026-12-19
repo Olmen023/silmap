@@ -116,9 +116,8 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 			// name is the host's own NetBIOS name.
 			ev.Hostname = name
 			ev.Service = label
-			if suffix == 0x20 { // file server service
-				ev.Role = "server"
-			}
+			// Suffix 0x20 (file server service) sets no role: every Windows
+			// desktop registers it too, so it does not make the host a server.
 			ev.Summary = "nbt-ns announce " + label
 		}
 	default:

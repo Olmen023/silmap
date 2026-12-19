@@ -224,14 +224,20 @@ func serverTypeRole(flags uint32) string {
 		// (MS-BRWS ServerType). 0x20 is SV_TYPE_TIME_SOURCE, not a DC.
 		svDomainCtrl = 0x00000008
 		svDomainBak  = 0x00000010
+		// SV_TYPE_SERVER_NT: a Windows NT server edition. Windows desktops
+		// also set the Server bit (Windows 10 announces 0x00011003), so the
+		// bare Server bit says nothing about the host being a server.
+		svServerNT = 0x00008000
 	)
 	switch {
 	case flags&(svDomainCtrl|svDomainBak) != 0:
 		return "dc"
-	case flags&svServer != 0:
+	case flags&svServerNT != 0:
 		return "server"
 	case flags&svWorkstation != 0:
 		return "workstation"
+	case flags&svServer != 0:
+		return "server" // Server bit alone (Server bit without Workstation, e.g. a non-Windows SMB server)
 	}
 	return ""
 }

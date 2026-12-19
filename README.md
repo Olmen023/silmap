@@ -261,11 +261,16 @@ DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
 - **ARP** — host IP + MAC (liveness).
 - **mDNS** / **LLMNR** — hostnames, mDNS service types and device models.
 - **NBT-NS** — NetBIOS names, classifying the service suffix (1b/1c → a domain
-  controller announcing its domain, 20 → a file server).
+  controller announcing its domain; 20 → the file-server service label only,
+  since every Windows desktop registers it, so it sets no role).
 - **DHCP** — hostname, vendor/OS hint, MAC→IP binding, and the segment's
   gateways, DNS servers, DHCP server and domain.
-- **Browser** — the announcing host, its dc/server/workstation role and its
-  Windows version.
+- **Browser** — the announcing host, its dc/server/workstation role (a server
+  needs the NT-server bit or the Server bit without the Workstation bit; a
+  Windows desktop sets both Server and Workstation and counts as a
+  workstation) and its Windows version. A server that sends no Browser
+  announcements (e.g. a Windows Server with SMB1/Computer Browser removed)
+  gets no role: no claim is better than listing every desktop as a server.
 - **SSDP/UPnP** — media servers, routers (IGD), printers and generic UPnP.
 - **WS-Discovery** (UDP 3702) — SOAP announcements from Windows Function
   Discovery, printers, NAS boxes and IP cameras, classified by `<Types>`.
@@ -570,7 +575,7 @@ Passive inventory — 13 host(s)
 10.0.0.45       00:17:c8:00:00:45  [svc=printer]
 10.0.0.50       00:03:93:00:00:50 nas.local  [vendor=Apple svc=afp via=2]
 10.0.0.55       b8:27:eb:00:00:55  [os=Linux(70%) vendor=Raspberry Pi svc=dlna-mediaserver]
-10.0.0.60       00:14:22:00:00:60 FILESRV01  [os=Windows(50%) vendor=Dell role=server svc=FILESRV01<20>]
+10.0.0.60       00:14:22:00:00:60 FILESRV01  [os=Windows(95%)[browser:Windows 10/11 / Server 2016++ttl:128] vendor=Dell role=server@CORP svc=FILESRV01<20> via=2]
 10.0.0.65       00:14:22:00:00:65 DESKTOP07  [os=Windows(95%)[browser:Windows 10/11 / Server 2016++ttl:128] vendor=Dell role=workstation@CORP]
 10.0.0.70       00:14:22:00:00:70 laptop01  [os=Windows(90%) vendor=Dell via=3]
 10.0.1.2        52:54:00:00:01:02  [vendor=QEMU/KVM role=network-device svc=rip-v2/auth-none via=2]

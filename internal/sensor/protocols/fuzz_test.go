@@ -953,7 +953,7 @@ func propNBTNS(t *testing.T, data []byte, ev *model.Event) {
 		t.Errorf("nbtns: one name is both host %q and domain %q", ev.Hostname, ev.Domain)
 	}
 	switch ev.Role {
-	case "", "server", "dc":
+	case "", "dc":
 	default:
 		t.Errorf("nbtns: Role = %q", ev.Role)
 	}
