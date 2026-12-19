@@ -9,6 +9,16 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **An LLMNR answer for another address no longer names the sender.** A
+  forward LLMNR response gave the sender the first answered name even when
+  its address records carried a different address (a proxy, or Responder
+  with `-e`), so the wrong host was named and the name dropped out of
+  `queried_unseen`. LLMNR now uses the same address-owner rule as mDNS: a
+  record with the sender's own address names it, a record of the sender's
+  family with another address names nobody (the event summary keeps
+  `name -> address` as evidence), and an answer with no record of the
+  sender's family keeps the old behaviour. A poisoner answering with its
+  own address is still indistinguishable per packet.
 - **An IP phone is no longer reported as a network device.** LLDP and CDP
   roles tested the bridge and switch capabilities before the phone and
   WLAN ones, and an IP phone commonly advertises Bridge+Telephone (its PC
