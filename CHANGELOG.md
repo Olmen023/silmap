@@ -9,6 +9,13 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **The active sweep's own probes no longer make silent hosts.** With
+  `-live -active-arp` the capture also sees the ARP requests silmap sends, so
+  every probed address that did not answer was listed as a silent host.
+  Requests sent from the sweeping interface's MAC and address no longer count
+  as an address being looked for (the sensor host's own ARP lookups during
+  the run included); the sensor is still recorded as a host. A database
+  reused from an earlier sweep keeps the addresses it already recorded.
 - **An LLMNR uniqueness probe is not a poisoning candidate.** A type-ANY
   query, the way a host verifies its own name before using it (RFC 4795
   section 4.1), was recorded as a name the host looked for, so it could be

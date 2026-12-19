@@ -261,7 +261,7 @@ func run(o options) (err error) {
 	}
 	defer closeInto(&err, "inventory store", st)
 
-	parsers := protocols.Default(r.IPv6LinkLocal)
+	parsers := sweepParsers(o, protocols.Default(r.IPv6LinkLocal))
 	s := sensor.New(r, src, audit, parsers...)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -550,6 +550,66 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 		fmt.Fprintf(os.Stderr, "silmap: active sweep sent %d probe(s)\n", n)
 	}()
 	return func() { <-done }, nil
+}
+
+// sweepParsers returns the parsers for the run. With the sweep, the live
+// handle also captures the ARP probes this host sends. They still show the
+// sensor as a host, so they are kept; only the address each one asks for is
+// taken off (see ownProbes), or every probed address that does not answer
+// would be listed as a silent host. The ARP parser is wrapped with the
+// sweeping interface's MAC and IPv4 address; without a usable MAC or IPv4
+// address parsers is returned unchanged, and the sweep itself refuses that
+// interface in startActiveSweep.
+func sweepParsers(o options, parsers []sensor.Parser) []sensor.Parser {
+	if !o.activeARP || o.live == "" {
+		return parsers
+	}
+	mac, ip, err := localIface(o.live)
+	if err != nil || len(mac) != 6 {
+		return parsers
+	}
+	ip4 := ip.To4()
+	if ip4 == nil || ip4.IsUnspecified() {
+		return parsers
+	}
+	return markOwnProbes(parsers, mac.String(), ip4.String())
+}
+
+// ownProbes wraps the ARP parser: with -active-arp the live handle also
+// captures the probes this host sends. Their sender is a real host (the
+// sensor), so the event is kept, but the address a probe asks for is the
+// sweep's target, not a host on the segment looking for a silent peer. mac
+// and ip are the sweeping interface's addresses in net.HardwareAddr.String
+// and net.IP.String form, the forms the ARP parser gives SrcMAC and SrcIP.
+type ownProbes struct {
+	sensor.Parser
+	mac, ip string
+}
+
+// Parse clears WantedIP on the requests sent from the sweeping interface (its
+// MAC and its IP as the ARP sender); the event itself, and every other frame,
+// is kept as the ARP parser gives it.
+func (p ownProbes) Parse(f sensor.Frame) (*model.Event, bool) {
+	ev, ok := p.Parser.Parse(f)
+	if ok && ev != nil && ev.SrcMAC == p.mac && ev.SrcIP == p.ip && ev.WantedIP != "" {
+		c := *ev
+		c.WantedIP = ""
+		return &c, true
+	}
+	return ev, ok
+}
+
+// markOwnProbes returns a copy of parsers with the ARP parser wrapped in
+// ownProbes for mac and ip; the other parsers are kept as they are.
+func markOwnProbes(parsers []sensor.Parser, mac, ip string) []sensor.Parser {
+	out := make([]sensor.Parser, len(parsers))
+	for i, p := range parsers {
+		if p.Protocol() == model.ProtoARP {
+			p = ownProbes{p, mac, ip}
+		}
+		out[i] = p
+	}
+	return out
 }
 
 // protoBreakdown renders the per-protocol event counts as a stable, sorted
