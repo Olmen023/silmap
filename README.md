@@ -300,7 +300,8 @@ DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
   hello sent from the virtual MAC is attributed to the virtual IP, not to the
   active router's real address (which is not recorded from it), so the router
   talking from its burned-in MAC raises no false IP conflict. Only HSRPv1 and
-  IPv4 VRRP are decoded.
+  IPv4 VRRP are decoded. HSRP is read only from datagrams sent to UDP port
+  1985 of the all-routers group 224.0.0.2.
 - **STP** (802.1D Config and 802.1w/MSTP BPDUs) — the spanning-tree root
   bridge, the logical center of the switched segment.
 - **OSPF** (IP proto 89) — OSPFv2 Hello packets leak a router's router-id, area

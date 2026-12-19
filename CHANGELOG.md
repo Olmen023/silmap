@@ -9,6 +9,12 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **Only real HSRP is read as HSRP.** Any IPv4 UDP datagram with 1985 as
+  its source or destination port, a first payload byte of 0 and at least 20
+  bytes was parsed as an HSRPv1 hello: one side of a TFTP transfer, or any
+  flow using 1985 as an ephemeral port, made its sender a network device and
+  payload bytes 16-19 a gateway. HSRP is now read only from datagrams sent to
+  UDP port 1985 of the all-routers group 224.0.0.2 (RFC 2281).
 - **A device announcing address 0.0.0.0 is kept.** A CDP or LLDP
   management address of 0.0.0.0 (or `::`), or an MNDP announcement sent
   from 0.0.0.0 with no usable IPv4 TLV (a phone before DHCP, a switch or
