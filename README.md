@@ -263,11 +263,22 @@ the `PacketSource` seam:
   narrowed by a BPF filter (printed at start-up). The filter widens to
   IPv6 link-local/multicast ICMPv6 (NDP, MLD), DHCPv6 and RIPng traffic only
   when the ROE sets `"ipv6_link_local": true`; otherwise it is the default one,
-  unchanged. The capture is not promiscuous, so multicast groups the sensor
-  host has not joined (ff02::1:2, ff02::9, ff02::16, other hosts' solicited-node
-  groups) may be dropped by the network card; what reliably arrives is ff02::1
-  (Router Advertisements, MLD queries) and unicast to the sensor. The default
-  Windows build leaves it out, so offline analysis loads no DLL at all.
+  unchanged. The capture is not promiscuous, so the network card may drop
+  multicast frames for groups the sensor host has not joined, at layer 2 and in
+  IPv4 as much as in IPv6: STP, CDP/DTP/VTP, LLDP, OSPF, EIGRP, HSRP, VRRP,
+  RIPv2, and SSDP, WS-Discovery, mDNS or LLMNR when the host runs nothing that
+  listens to them, as well as ff02::1:2, ff02::9, ff02::16 and other hosts'
+  solicited-node groups. What reliably arrives is broadcast (ARP requests, DHCP
+  client broadcasts, NBT-NS, Browser, RIPv1, MNDP), ff02::1 (Router
+  Advertisements, MLD queries) and unicast to the sensor. A live report with no
+  network devices is therefore not proof the segment has none. To read those
+  protocols, analyze with `-pcap` a capture taken in promiscuous mode (tcpdump's
+  default), or, where the engagement allows it, capture live on an interface
+  already set to all-multicast or promiscuous mode (on Linux, `ip link set dev
+  eth0 allmulticast on`); silmap never changes the interface mode itself. Only
+  Ethernet interfaces are captured: `any`, tunnels and monitor-mode interfaces
+  are refused. The default Windows build leaves the live backend out, so offline
+  analysis loads no DLL at all.
 
 Nineteen passive parsers feed the correlator by default, and four more (NDP,
 DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
@@ -752,6 +763,7 @@ output resolve to the same file (symlinks, hard links, relative paths and SQLite
 | `-live refused: interface "eth1" is not in the ROE's authorized interfaces [eth0]` (`-active-arp refused: ...` for the sweep) | Add the interface to `interfaces` in the ROE, or capture on an authorized one. With `-pcap`, `-iface` is only a label but must still match an ROE interface or every frame is dropped |
 | `roe: engagement expired at 2026-...` | `expires_at` in the ROE is in the past. Renew the authorization, then update the file; silmap does not start on an expired ROE |
 | `unsupported pcap link type 113: only Ethernet (1) is supported; convert the capture (e.g. editcap -T ether) or capture on one Ethernet interface instead of "any"` (the number varies, and the message may follow `capture source error, no frame read:`) | The pcap is not Ethernet-framed, for example captured with `tcpdump -i any`. Capture on one Ethernet interface or convert it |
+| `silmap: live capture on "any" refused: its link type is 113 and only Ethernet (1) is supported; ...` (the number varies) | The interface is not Ethernet-framed (Linux `any`, a tunnel, the Npcap loopback adapter, a monitor-mode Wi-Fi interface). Capture on one Ethernet interface |
 | `read roe: open configs/roe.json: ...` plus a hint naming `configs/roe.example.json` | The ROE file is missing; copy the example and pass it with `-roe` |
 | `no capture source: give -live <iface>, -pcap <file> or -db <file>` (exit 2) | The source flag is missing. One of `-live`, `-pcap` or an existing `-db` is required; `-db` alone re-exports that database (with a note on stderr) |
 | `-db <file> does not exist: give -live or -pcap to capture into it` (exit 2) | `-db` without a capture source only re-exports an existing database |

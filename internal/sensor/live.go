@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
 )
 
 // errTimeout marks a read that timed out without delivering a packet. The live
@@ -42,6 +43,21 @@ type LiveSource struct {
 	iface   string
 	mu      sync.Mutex // guards err: the loop writes it, Close/Err read it
 	err     error
+}
+
+// checkLiveLinkType refuses a live capture whose link type is not Ethernet.
+// Every parser decodes a frame as Ethernet (DecodeFrame), so on the Linux "any"
+// pseudo-interface (cooked SLL/SLL2 headers), a tunnel (raw IP), a loopback
+// adapter (NULL) or a Wi-Fi interface in monitor mode (radiotap) no frame would
+// match a parser: the capture would run its whole time-box and report an empty
+// segment. PcapFileSource refuses such a file for the same reason. gopacket
+// holds the link type in a uint8, so a DLT above 255 (SLL2 is 276) arrives
+// truncated: the message prints what the handle reports.
+func checkLiveLinkType(iface string, lt layers.LinkType) error {
+	if lt == layers.LinkTypeEthernet {
+		return nil
+	}
+	return fmt.Errorf("silmap: live capture on %q refused: its link type is %d and only Ethernet (1) is supported; capture on one Ethernet interface, not on \"any\", a tunnel, a loopback or a monitor-mode interface", iface, uint8(lt))
 }
 
 // newLiveSource starts the reader loop on r and returns the source. r is owned

@@ -14,6 +14,16 @@ version may change flags or report formats.
   section 4.1), was recorded as a name the host looked for, so it could be
   listed as a queried-but-unseen name. It now only sets the event summary;
   A and AAAA lookups are unchanged.
+- **`-live` refuses an interface that is not Ethernet-framed.** On Linux
+  `any`, a tunnel, the Npcap loopback adapter or a monitor-mode Wi-Fi
+  interface no frame matched a parser, so the capture ran its whole time-box
+  and reported an empty segment with exit 0. It now fails before the audit
+  log or the database is opened, as `-pcap` does with such a file.
+- **The README says what a non-promiscuous live capture can miss.** Not only
+  IPv6 groups: the network card may drop layer-2 and IPv4 multicast too (STP,
+  CDP, LLDP, OSPF, HSRP and others), so a live report with no network devices
+  is not proof there are none. It names the `-pcap` and all-multicast
+  workarounds, and Troubleshooting gains a row for the new `-live` error.
 - **Only real HSRP is read as HSRP.** Any IPv4 UDP datagram with 1985 as
   its source or destination port, a first payload byte of 0 and at least 20
   bytes was parsed as an HSRPv1 hello: one side of a TFTP transfer, or any
