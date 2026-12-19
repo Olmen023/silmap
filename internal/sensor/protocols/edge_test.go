@@ -536,6 +536,28 @@ func TestEdgeNBTNSParseBranches(t *testing.T) {
 			t.Errorf("%s: TTL/SrcIP = %d/%q, want 128/10.9.0.5", c.name, ev.TTL, ev.SrcIP)
 		}
 	}
+	// A node-status query looks up no name that could be poisoned: it sets no
+	// Query, whichever of the two conditions (wildcard name, NBSTAT question
+	// type) identifies it.
+	for _, c := range []struct {
+		name  string
+		nb    string
+		qtype byte
+	}{
+		{"named host, NBSTAT", "PC9", 0x21},
+		{"wildcard, NB qtype", "*", 0x20},
+	} {
+		p := edgeNBNS(0x0110, c.nb, 0x00)
+		p[47] = c.qtype
+		ev, ok := edgeParse(NBTNS{}, edgeUDP(t, 137, 137, p))
+		if !ok {
+			t.Errorf("%s: not parsed", c.name)
+			continue
+		}
+		if ev.Query != "" || ev.Summary != "nbt-ns node-status query" {
+			t.Errorf("%s: query=%q summary=%q, want no query and the node-status summary", c.name, ev.Query, ev.Summary)
+		}
+	}
 	// Only one side on port 137 is enough.
 	if _, ok := edgeParse(NBTNS{}, edgeUDP(t, 50000, 137, nbnsAnnounce("PC3", 0x00))); !ok {
 		t.Error("announcement to port 137 from an ephemeral port rejected")

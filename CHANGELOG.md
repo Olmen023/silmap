@@ -9,6 +9,11 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **Node-status queries are no longer unresolved names.** An NBT-NS
+  node-status query (`nbtstat -A`: name `*` or question type NBSTAT) was
+  recorded as a name lookup, so `*` or the queried host appeared among the
+  unresolved, possibly poisonable names with its queriers. It is now
+  summarised as "nbt-ns node-status query" and looks nothing up.
 - **A Samba host is no longer reported as Windows.** Every NetBIOS Browser
   announcement gave its sender a Windows OS hint, scored at 0.9, so a Linux
   NAS running Samba (TTL 64, announcing version 4.9) was listed as Windows,

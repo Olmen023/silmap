@@ -123,10 +123,31 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		}
 	default:
 		// Query: the name belongs to the host being looked for, not the source.
+		if name == "*" || nbnsQType(p) == nbnsQTypeNBSTAT {
+			// A node-status query (nbtstat -A): the wildcard "*" asks a host
+			// to list its own names; it looks up no name that could be
+			// poisoned, so it is not an unresolved name.
+			ev.Summary = "nbt-ns node-status query"
+			break
+		}
 		ev.Query = name
 		ev.Summary = "nbt-ns query for " + label
 	}
 	return ev, true
+}
+
+// nbnsQTypeNBSTAT is the NBT-NS question type of a node-status request.
+const nbnsQTypeNBSTAT = 0x21
+
+// nbnsQType returns the question type of the first question of p, which sits
+// after the 12-byte header and the 34-byte encoded name (length byte, 32
+// label bytes, scope terminator). It is 0 when the packet is too short or
+// carries a scope, which this parser does not follow.
+func nbnsQType(p []byte) uint16 {
+	if len(p) < 48 || p[12] != 32 || p[45] != 0 {
+		return 0
+	}
+	return binary.BigEndian.Uint16(p[46:48])
 }
 
 // nbnsOwnerAnswer reports whether the NBT-NS response p was sent by the owner
