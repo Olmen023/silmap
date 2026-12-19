@@ -188,10 +188,12 @@ the crashing inputs it has found kept as regression seeds.
   CSV, to stdout or a file (JSON and CSV fields:
   [docs/output-formats.md](docs/output-formats.md)). The Markdown
   report is engagement-ready: it leads with a ranked "Priority targets"
-  shortlist (DCs, gateways, DHCP/DNS servers, network devices, servers), then
-  the host table, infrastructure and conflicts. Exports are self-documenting:
-  the engagement, operator and generation time are stamped into the Markdown
-  header and the JSON `meta` object.
+  shortlist (DCs, gateways, DHCP/DNS servers, network devices, servers,
+  CDP/LLDP management IPs; a phone's management IP is labelled separately and
+  listed after the others), then the host table, infrastructure and
+  conflicts. Exports are self-documenting: the engagement, operator and
+  generation time are stamped into the Markdown header and the JSON `meta`
+  object.
 - SQLite persistence, one database per engagement.
 - ROE enforcement (interfaces, in-scope CIDRs, time-box, expiry) and an
   append-only audit log of every capture session. The audit log fails closed:

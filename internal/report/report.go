@@ -826,8 +826,10 @@ func sortNumeric(vals []string) []string {
 // domain controllers first, then gateways, DHCP and DNS servers, then other
 // network devices and servers, routers with weak routing auth and switch ports
 // negotiating DTP trunks. Each IP appears once, carrying every reason it
-// is interesting plus its host identity when known. The lines are Markdown:
-// the hostname and OS are escaped with mdText.
+// is interesting plus its host identity when known. Management IPs advertised
+// by a phone are labelled "phone management IP" and listed after the other
+// management IPs.
+// The lines are Markdown: the hostname and OS are escaped with mdText.
 func priorityTargets(inv Inventory) []string {
 	reasons := map[string][]string{}
 	var order []string
@@ -876,8 +878,18 @@ func priorityTargets(inv Inventory) []string {
 	// A device's advertised management address (CDP/LLDP) is where it is
 	// administered from: as valuable as the device itself, and no longer a
 	// host's own IP (the frame came from a port MAC), so listed explicitly.
+	// A phone's management address is labelled apart and listed after the
+	// other management IPs; it is never hidden.
+	var phoneMgmt []MgmtAddr
 	for _, m := range inv.MgmtIPs {
-		add(m.IP, "management IP")
+		if mgmtReason(m, inv) == mgmtReasonPhone {
+			phoneMgmt = append(phoneMgmt, m)
+			continue
+		}
+		add(m.IP, mgmtReasonPlain)
+	}
+	for _, m := range phoneMgmt {
+		add(m.IP, mgmtReasonPhone)
 	}
 	for _, a := range inv.WeakRoutingAuth {
 		add(a.IP, "weak routing auth ("+weakRoutingProto(a.Service)+")")
@@ -911,6 +923,64 @@ func priorityTargets(inv Inventory) []string {
 		out = append(out, annotated[i]+" — "+strings.Join(reasons[ip], ", "))
 	}
 	return out
+}
+
+const (
+	mgmtReasonPlain = "management IP"
+	mgmtReasonPhone = "phone management IP"
+)
+
+// mgmtReason labels a management address for the priority targets. It is the
+// phone label only when at least one host matches the address (by advertised
+// device name among its hostnames, or by IP) and every match is a phone; any
+// other case, including no match or a name shared with a non-phone, is plain.
+// An address match ignores a host the contested-IP and ARP-spoofing rules would
+// not let name that IP (as annotateIPs), so a spoofer cannot demote it. The
+// device name may be several names merged as "a, b" (CDP plus LLDP).
+func mgmtReason(m MgmtAddr, inv Inventory) string {
+	barred := suspectGateways(inv)
+	mayName := contestedNamer(inv.Conflicts)
+	names := func(h model.Host, ip string) bool {
+		return !barred[h.MAC][ip] && mayName(h.MAC, ip)
+	}
+	matched := false
+	for _, h := range inv.Hosts {
+		if !hostMatchesMgmt(h, m, names) {
+			continue
+		}
+		if h.Role != "phone" {
+			return mgmtReasonPlain
+		}
+		matched = true
+	}
+	if matched {
+		return mgmtReasonPhone
+	}
+	return mgmtReasonPlain
+}
+
+func hostMatchesMgmt(h model.Host, m MgmtAddr, names func(model.Host, string) bool) bool {
+	if m.Device != "" {
+		for _, dev := range strings.Split(m.Device, ", ") {
+			for _, n := range h.Hostnames {
+				if strings.EqualFold(n, dev) {
+					return true
+				}
+			}
+		}
+	}
+	if m.IP == "" || !names(h, m.IP) {
+		return false
+	}
+	if h.IP == m.IP {
+		return true
+	}
+	for _, ip := range h.IPs {
+		if ip == m.IP {
+			return true
+		}
+	}
+	return false
 }
 
 // sortRoutes orders advertised route prefixes (RIP IPv4, RIPng IPv6) numerically

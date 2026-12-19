@@ -246,6 +246,13 @@ version may change flags or report formats.
 
 ### Changed
 
+- **A phone's management IP is labelled as such in the priority targets.**
+  Every CDP/LLDP management address was listed as a "management IP"
+  target, phones included. When every host matching the address (by
+  device name or by an IP it may be named after) is a phone, it is now
+  labelled "phone management IP" and listed after the other management
+  IPs. It is never hidden, and a name or IP shared with a non-phone keeps
+  the plain label. The JSON `mgmt_ips` is unchanged.
 - **A run needs a capture source** (behaviour change). With none of `-live`,
   `-pcap` or `-db`, silmap analysed nothing and wrote an empty report, over
   `-o` if given; it now exits 2. `-db` alone still re-exports an existing
