@@ -15,6 +15,12 @@ version may change flags or report formats.
   flow using 1985 as an ephemeral port, made its sender a network device and
   payload bytes 16-19 a gateway. HSRP is now read only from datagrams sent to
   UDP port 1985 of the all-routers group 224.0.0.2 (RFC 2281).
+- **`-live -active-arp` on a build that cannot transmit fails before
+  capture starts.** On a build with live capture but no sweep sender (the
+  Windows `-tags npcap` build), it opened the interface, created the audit
+  log, recorded a `session_start` and only then failed. It now fails (exit 1)
+  before the capture source, the audit log or the database is opened;
+  `-active-dry-run` still previews the sweep on every build.
 - **A device announcing address 0.0.0.0 is kept.** A CDP or LLDP
   management address of 0.0.0.0 (or `::`), or an MNDP announcement sent
   from 0.0.0.0 with no usable IPv4 TLV (a phone before DHCP, a switch or

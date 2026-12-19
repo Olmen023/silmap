@@ -212,6 +212,16 @@ func run(o options) (err error) {
 		return fmt.Errorf("-active-dry-run requires -active-arp (it previews the active sweep)")
 	}
 
+	// A build with live capture but no sweep sender (the Windows -tags npcap
+	// build) would open the capture, record session_start and only then fail
+	// in startActiveSweep. Refuse here, before the source, the audit log or
+	// the database is opened. Without -live the later "requires live capture"
+	// refusal stays as it is. The dry run has already returned above, so the
+	// preview still works on every build.
+	if o.activeARP && o.live != "" && !sweepAvailable {
+		return errors.New("-active-arp is not available in this build: the active ARP sweep needs a linux + cgo build with libpcap; add -active-dry-run to preview it")
+	}
+
 	// Reject a mistyped -format before a capture starts (but after the dry run,
 	// which produces no report).
 	if !report.ValidFormat(o.format) {
@@ -496,6 +506,9 @@ var (
 		return s, nil
 	}
 	localIface = activescan.LocalIface
+	// sweepAvailable is whether this build can transmit the sweep; tests
+	// replace it.
+	sweepAvailable = activescan.Available
 )
 
 // startActiveSweep launches the opt-in active ARP sweep in the background so
