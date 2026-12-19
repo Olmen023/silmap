@@ -1031,7 +1031,7 @@ func propBrowser(t *testing.T, data []byte, ev *model.Event) {
 	default:
 		t.Errorf("browser: Role = %q", ev.Role)
 	}
-	// A Browser announcement is by definition Windows.
+	// Any Browser OS hint names a Windows version (non-Windows announcers get none).
 	if ev.OSHint != "" && !strings.HasPrefix(ev.OSHint, "Windows") {
 		t.Errorf("browser: OSHint = %q is not a Windows version", ev.OSHint)
 	}

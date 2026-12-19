@@ -9,6 +9,13 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **A Samba host is no longer reported as Windows.** Every NetBIOS Browser
+  announcement gave its sender a Windows OS hint, scored at 0.9, so a Linux
+  NAS running Samba (TTL 64, announcing version 4.9) was listed as Windows,
+  over the TTL's "Unix-like". The hint is now dropped when the IP TTL is
+  1-64 or the announcement sets the Unix-server flag (0x800); hostname,
+  domain and role are still recorded. Windows 95 / NT 3.51 (TTL 32) and a
+  Windows host with DefaultTTL lowered to 64 lose the Browser hint too.
 - **Browser and mDNS no longer misname hosts.** A Browser datagram took its
   destination NetBIOS name as the sender's domain, so a domain controller's
   direct reply to `CLIENT7<00>` gave it the domain `CLIENT7`, for good (the
