@@ -64,20 +64,25 @@ func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
 
 // lldpRole maps the advertised LLDP system capabilities to a coarse device
 // role. Enabled capabilities are preferred; the advertised (system) set is the
-// fallback. A router/bridge is network infrastructure, which is the most
-// valuable LLDP find — it marks the segment's switches and routers.
+// fallback. A router is network infrastructure, which is the most valuable
+// LLDP find, so it is checked first. Phone and WLAN AP come before Bridge on
+// purpose: an IP phone commonly advertises Bridge+Telephone (its PC port is a
+// 2-port bridge) and an access point commonly advertises Bridge+WLAN, so
+// testing Bridge first would report both as network infrastructure.
 func lldpRole(c layers.LLDPSysCapabilities) string {
 	caps := c.EnabledCap
 	if !anyCap(caps) {
 		caps = c.SystemCap
 	}
 	switch {
-	case caps.Router || caps.Bridge:
+	case caps.Router:
 		return "network-device"
-	case caps.WLANAP:
-		return "wifi-ap"
 	case caps.Phone:
 		return "phone"
+	case caps.WLANAP:
+		return "wifi-ap"
+	case caps.Bridge:
+		return "network-device"
 	case caps.StationOnly:
 		return "workstation"
 	}

@@ -66,14 +66,20 @@ func (CDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	}, true
 }
 
-// cdpRole maps the advertised CDP capabilities to a coarse device role; a
-// router/switch/bridge is the segment's network infrastructure.
+// cdpRole maps the advertised CDP capabilities to a coarse device role. A
+// router is the segment's network infrastructure and is checked first. Phone
+// comes before switch/bridge as a defensive ordering: Cisco phones usually
+// advertise Host+Phone (plus a two-port MAC relay), not Switch/Bridge, but a
+// phone that did carry a switch or bridge bit must not be reported as network
+// infrastructure.
 func cdpRole(c layers.CDPCapabilities) string {
 	switch {
-	case c.L3Router || c.L2Switch || c.TBBridge || c.SPBridge:
+	case c.L3Router:
 		return "network-device"
 	case c.IsPhone:
 		return "phone"
+	case c.L2Switch || c.TBBridge || c.SPBridge:
+		return "network-device"
 	case c.IsHost:
 		return "workstation"
 	}

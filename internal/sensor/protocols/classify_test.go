@@ -99,6 +99,9 @@ func TestLLDPRole(t *testing.T) {
 		{layers.LLDPCapabilities{WLANAP: true}, "wifi-ap"},
 		{layers.LLDPCapabilities{Phone: true}, "phone"},
 		{layers.LLDPCapabilities{StationOnly: true}, "workstation"},
+		{layers.LLDPCapabilities{Bridge: true, Phone: true}, "phone"},
+		{layers.LLDPCapabilities{Bridge: true, WLANAP: true}, "wifi-ap"},
+		{layers.LLDPCapabilities{Router: true, Phone: true}, "network-device"},
 		{layers.LLDPCapabilities{}, ""},
 	}
 	for _, c := range cases {
@@ -122,6 +125,8 @@ func TestCDPRole(t *testing.T) {
 		{layers.CDPCapabilities{TBBridge: true}, "network-device"},
 		{layers.CDPCapabilities{IsPhone: true}, "phone"},
 		{layers.CDPCapabilities{IsHost: true}, "workstation"},
+		{layers.CDPCapabilities{L2Switch: true, IsPhone: true}, "phone"},
+		{layers.CDPCapabilities{L3Router: true, IsPhone: true}, "network-device"},
 		{layers.CDPCapabilities{}, ""},
 	}
 	for _, c := range cases {

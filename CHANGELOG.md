@@ -9,6 +9,14 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **An IP phone is no longer reported as a network device.** LLDP and CDP
+  roles tested the bridge and switch capabilities before the phone and
+  WLAN ones, and an IP phone commonly advertises Bridge+Telephone (its PC
+  port), so it was listed with the network devices and as a network-device
+  priority target. Phone and access point now come before bridge or switch,
+  so it is reported as `phone` (an AP advertising Bridge+WLAN as `wifi-ap`,
+  still listed as infrastructure); a device that advertises Router stays a
+  network device.
 - **A domain controller no longer stays a "server".** A host's role was
   first-wins, and NBT-NS and Browser give a domain controller both
   "server" (its `<20>` name, a server announcement) and "dc" (`<1c>` or
