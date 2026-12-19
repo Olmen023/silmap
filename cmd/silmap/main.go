@@ -142,7 +142,14 @@ func checkSources(o options) (note string, err error) {
 		// it run() refuses with its own, more precise message.
 		return "", nil
 	case o.dbPath != "":
-		if _, serr := os.Stat(o.dbPath); serr != nil {
+		// -db may be a "file:" URI: stat the file it names, not the raw
+		// string. An in-memory form names no file and has nothing to
+		// re-export, so it is refused like a missing one.
+		p, ok := dbFilePath(o.dbPath)
+		if !ok {
+			return "", fmt.Errorf("-db %s is an in-memory database: it has nothing to re-export; give -live or -pcap to capture into it", o.dbPath)
+		}
+		if _, serr := os.Stat(p); serr != nil {
 			return "", fmt.Errorf("-db %s does not exist: give -live or -pcap to capture into it", o.dbPath)
 		}
 		return "no capture source: the report is built from the database " + o.dbPath, nil

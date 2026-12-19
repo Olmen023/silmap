@@ -30,9 +30,14 @@ version may change flags or report formats.
   the error of every write but the observation log and the host upsert, so
   with `-db` a briefly locked file or an I/O error on a hostname, network fact,
   service, OS guess, device, domain, vendor, source or wanted name/IP left
-  that data out and the run still exited 0. Any store write error now stops
-  the capture with `store_error`, exit 1 and no report. A refused, capped or
-  duplicate value is still not an error.
+  that data out and the run still exited 0, and a failed write (disk full, a
+  locked file) left the sensor blocked until the ROE time-box or Ctrl-C ended
+  it, recording nothing more. The 0.1.0 entry announced a stop on a store
+  failure, but no release shipped it. Any store write error now stops the
+  capture and any active sweep as soon as it happens, the audit trail ends
+  with `session_stop` reason `store_error`, and silmap exits 1 with the store
+  error and no report. A refused, capped or duplicate value (`ErrHostsFull`,
+  `ErrHostIPsFull`) is still not an error.
 - **A dual-stack gateway is no longer flagged as suspected ARP spoofing.**
   With the opt-in IPv6 parsers, a router that is the IPv4 gateway and is also
   seen from its fe80:: or global IPv6 address (MLD, NS, mDNS) was listed as a
@@ -51,13 +56,6 @@ version may change flags or report formats.
   hard links, relative versus absolute spellings, SQLite `file:` URIs and, on
   Windows and macOS, letter case are taken into account; an in-memory `-db`
   and a device `-o` are exempt.
-- **A store write failure stops the capture at once again.** With `-db`, a
-  failed write (disk full, a locked file) left the sensor blocked until the
-  ROE time-box or Ctrl-C ended it, recording nothing more: the fix listed
-  under the store-error entry below had been lost in a later change. The
-  capture and any active sweep now stop as soon as the store fails, the audit
-  trail ends with `session_stop` reason `store_error`, and silmap exits 1
-  with the store error and no report, as before.
 - **An IP in a conflict is no longer named after a claimant.** A spoofer
   whose first frame claimed the DNS server's address was printed as that
   server ("DNS servers: 10.0.0.53 (attacker, Linux)"). A contested IP is now

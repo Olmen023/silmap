@@ -113,9 +113,10 @@ func isReverseResponse(d *layers.DNS) bool {
 }
 
 // ptrOwnHostname (shared with mDNS) returns the host name a reverse (PTR)
-// response gives for the responder, or "". It is accepted only when the PTR owner name maps back
-// to the responder's own source IP — the owner of an address answers for it —
-// and the target is a plain host name (not ".arpa", not a service name).
+// response gives for the responder, or "". It is accepted only when the PTR
+// owner name maps back to the responder's own source IP — the owner of an
+// address answers for it — and the target is a plain host name (not ".arpa",
+// not a service name).
 // Anything else (a PTR for another address, e.g. answered over the other IP
 // family, or a malformed reverse name) leaves the responder unnamed.
 func ptrOwnHostname(d *layers.DNS, srcIP string) string {

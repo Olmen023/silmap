@@ -17,7 +17,7 @@ import (
 const (
 	ocIP   = "10.9.0.1"
 	ocMacA = "aa:aa:aa:aa:00:01"
-	ocMacB = "bb:bb:bb:bb:00:02"
+	ocMacB = "ba:ba:ba:ba:00:02" // unicast, locally administered; sorts after ocMacA
 )
 
 func ocOpen(t *testing.T, path string) *SQLite {

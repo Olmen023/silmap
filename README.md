@@ -170,19 +170,20 @@ the crashing inputs it has found kept as regression seeds.
   known gateway when an IPv4 gateway is also known: a dual-stack router seen
   from its fe80:: address is not flagged, while a station sending rogue IPv6
   Router Advertisements next to its own IPv4 is. A rogue RA is missed when no
-  IPv4 gateway was seen, and a second IPv6 router with its own IPv4 is flagged. More generally, an IP in a conflict is never named after a
-  claimant: the DNS, DHCP and gateway lists, the Markdown priority targets and
-  the graph's infrastructure roles show it bare (the conflict line lists the
-  claimants), unless the MAC is expected there (an FHRP virtual MAC or a VRRP
-  node). With a single claimant and a silent real server there is no
-  conflict, so a name next to an infrastructure IP only means that host
-  claimed the address; it does not prove the host is the server.
-  Known false positives: proxy ARP (a router answering for
-  hosts behind it), routers or firewalls with several addresses on one segment
+  IPv4 gateway was seen, and a second IPv6 router with its own IPv4 is
+  flagged. Known false positives: proxy ARP (a router answering for hosts
+  behind it), routers or firewalls with several addresses on one segment
   (secondary addresses, VRRP/HSRP/CARP running with the real MAC), and similar
   devices that answer ARP on behalf of others. A passive sensor cannot tell
-  these from an attack: treat the
-  line as a lead to verify (switch CAM/ARP tables), not a verdict.
+  these from an attack: treat the line as a lead to verify (switch CAM/ARP
+  tables), not a verdict.
+- An IP in a conflict is never named after a claimant: the DNS, DHCP and
+  gateway lists, the Markdown priority targets and the graph's infrastructure
+  roles show it bare (the conflict line lists the claimants), unless the MAC
+  is expected there (an FHRP virtual MAC or a VRRP node). With a single
+  claimant and a silent real server there is no conflict, so a name next to an
+  infrastructure IP only means that host claimed the address; it does not
+  prove the host is the server.
 - Output as text, JSON, Markdown (`-format md`, or its alias `markdown`) or
   CSV, to stdout or a file (JSON and CSV fields:
   [docs/output-formats.md](docs/output-formats.md)). The Markdown
@@ -211,7 +212,9 @@ sensor (capture + scope guard, passive-only)  ──events──▶  core (corre
 ```
 
 - `internal/model`  — normalized `Event` and entity types; everything derives
-  from the append-only observation stream (provenance).
+  from the append-only observation stream (provenance), up to the observation
+  cap (2,000,000 rows): past it, hosts and facts keep updating without a
+  logged observation row, and the report's truncated section says so.
 - `internal/roe`    — loads and enforces the Rules of Engagement (authorized
   interfaces, in-scope CIDRs, capture time-box, expiry). Fails closed.
 - `internal/sensor` — the only network-facing layer. The `PacketSource` seam

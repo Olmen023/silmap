@@ -818,7 +818,8 @@ func (s *SQLite) SaveObservation(e model.Event) error {
 			}
 			s.nobs++
 		}
-		// The binding Conflicts needs, bounded (whether or not the row was logged); a refused one counts a drop in this same batch, like the
+		// The binding Conflicts needs, bounded (whether or not the row was
+		// logged); a refused one counts a drop in this same batch, like the
 		// in-memory store.
 		if e.SrcIP != "" && e.SrcMAC != "" {
 			if err := s.addBinding(q, e.SrcIP, e.SrcMAC); err != nil {
