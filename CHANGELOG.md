@@ -9,13 +9,20 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **AirPlay, AFP and HomeKit no longer mean Apple.** Every mDNS
+  `_airplay`, `_raop`, `_hap` or `_afpovertcp` announcement added an Apple
+  OS guess (0.6), so smart TVs and speakers, HomeKit accessories and NAS
+  boxes were reported as Apple. Only `_companion-link` and `_device-info`
+  still give that weak hint, and a HomePod model (`AudioAccessory…`) is now
+  recognised as Apple by its model. The demo NAS, which only announces
+  AFP, no longer gets an OS guess.
 - **A Samba server is no longer guessed to be Apple from mDNS.** Samba's
   vfs_fruit announces `model=MacSamba` on `_device-info._tcp`; the model
   matched the "mac" prefix (Apple 0.8) and the device-info service added a
   weak Apple hint (0.6). `MacSamba` now gives no OS guess, and in the same
   announcement no mDNS service adds an Apple hint either. A device-info
   announcement whose model is recognised is judged by the model alone; an
-  unrecognised Apple model (e.g. `AudioAccessory5,1`) keeps the weak hint.
+  unrecognised Apple model (e.g. `Xserve1,1`) keeps the weak hint.
 - **DNS-SD enumeration is no longer recorded as a service.** A response
   answering service-type enumeration (`_services._dns-sd._udp`) or a
   domain-enumeration query (`b`, `db`, `lb`, `r`, `dr._dns-sd._udp`) gave

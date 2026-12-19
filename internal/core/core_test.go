@@ -425,8 +425,8 @@ func TestCorrelatorProjects(t *testing.T) {
 	if len(h5.Sources) != 2 { // arp + mdns
 		t.Errorf("sources = %v, want 2", h5.Sources)
 	}
-	if h5.OS != "Apple" { // derived from the afp service
-		t.Errorf("OS = %q, want Apple", h5.OS)
+	if h5.OS != "" { // afp is not an Apple hint: a NAS speaks it too
+		t.Errorf("OS = %q, want empty", h5.OS)
 	}
 
 	if w := st.WantedNames(); len(w) != 1 || w[0] != "WANTED01" {

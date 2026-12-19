@@ -568,7 +568,7 @@ Passive inventory — 13 host(s)
 10.0.0.4        4c:5e:0c:00:00:04 edge-rtr  [os=network-device(90%) model=RB951Ui-2HnD vendor=MikroTik role=network-device svc=routeros-6.49.10]
 10.0.0.20       00:0c:29:00:00:20  [vendor=VMware]
 10.0.0.45       00:17:c8:00:00:45  [svc=printer]
-10.0.0.50       00:03:93:00:00:50 nas.local  [os=Apple(60%) vendor=Apple svc=afp via=2]
+10.0.0.50       00:03:93:00:00:50 nas.local  [vendor=Apple svc=afp via=2]
 10.0.0.55       b8:27:eb:00:00:55  [os=Linux(70%) vendor=Raspberry Pi svc=dlna-mediaserver]
 10.0.0.60       00:14:22:00:00:60 FILESRV01  [os=Windows(50%) vendor=Dell role=server svc=FILESRV01<20>]
 10.0.0.65       00:14:22:00:00:65 DESKTOP07  [os=Windows(95%)[browser:Windows 10/11 / Server 2016++ttl:128] vendor=Dell role=workstation@CORP]
@@ -578,7 +578,7 @@ Passive inventory — 13 host(s)
 Summary — 13 host(s)
   Findings: 2 poisoning candidates, 1 IP conflict, 1 silent host, 3 routers with weak routing auth, 1 DTP port open to trunking
   Removed as out of scope (this run, per field): route=2
-  OS: Apple=1 Linux=1 Windows=3 network-device=1 unknown=7
+  OS: Linux=1 Windows=3 network-device=1 unknown=8
   Domain controllers: (none)
   Servers: 10.0.0.60 FILESRV01 (Dell)
   Network devices: 10.0.0.1 (HSRP virtual, group 10), 10.0.0.2 (Cisco), 10.0.0.3 core-sw, 10.0.0.4 edge-rtr (MikroTik), 10.0.1.2 (QEMU/KVM)

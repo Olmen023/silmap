@@ -8,18 +8,22 @@ import (
 	"silmap/internal/store"
 )
 
-// The weak Apple hint of an mDNS service yields to the announced model: Samba's
-// default "MacSamba" is never Apple (on any service), a recognised Mac model is
-// judged by OSFromDevice, and an unrecognised Apple model keeps the hint.
+// The weak Apple hint of an mDNS service (only apple-companion and device-info
+// give one) yields to the announced model: Samba's default "MacSamba" is never
+// Apple (on any service), a model OSFromDevice recognises (Mac, HomePod) is
+// judged by it, and an unrecognised model (Xserve1,1) keeps the device-info hint.
 func TestCorrelatorMDNSServiceHintVsModel(t *testing.T) {
 	cases := []struct {
 		service, device string
 		apple           bool
 	}{
 		{"device-info", "MacSamba", false},
-		{"afp", "MacSamba", false},
+		{"apple-companion", "MacSamba", false},
+		{"afp", "", false},
+		{"airplay", "", false},
 		{"device-info", "AudioAccessory5,1", true},
 		{"device-info", "MacBookPro18,3", true},
+		{"device-info", "Xserve1,1", true},
 	}
 	for i, c := range cases {
 		st := store.NewMemory()
@@ -37,6 +41,17 @@ func TestCorrelatorMDNSServiceHintVsModel(t *testing.T) {
 		}
 		if got := h.OS == "Apple"; got != c.apple {
 			t.Errorf("%s/%s: OS = %q (signals %v), Apple = %v, want %v", c.service, c.device, h.OS, h.OSSignals, got, c.apple)
+		}
+		if c.device == "Xserve1,1" {
+			found := false
+			for _, s := range h.OSSignals {
+				if s == "mdns:device-info" {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("Xserve1,1: signals %v lack mdns:device-info (hint must come from the service)", h.OSSignals)
+			}
 		}
 	}
 }

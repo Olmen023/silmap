@@ -39,7 +39,7 @@ var (
 	parityNames  = []string{"FILESRV", "wpad", "printer", "DC01", "laptop"}
 	parityHints  = []string{"MSFT 5.0", "android-dhcp-11", "dhcpcd-9.4.1", "udhcp 1.36"}
 	parityTTLs   = []uint8{0, 64, 128, 255}
-	paritySvcs   = []string{"airplay", "afp", "20", "1c"} // as the mDNS/NBT-NS parsers emit them
+	paritySvcs   = []string{"device-info", "afp", "20", "1c"} // as the mDNS/NBT-NS parsers emit them
 	parityDevice = []string{"Macmini8,1", "iPhone14,2", "WS-C2960"}
 	parityDomain = []string{"", "CORP", "LAB"}
 	parityRole   = []string{"", "server", "dc"}

@@ -219,7 +219,7 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		// says otherwise: a known non-Apple model (Samba's "MacSamba") on any
 		// service, or a model OSFromDevice already judges on a device-info
 		// announcement. An unrecognised model keeps the hint (e.g.
-		// AudioAccessory5,1).
+		// Xserve1,1).
 		if e.Protocol == model.ProtoMDNS && e.Service != "" && !fingerprint.IsNonAppleModel(e.Device) &&
 			!(e.Service == "device-info" && deviceFamily(e.Device) != "") {
 			if fam, conf := fingerprint.OSFromService(e.Service); fam != "" {

@@ -155,9 +155,9 @@ func sweepEvents() []model.Event {
 			Query:      "fileserver",
 			WantedIP:   "192.0.2.77",
 			Hostname:   "host-a",
-			Service:    "airplay", // OSFromService (mDNS)
-			OSHint:     "linux",   // OS
-			TTL:        128,       // OSFromTTL
+			Service:    "apple-companion", // OSFromService (mDNS)
+			OSHint:     "linux",           // OS
+			TTL:        128,               // OSFromTTL
 			Device:     "iPhone1,1",
 			Domain:     "LAB",
 		},

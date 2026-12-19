@@ -35,7 +35,7 @@ func OSFromDevice(model string) (family string, confidence float64) {
 	case strings.HasPrefix(m, "appletv"):
 		return "tvOS", 0.8
 	case strings.HasPrefix(m, "mac"), strings.HasPrefix(m, "imac"),
-		strings.HasPrefix(m, "ipod"):
+		strings.HasPrefix(m, "ipod"), strings.HasPrefix(m, "audioaccessory"):
 		return "Apple", 0.8
 	}
 	return "", 0
