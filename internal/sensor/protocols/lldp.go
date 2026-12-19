@@ -96,15 +96,16 @@ func anyCap(c layers.LLDPCapabilities) bool {
 
 // lldpMgmtIP returns the dotted management address when LLDP advertises an
 // IPv4 or IPv6 one, else "". LLDP is link-local L2, but the management-address
-// TLV still carries the device's own IP.
+// TLV still carries the device's own IP. An unspecified address (0.0.0.0, ::)
+// is no address.
 func lldpMgmtIP(m layers.LLDPMgmtAddress) string {
 	switch m.Subtype {
 	case layers.IANAAddressFamilyIPV4:
-		if len(m.Address) == 4 {
+		if len(m.Address) == 4 && !net.IP(m.Address).IsUnspecified() {
 			return net.IP(m.Address).String()
 		}
 	case layers.IANAAddressFamilyIPV6:
-		if len(m.Address) == 16 && !mapped6(m.Address) {
+		if len(m.Address) == 16 && !mapped6(m.Address) && !net.IP(m.Address).IsUnspecified() {
 			return net.IP(m.Address).String()
 		}
 	}

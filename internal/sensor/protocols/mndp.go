@@ -78,7 +78,7 @@ func (MNDP) Parse(f sensor.Frame) (*model.Event, bool) {
 			board = string(val)
 		case 17: // IPv4 address
 			if len(val) == 4 {
-				if v4 := net.IP(append([]byte(nil), val...)).To4(); v4 != nil {
+				if v4 := net.IP(append([]byte(nil), val...)).To4(); v4 != nil && !v4.IsUnspecified() {
 					tlvIPv4 = v4.String()
 				}
 			}
@@ -99,6 +99,11 @@ func (MNDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	// no usable source IP, fall back to the address the IPv4 TLV advertises.
 	if (srcIP == "" || srcIP == "0.0.0.0") && tlvIPv4 != "" {
 		srcIP = tlvIPv4
+	}
+	// Still 0.0.0.0: the interface has no IPv4 address. Keep the router by
+	// MAC, as a DHCP Discover from 0.0.0.0 is kept, not as host "0.0.0.0".
+	if srcIP == "0.0.0.0" {
+		srcIP = ""
 	}
 
 	osHint := ""

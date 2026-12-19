@@ -9,6 +9,14 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **A device announcing address 0.0.0.0 is kept.** A CDP or LLDP
+  management address of 0.0.0.0 (or `::`), or an MNDP announcement sent
+  from 0.0.0.0 with no usable IPv4 TLV (a phone before DHCP, a switch or
+  router without an address), made the scope filter drop the whole event
+  as out of scope, losing the device's name, platform, role and VLAN. An
+  unspecified address now counts as no address: the device is kept by MAC,
+  like other IP-less devices, and is no longer counted as an out-of-scope
+  removal. An MNDP announcement from `::` is still rejected.
 - **A network device without an IP is no longer lost.** A switch seen only
   through STP, DTP, CDP or LLDP has a MAC and no IP: the summary printed an
   empty entry for it (`Network devices: , 10.0.0.2`), and an IP-less

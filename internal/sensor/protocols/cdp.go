@@ -42,10 +42,15 @@ func (CDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if cl := pkt.Layer(layers.LayerTypeCiscoDiscovery); cl != nil {
 		values = cl.(*layers.CiscoDiscovery).Values
 	}
-	// The management-address TLV wins over the address TLV.
+	// The management-address TLV wins over the address TLV. 0.0.0.0 means "no
+	// address yet" (a phone before DHCP, a switch with no SVI): it is skipped,
+	// so the device is kept by MAC instead of being dropped as out of scope.
 	ip := ""
-	if addrs := append(cdpIPv4Addrs(values, layers.CDPTLVMgmtAddresses), cdpIPv4Addrs(values, layers.CDPTLVAddress)...); len(addrs) > 0 {
-		ip = addrs[0].String()
+	for _, a := range append(cdpIPv4Addrs(values, layers.CDPTLVMgmtAddresses), cdpIPv4Addrs(values, layers.CDPTLVAddress)...) {
+		if !a.IsUnspecified() {
+			ip = a.String()
+			break
+		}
 	}
 	if mac == "" && ip == "" && host == "" {
 		return nil, false
