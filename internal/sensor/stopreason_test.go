@@ -76,7 +76,13 @@ func TestRunStatsStopReason(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := loadTestROE(t)
-			r.ExpiresAt = time.Now().Add(150 * time.Millisecond)
+			// Only the deadline case gets a short expiry. With an already
+			// closed source, a short expiry could make the deadline and the
+			// source end ready at once in Run's select on a slow machine, and
+			// Go would pick one at random; the far expiry of loadTestROE avoids that.
+			if tc.want == StopDeadline {
+				r.ExpiresAt = time.Now().Add(150 * time.Millisecond)
+			}
 			audit, err := NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
 			if err != nil {
 				t.Fatal(err)
