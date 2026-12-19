@@ -719,7 +719,7 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-list-ifaces` | | List the local capture interfaces and exit (no ROE or audit); takes no other flag |
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
 | `-db` | | SQLite file to persist the inventory (default: in-memory); a reused file is never modified, and the report is re-filtered by the current ROE (CIDRs and interfaces) |
-| `-out` | `.` | Directory for the SQLite store and the audit log |
+| `-out` | `.` | Directory for the audit log (`silmap-audit.jsonl`). `-db` and `-o` paths are used as given, not placed in it |
 | `-format` | `text` | Output format: `text`, `json`, `md` (alias `markdown`), `csv`, `graph` or `graphml` |
 | `-json` | `false` | Shortcut for `-format json` |
 | `-o` | | Write the report to a file instead of stdout |

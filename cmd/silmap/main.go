@@ -47,7 +47,7 @@ type options struct {
 func main() {
 	var o options
 	flag.StringVar(&o.roePath, "roe", "configs/roe.json", "path to the Rules of Engagement file")
-	flag.StringVar(&o.outDir, "out", ".", "output directory for the store and audit log")
+	flag.StringVar(&o.outDir, "out", ".", "directory for the audit log (silmap-audit.jsonl); -db and -o are used as given")
 	flag.StringVar(&o.live, "live", "", "interface to capture live (linux + cgo build, or a Windows -tags npcap build with Npcap)")
 	flag.StringVar(&o.pcapPath, "pcap", "", "pcap file to analyze offline")
 	flag.StringVar(&o.iface, "iface", "eth0", "interface label for offline frames (must match an ROE interface)")
@@ -130,11 +130,18 @@ func checkExclusiveFlags(set, args []string, list bool) error {
 // an empty report over whatever -o names (a forgotten -pcap). A run with only
 // -db is a re-export of that database and is allowed when the file exists (a
 // new path would only create an empty database); the note it returns says
-// so. The active-sweep preview (-active-arp -active-dry-run) reads no source.
+// so. The active-sweep preview (-active-arp -active-dry-run) reads no source;
+// a real sweep (-active-arp without -active-dry-run) needs -live, and is
+// refused here otherwise, ahead of the generic "no capture source" error.
 func checkSources(o options) (note string, err error) {
 	switch {
 	case o.live != "" && o.pcapPath != "":
 		return "", errors.New("-live and -pcap are mutually exclusive: -live captures from an interface, -pcap analyzes a file offline")
+	case o.activeARP && !o.activeDryRun && o.live == "":
+		// The sweep transmits on a live interface. Refused here, before the
+		// audit log or the database is created: run() would otherwise record a
+		// session_start and only then refuse.
+		return "", errors.New("-active-arp requires live capture (-live <iface>); add -active-dry-run to preview the sweep without one")
 	case o.live != "" || o.pcapPath != "":
 		return "", nil
 	case o.activeDryRun:

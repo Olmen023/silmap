@@ -21,6 +21,13 @@ version may change flags or report formats.
   summary whose domain has no recorded updater carries 0.0.0.0; it was
   reported as the updater and counted under `vtp-updater` and `summary` in
   the out-of-scope removals on every advert. It is now omitted.
+- **`-active-arp` without `-live` is refused before anything is written.**
+  With `-pcap`, or with a sourceless `-db`, `-active-arp` (without
+  `-active-dry-run`) created the audit log, recorded a `session_start`
+  and only then failed with exit 1. It is now a usage error (exit 2)
+  checked before the audit log or the database is created. The `-out`
+  help and README now say what it is: the directory of the audit log
+  only; `-db` and `-o` paths are used as given.
 - **A network device without an IP is no longer lost.** A switch seen only
   through STP, DTP, CDP or LLDP has a MAC and no IP: the summary printed an
   empty entry for it (`Network devices: , 10.0.0.2`), and an IP-less
