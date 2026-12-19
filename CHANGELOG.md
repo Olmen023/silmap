@@ -7,6 +7,187 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+### Added
+
+- **Name-poisoning suspects.** A host holding four or more names that other
+  hosts queried over LLMNR, NBT-NS or mDNS (at most one IPv4 address, unless
+  it is also an ARP-spoofing suspect) is reported as a suspected name
+  poisoner: `suspected_name_poisoning` in the JSON, a summary line and a
+  warning, a Markdown section, a findings item, a priority-target reason and
+  `suspect=name-poisoning` on its graph node. Before, a Responder-style
+  poisoner answering with its own address took every name it answered, so
+  those names, and the WPAD note, left `queried_unseen` exactly when
+  poisoning was happening; when the host is flagged they now stay there
+  with `answered_by`. A server with several aliases looks the same, so it
+  is a suspect, not a verdict.
+- **Opt-in IPv6 link-local scope in the ROE.** The new optional field
+  `"ipv6_link_local": true` authorizes IPv6 link-local addresses
+  (`fe80::/10`) seen through an authorized interface, so what the existing
+  parsers see over IPv6 link-local (mDNS, SSDP, LLDP) is kept instead of
+  dropped. It is off by default, so existing ROE files keep their exact
+  scope; it never covers IPv4 link-local or IPv4-mapped addresses, and it
+  does not replace `in_scope_cidrs`, which still scopes global IPv6. The
+  `session_start` audit record now always includes `ipv6_link_local` (true
+  or false). The README documents every ROE field. With `-live` the field
+  also widens the capture filter to ICMPv6 (directly or behind one
+  Hop-by-Hop header, as MLD has) and UDP 547 or 521 to or from a link-local
+  address or to a multicast group; unicast between two global addresses is
+  not passed live, the filter is unchanged with the field off, and the
+  startup line prints the filter applied. Multicast groups the sensor host
+  has not joined (ff02::1:2, ff02::9, ff02::16, other hosts' solicited-node
+  groups) may still be dropped by the network card.
+- **IPv6 Neighbor Discovery parser (NDP), opt-in.** With `ipv6_link_local`
+  set, silmap decodes Router and Neighbor Solicitations and Advertisements,
+  Duplicate Address Detection and Redirects: the IPv6 default gateway, the
+  DHCPv6 managed/other flags, RDNSS resolvers, the DNSSL domain, and hosts
+  with their link-local, global and privacy addresses, bound to a MAC only
+  when the advertisement carries that evidence. Advertised on-link prefixes
+  are stored as a new network fact (`ipv6-prefix`, listed in the reports by a
+  later entry below) when they lie inside an in-scope network. Messages with a hop
+  limit other than 255, Router Advertisements and Redirects not sent from a
+  link-local address, fragmented ones, and unspecified, multicast, loopback
+  or IPv4-mapped host addresses are dropped; the parser has its own fuzz
+  target (also in `make fuzz`). Without the ROE field nothing changes.
+- **DHCPv6 parser, opt-in.** With `ipv6_link_local` set, silmap decodes
+  DHCPv6: from client messages the host's name (Client FQDN, kept whole as
+  a hostname) and its vendor class as an OS hint; from server
+  Advertise/Reply messages the DNS servers and search domain handed out
+  (never from a client message), and the sender labelled
+  `dhcpv6-server-or-relay` (it may be a relay agent, so it is not listed as
+  a DHCP server). DUIDs are logged in the event summary only,
+  the MAC inside a DUID is never trusted, and assigned addresses are not
+  turned into hosts. Relay messages, mismatched types and ports and
+  non-unicast or IPv4-mapped sources are dropped; fuzz target `FuzzDHCPv6`,
+  also in `make fuzz`.
+- **Report metadata records `ipv6_link_local`.** The JSON report and the JSON
+  graph gain `meta.ipv6_link_local` (always present, true or false), GraphML
+  a boolean `ipv6_link_local` attribute on the `<graph>`, and the Markdown
+  header line ends with "IPv6 link-local in scope: yes/no". The output
+  format is only extended: no field is renamed or removed, so consumers that
+  ignore unknown fields keep working. Text and CSV have no metadata and are unchanged.
+
+- **Security policy and issue templates.** `SECURITY.md` lists the supported
+  versions and asks for vulnerabilities to be reported privately through
+  GitHub's private vulnerability reporting. Bug and feature templates remind
+  reporters to keep engagement data out of public issues; blank issues are
+  disabled and the issue chooser links to the private channel.
+
+- **Advertised IPv6 prefixes in the reports.** The on-link prefixes NDP
+  Router Advertisements announce (kept only inside an in-scope network) are
+  now listed as "Advertised IPv6 prefixes (NDP)" in the summary and Markdown
+  report and as `ipv6_prefixes` in the JSON inventory (a new, omitted-when-
+  empty field). With a reused `-db`, the report filters them again by the
+  current ROE and counts removals under `prefix`.
+- **Synthetic IPv6 sample capture.** `go run ./cmd/gendemo -ipv6 <file>`
+  writes a capture of fixed, synthetic frames with a Router Advertisement, Duplicate
+  Address Detection, a Neighbor Advertisement, an ARP reply and a DHCPv6
+  Solicit/Advertise; a test runs it end to end with IPv6 link-local scope on
+  and off. The end-to-end fuzz test now runs NDP and DHCPv6 too.
+
+- **Opt-in RIPng parser.** With `"ipv6_link_local": true`, silmap reads
+  RIPng responses (UDP 521, from a link-local address with hop limit 255):
+  the IPv6 router and the prefixes it advertises, kept only when wholly
+  inside an in-scope network and listed with the RIP routes. The default
+  route, unreachable and next-hop entries are skipped; requests are ignored.
+  RIPng has no authentication of its own and IPsec-protected packets are not
+  parsed, so the router is flagged `ripng/auth-none` under weak routing
+  authentication (route-injection risk), like RIP without authentication.
+  Advertised routes now sort IPv6 prefixes numerically too.
+
+- **Opt-in MLD parser.** With `"ipv6_link_local": true`, silmap reads
+  Multicast Listener Discovery v1 and v2 (hop limit 1, Router Alert,
+  link-local unicast source): reports reveal IPv6 hosts even when silent,
+  with the well-known link-local groups they joined as one hint per report
+  (`mld-joined-…`, so a host reporting in several messages can carry
+  several); queries reveal the querier (`mld-querier`). MLDv2 source
+  addresses are never read, records are capped at 64 and records of an
+  unknown type are skipped, as RFC 3810 requires.
+
+### Changed
+
+- **Graph and GraphML list attributes escape their elements** (format
+  change). `ips`, `hostnames`, `services` and `sources` were joined with
+  a bare ",", so a hostname containing a comma (DHCP option 12 is
+  free-form) read as two names. Each element now escapes `\` as `\\` and
+  `,` as `\,`, mirroring the CSV list rule; lists without those
+  characters are unchanged, and `kind` and `infra` are not escaped.
+- **A phone's management IP is labelled as such in the priority targets.**
+  Every CDP/LLDP management address was listed as a "management IP"
+  target, phones included. When every host matching the address (by
+  device name or by an IP it may be named after) is a phone, it is now
+  labelled "phone management IP" and listed after the other management
+  IPs. It is never hidden, and a name or IP shared with a non-phone keeps
+  the plain label. The JSON `mgmt_ips` is unchanged.
+- **A run needs a capture source** (behaviour change). With none of `-live`,
+  `-pcap` or `-db`, silmap analysed nothing and wrote an empty report, over
+  `-o` if given; it now exits 2. `-db` alone still re-exports an existing
+  database (with a note on stderr), but a `-db` file that does not exist is
+  refused instead of creating an empty database. `-live` together with
+  `-pcap` is refused with exit 2; before, `-pcap` was silently ignored.
+- **CSV list columns escape their elements** (format change). `hostnames`,
+  `os_signals`, `services`, `sources` and `ips` join their values with `|`,
+  but a value containing `|` (a DHCP hostname accepts any byte) read as two,
+  and the formula guard only looked at the start of the cell, so splitting
+  `pc|=HYPERLINK(...)` gave a cell starting with `=`. Each element now has
+  `\` written as `\\` and `|` as `\|`, and gets the formula guard itself.
+  Split on unescaped `|` only: `docs/output-formats.md` explains how, and why
+  splitting on every `|` is unsafe for untrusted data. Single-valued columns
+  are unchanged.
+- **The ROE loader rejects mis-cased and repeated keys** (behaviour
+  change). `encoding/json` matched keys without regard to case, Unicode folds
+  included (`ſ` for `s`, the Kelvin sign for `k`), and let the last duplicate
+  win, so a reviewer could read `"in_scope_cidrs"` while silmap enforced a
+  later `"IN_SCOPE_CIDRS"`. Such files used to load and now fail with
+  `parse roe: key "INTERFACES" must be written "interfaces"` or `parse roe:
+  duplicate key "interfaces"`; a top level that is not an object fails too.
+- **Each frame is decoded once.** The capture loop now decodes every frame
+  a single time and shares the result with all 23 parsers, which used to
+  decode it again each. On the dispatch benchmark that is about 6.5-7 times
+  less time, 12 times fewer bytes and 9 times fewer allocations per frame.
+  The events produced are unchanged: a differential test checks every seed,
+  corpus frame and 3-byte truncation against the previous decoding.
+- **"Advertised routes (RIP/RIPng)".** The summary line that lists
+  advertised routes was "Advertised routes (RIP)"; it now names RIPng too,
+  since IPv6 routes from RIPng share it. The JSON field is unchanged.
+- **IPv4 is a host's primary address.** A host seen at IPv4 and IPv6
+  addresses is now listed by its first IPv4 address, with its IPv6 addresses
+  after the IPv4 ones in `ips`, even when an IPv6 frame (NDP, DHCPv6, mDNS
+  over link-local) was seen first; before, the first address seen became the
+  primary one. IPv6-only hosts are unchanged. Graph node ids
+  (`host:<ip>|<mac>`) follow the primary address, so a dual-stack host's id
+  now carries its IPv4 address. Applied when the inventory is read, so it
+  also holds for databases written by earlier versions.
+- **A host with a full address list stays in the report (behaviour
+  change).** Each host keeps at most 64 addresses. A full host used to be
+  dropped whole from the report, so a flood of forged ARP replies or IPv6
+  Neighbor Advertisements carrying a victim's MAC could erase the victim.
+  Now a full host takes no new address, and the event that brought the
+  refused address adds nothing else to it (names, services, OS hints,
+  timestamps), so the host is kept and still fully checked against the
+  scope. If the flood comes first, the victim may be listed with forged
+  addresses only, without its real address or name. Refusals are counted
+  under `host-ips` in the truncated line, with no address; network-wide
+  facts and looked-up names of that event are still recorded. Both stores
+  behave the same. A database written, even in part, by an earlier silmap
+  carries no proof of this rule, so a full host read from it is still
+  dropped and counted under `host`; a new `-db` file lifts that.
+- **The audit log fails closed (behaviour change).** A failed write to
+  `silmap-audit.jsonl` (disk full, an I/O error) used to be ignored, and the
+  capture, or the active ARP sweep, went on without a trail. Now silmap stops
+  instead. The session start, with the ROE, is recorded before any frame
+  is processed or any probe is sent (it used to be written after the active
+  sweep had started); if it cannot be written, silmap exits 1 without capturing. If the
+  sweep start cannot be recorded, no probe is sent. A write that fails later
+  stops the capture and the sweep: no event is emitted and no new probe
+  starts after it. The report is still written with what was captured, a warning
+  goes to stderr, and silmap exits 1.
+- **A missing Rules of Engagement file explains itself.** Besides the
+  "file not found" error, silmap now says to check the `-roe` path or to
+  write a file from `configs/roe.example.json` and pass it with
+  `-roe <file>` (the default,
+  `configs/roe.json`, is not in the repository). The exit status is
+  unchanged.
+
 ### Fixed
 
 - **The active sweep's own probes no longer make silent hosts.** With
@@ -180,9 +361,10 @@ version may change flags or report formats.
   error and no report. A refused, capped or duplicate value (`ErrHostsFull`,
   `ErrHostIPsFull`) is still not an error.
 - **A dual-stack gateway is no longer flagged as suspected ARP spoofing.**
-  With the opt-in IPv6 parsers, a router that is the IPv4 gateway and is also
-  seen from its fe80:: or global IPv6 address (MLD, NS, mDNS) was listed as a
-  suspect, and the gateway line stopped naming it. The heuristic now counts
+  With IPv6 in scope (and more often with the opt-in parsers), a router that
+  is the IPv4 gateway and is also seen from its fe80:: or global IPv6
+  address (MLD, NS, mDNS) was listed as a suspect, and the gateway line
+  stopped naming it. The heuristic now counts
   IPv4 addresses, plus an IPv6 address only when it is itself a known gateway
   and an IPv4 gateway is known too, so a station sending rogue Router
   Advertisements next to its own IPv4 address is still flagged and never
@@ -215,21 +397,6 @@ version may change flags or report formats.
   `-active-arp` as well, the refusal now names `-live` and comes before the
   audit log's `session_start` event. Offline `-pcap` runs are unchanged:
   `-iface` is only a label for the file's frames there.
-- **The live capture filter now passes NDP, MLD, DHCPv6 and RIPng with
-  `ipv6_link_local`.** The default BPF filter had no IPv6 terms for ICMPv6,
-  DHCPv6 (UDP 546/547) or RIPng (UDP 521), so with `-live` and
-  `"ipv6_link_local": true` those parsers never received a frame (offline
-  `-pcap` was not affected). Only with that ROE opt-in, the filter now also
-  passes IPv6 traffic with a link-local source or destination or a multicast
-  destination that is ICMPv6 (directly or behind one Hop-by-Hop header, as MLD
-  has), or UDP 547 or 521. Unicast between two global addresses and NDP or MLD
-  behind other extension headers are not passed live. With the field off the
-  filter is exactly the same as before. The capture is not promiscuous, so
-  multicast groups the sensor host has not joined (ff02::1:2, ff02::9,
-  ff02::16, other hosts' solicited-node groups) may still be dropped by the
-  network card: what reliably arrives is ff02::1 (Router Advertisements, MLD
-  queries) and unicast to the sensor. The startup line prints the filter
-  actually applied.
 - **DHCPv4 no longer records clients from other subnets.** A message with a
   relay address (`giaddr` other than 0.0.0.0) sent to UDP port 67, from a relay
   to the server or from the server back to the relay, describes a client on
@@ -273,182 +440,6 @@ version may change flags or report formats.
   IP after the cap still produces a conflict. The sighting windows come from
   the log, so once the cap has been hit no conflict is labelled sequential
   and `seen` is omitted. The in-memory store keeps no log and is unchanged.
-
-### Added
-
-- **Name-poisoning suspects.** A host holding four or more names that other
-  hosts queried over LLMNR, NBT-NS or mDNS (at most one IPv4 address, unless
-  it is also an ARP-spoofing suspect) is reported as a suspected name
-  poisoner: `suspected_name_poisoning` in the JSON, a summary line and a
-  warning, a Markdown section, a findings item, a priority-target reason and
-  `suspect=name-poisoning` on its graph node. Before, a Responder-style
-  poisoner answering with its own address took every name it answered, so
-  those names, and the WPAD note, left `queried_unseen` exactly when
-  poisoning was happening; when the host is flagged they now stay there
-  with `answered_by`. A server with several aliases looks the same, so it
-  is a suspect, not a verdict.
-- **Opt-in IPv6 link-local scope in the ROE.** The new optional field
-  `"ipv6_link_local": true` authorizes IPv6 link-local addresses
-  (`fe80::/10`) seen through an authorized interface, so what the existing
-  parsers see over IPv6 link-local (mDNS, SSDP, LLDP) is kept instead of
-  dropped. It is off by default, so existing ROE files keep their exact
-  scope; it never covers IPv4 link-local or IPv4-mapped addresses, and it
-  does not replace `in_scope_cidrs`, which still scopes global IPv6. The
-  `session_start` audit record now always includes `ipv6_link_local` (true
-  or false). The README documents every ROE field.
-- **IPv6 Neighbor Discovery parser (NDP), opt-in.** With `ipv6_link_local`
-  set, silmap decodes Router and Neighbor Solicitations and Advertisements,
-  Duplicate Address Detection and Redirects: the IPv6 default gateway, the
-  DHCPv6 managed/other flags, RDNSS resolvers, the DNSSL domain, and hosts
-  with their link-local, global and privacy addresses, bound to a MAC only
-  when the advertisement carries that evidence. Advertised on-link prefixes
-  are stored as a new network fact (`ipv6-prefix`, listed in the reports by a
-  later entry below) when they lie inside an in-scope network. Messages with a hop
-  limit other than 255, Router Advertisements and Redirects not sent from a
-  link-local address, fragmented ones, and unspecified, multicast, loopback
-  or IPv4-mapped host addresses are dropped; the parser has its own fuzz
-  target (also in `make fuzz`). Without the ROE field nothing changes.
-- **DHCPv6 parser, opt-in.** With `ipv6_link_local` set, silmap decodes
-  DHCPv6: from client messages the host's name (Client FQDN, kept whole as
-  a hostname) and its vendor class as an OS hint; from server
-  Advertise/Reply messages the DNS servers and search domain handed out
-  (never from a client message), and the sender labelled
-  `dhcpv6-server-or-relay` (it may be a relay agent, so it is not listed as
-  a DHCP server). DUIDs are logged in the event summary only,
-  the MAC inside a DUID is never trusted, and assigned addresses are not
-  turned into hosts. Relay messages, mismatched types and ports and
-  non-unicast or IPv4-mapped sources are dropped; fuzz target `FuzzDHCPv6`,
-  also in `make fuzz`.
-- **Report metadata records `ipv6_link_local`.** The JSON report and the JSON
-  graph gain `meta.ipv6_link_local` (always present, true or false), GraphML
-  a boolean `ipv6_link_local` attribute on the `<graph>`, and the Markdown
-  header line ends with "IPv6 link-local in scope: yes/no". The output
-  format is only extended: no field is renamed or removed, so consumers that
-  ignore unknown fields keep working. Text and CSV have no metadata and are unchanged.
-
-- **Security policy and issue templates.** `SECURITY.md` lists the supported
-  versions and asks for vulnerabilities to be reported privately through
-  GitHub's private vulnerability reporting. Bug and feature templates remind
-  reporters to keep engagement data out of public issues; blank issues are
-  disabled and the issue chooser links to the private channel.
-
-- **Advertised IPv6 prefixes in the reports.** The on-link prefixes NDP
-  Router Advertisements announce (kept only inside an in-scope network) are
-  now listed as "Advertised IPv6 prefixes (NDP)" in the summary and Markdown
-  report and as `ipv6_prefixes` in the JSON inventory (a new, omitted-when-
-  empty field). With a reused `-db`, the report filters them again by the
-  current ROE and counts removals under `prefix`.
-- **Synthetic IPv6 sample capture.** `go run ./cmd/gendemo -ipv6 <file>`
-  writes a capture of fixed, synthetic frames with a Router Advertisement, Duplicate
-  Address Detection, a Neighbor Advertisement, an ARP reply and a DHCPv6
-  Solicit/Advertise; a test runs it end to end with IPv6 link-local scope on
-  and off. The end-to-end fuzz test now runs NDP and DHCPv6 too.
-
-- **Opt-in RIPng parser.** With `"ipv6_link_local": true`, silmap reads
-  RIPng responses (UDP 521, from a link-local address with hop limit 255):
-  the IPv6 router and the prefixes it advertises, kept only when wholly
-  inside an in-scope network and listed with the RIP routes. The default
-  route, unreachable and next-hop entries are skipped; requests are ignored.
-  RIPng has no authentication of its own and IPsec-protected packets are not
-  parsed, so the router is flagged `ripng/auth-none` under weak routing
-  authentication (route-injection risk), like RIP without authentication.
-  Advertised routes now sort IPv6 prefixes numerically too.
-
-- **Opt-in MLD parser.** With `"ipv6_link_local": true`, silmap reads
-  Multicast Listener Discovery v1 and v2 (hop limit 1, Router Alert,
-  link-local unicast source): reports reveal IPv6 hosts even when silent,
-  with the well-known link-local groups they joined as one hint per report
-  (`mld-joined-…`, so a host reporting in several messages can carry
-  several); queries reveal the querier (`mld-querier`). MLDv2 source
-  addresses are never read, records are capped at 64 and records of an
-  unknown type are skipped, as RFC 3810 requires.
-
-### Changed
-
-- **Graph and GraphML list attributes escape their elements** (format
-  change). `ips`, `hostnames`, `services` and `sources` were joined with
-  a bare ",", so a hostname containing a comma (DHCP option 12 is
-  free-form) read as two names. Each element now escapes `\` as `\\` and
-  `,` as `\,`, mirroring the CSV list rule; lists without those
-  characters are unchanged, and `kind` and `infra` are not escaped.
-- **A phone's management IP is labelled as such in the priority targets.**
-  Every CDP/LLDP management address was listed as a "management IP"
-  target, phones included. When every host matching the address (by
-  device name or by an IP it may be named after) is a phone, it is now
-  labelled "phone management IP" and listed after the other management
-  IPs. It is never hidden, and a name or IP shared with a non-phone keeps
-  the plain label. The JSON `mgmt_ips` is unchanged.
-- **A run needs a capture source** (behaviour change). With none of `-live`,
-  `-pcap` or `-db`, silmap analysed nothing and wrote an empty report, over
-  `-o` if given; it now exits 2. `-db` alone still re-exports an existing
-  database (with a note on stderr), but a `-db` file that does not exist is
-  refused instead of creating an empty database. `-live` together with
-  `-pcap` is refused with exit 2; before, `-pcap` was silently ignored.
-- **CSV list columns escape their elements** (format change). `hostnames`,
-  `os_signals`, `services`, `sources` and `ips` join their values with `|`,
-  but a value containing `|` (a DHCP hostname accepts any byte) read as two,
-  and the formula guard only looked at the start of the cell, so splitting
-  `pc|=HYPERLINK(...)` gave a cell starting with `=`. Each element now has
-  `\` written as `\\` and `|` as `\|`, and gets the formula guard itself.
-  Split on unescaped `|` only: `docs/output-formats.md` explains how, and why
-  splitting on every `|` is unsafe for untrusted data. Single-valued columns
-  are unchanged.
-- **The ROE loader rejects mis-cased and repeated keys** (behaviour
-  change). `encoding/json` matched keys without regard to case, Unicode folds
-  included (`ſ` for `s`, the Kelvin sign for `k`), and let the last duplicate
-  win, so a reviewer could read `"in_scope_cidrs"` while silmap enforced a
-  later `"IN_SCOPE_CIDRS"`. Such files used to load and now fail with
-  `parse roe: key "INTERFACES" must be written "interfaces"` or `parse roe:
-  duplicate key "interfaces"`; a top level that is not an object fails too.
-- **Each frame is decoded once.** The capture loop now decodes every frame
-  a single time and shares the result with all 23 parsers, which used to
-  decode it again each. On the dispatch benchmark that is about 6.5-7 times
-  less time, 12 times fewer bytes and 9 times fewer allocations per frame.
-  The events produced are unchanged: a differential test checks every seed,
-  corpus frame and 3-byte truncation against the previous decoding.
-- **"Advertised routes (RIP/RIPng)".** The summary line that lists
-  advertised routes was "Advertised routes (RIP)"; it now names RIPng too,
-  since IPv6 routes from RIPng share it. The JSON field is unchanged.
-- **IPv4 is a host's primary address.** A host seen at IPv4 and IPv6
-  addresses is now listed by its first IPv4 address, with its IPv6 addresses
-  after the IPv4 ones in `ips`, even when an IPv6 frame (NDP, DHCPv6, mDNS
-  over link-local) was seen first; before, the first address seen became the
-  primary one. IPv6-only hosts are unchanged. Graph node ids
-  (`host:<ip>|<mac>`) follow the primary address, so a dual-stack host's id
-  now carries its IPv4 address. Applied when the inventory is read, so it
-  also holds for databases written by earlier versions.
-- **A host with a full address list stays in the report (behaviour
-  change).** Each host keeps at most 64 addresses. A full host used to be
-  dropped whole from the report, so a flood of forged ARP replies or IPv6
-  Neighbor Advertisements carrying a victim's MAC could erase the victim.
-  Now a full host takes no new address, and the event that brought the
-  refused address adds nothing else to it (names, services, OS hints,
-  timestamps), so the host is kept and still fully checked against the
-  scope. If the flood comes first, the victim may be listed with forged
-  addresses only, without its real address or name. Refusals are counted
-  under `host-ips` in the truncated line, with no address; network-wide
-  facts and looked-up names of that event are still recorded. Both stores
-  behave the same. A database written, even in part, by an earlier silmap
-  carries no proof of this rule, so a full host read from it is still
-  dropped and counted under `host`; a new `-db` file lifts that.
-- **The audit log fails closed (behaviour change).** A failed write to
-  `silmap-audit.jsonl` (disk full, an I/O error) used to be ignored, and the
-  capture, or the active ARP sweep, went on without a trail. Now silmap stops
-  instead. The session start, with the ROE, is recorded before any frame
-  is processed or any probe is sent (it used to be written after the active
-  sweep had started); if it cannot be written, silmap exits 1 without capturing. If the
-  sweep start cannot be recorded, no probe is sent. A write that fails later
-  stops the capture and the sweep: no event is emitted and no new probe
-  starts after it. The report is still written with what was captured, a warning
-  goes to stderr, and silmap exits 1.
-- **A missing Rules of Engagement file explains itself.** Besides the
-  "file not found" error, silmap now says to check the `-roe` path or to
-  write a file from `configs/roe.example.json` and pass it with
-  `-roe <file>` (the default,
-  `configs/roe.json`, is not in the repository). The exit status is
-  unchanged.
-
-### Fixed
 
 - **IPv6 frames can no longer pass as IPv4 hosts.** A frame whose IPv6
   source is `::ffff:a.b.c.d` (forbidden on the wire by RFC 4291 and
