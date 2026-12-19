@@ -9,6 +9,12 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **Name matching ignores case and a trailing dot.** The report trimmed
+  `.local` before lower-casing, so a query for `PRINTER.LOCAL` was listed
+  in `queried_unseen` as a poisoning candidate although host "printer" was
+  known, and `WPAD.LOCAL` or `wpad.` was not flagged as high value. Names
+  are now compared lower-cased, without one trailing "." and without
+  `.local`; the list still keeps each name as it was spelled.
 - **An LLMNR answer for another address no longer names the sender.** A
   forward LLMNR response gave the sender the first answered name even when
   its address records carried a different address (a proxy, or Responder
@@ -256,6 +262,12 @@ version may change flags or report formats.
 
 ### Changed
 
+- **Graph and GraphML list attributes escape their elements** (format
+  change). `ips`, `hostnames`, `services` and `sources` were joined with
+  a bare ",", so a hostname containing a comma (DHCP option 12 is
+  free-form) read as two names. Each element now escapes `\` as `\\` and
+  `,` as `\,`, mirroring the CSV list rule; lists without those
+  characters are unchanged, and `kind` and `infra` are not escaped.
 - **A phone's management IP is labelled as such in the priority targets.**
   Every CDP/LLDP management address was listed as a "management IP"
   target, phones included. When every host matching the address (by

@@ -2,7 +2,8 @@
 
 This page describes the JSON report (`-format json`, or `-json`) and the CSV
 export (`-format csv`), as written by `internal/report`. The graph formats
-(`graph`, `graphml`) are described in the [README](../README.md#graph-export).
+(`graph`, `graphml`) are described in the [README](../README.md#graph-export),
+including how their comma-joined list attributes escape `\` and `,`.
 The `md` format (alias `markdown`) and `text` are for people and have no
 stable layout.
 

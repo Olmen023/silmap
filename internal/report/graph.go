@@ -133,10 +133,10 @@ func BuildGraph(inv Inventory) Graph {
 		}
 		set("ip", h.IP)
 		if len(h.IPs) > 1 {
-			set("ips", strings.Join(h.IPs, ","))
+			set("ips", graphList(h.IPs))
 		}
 		set("mac", h.MAC)
-		set("hostnames", strings.Join(h.Hostnames, ","))
+		set("hostnames", graphList(h.Hostnames))
 		set("os", h.OS)
 		if h.OSConfidence > 0 {
 			node.Attr["os_confidence"] = strconv.FormatFloat(h.OSConfidence, 'f', -1, 64)
@@ -145,8 +145,8 @@ func BuildGraph(inv Inventory) Graph {
 		set("device", h.Device)
 		set("role", h.Role)
 		set("domain", h.Domain)
-		set("services", strings.Join(h.Services, ","))
-		set("sources", strings.Join(h.Sources, ","))
+		set("services", graphList(h.Services))
+		set("sources", graphList(h.Sources))
 		ips := owned(h)
 		var infraIPs []string
 		for _, ip := range ips {
@@ -337,6 +337,21 @@ func containsString(list []string, v string) bool {
 // kindOrder is the canonical rendering order for an IP node's "kind" list, so
 // the comma-joined string is stable.
 var kindOrder = []string{"gateway", "dns", "dhcp-server", "mgmt", "silent", "querier", "contested", "reused"}
+
+// graphListEscaper escapes the list separator and its own escape character.
+var graphListEscaper = strings.NewReplacer(`\`, `\\`, `,`, `\,`)
+
+// graphList joins a list attribute with ",", escaping "\" as "\\" and "," as
+// "\," in each element, because a hostname may legitimately contain a comma
+// (DHCP option 12 is free-form). A list without either character is joined
+// exactly as before.
+func graphList(vals []string) string {
+	esc := make([]string, len(vals))
+	for i, v := range vals {
+		esc[i] = graphListEscaper.Replace(v)
+	}
+	return strings.Join(esc, ",")
+}
 
 func joinKinds(kinds map[string]bool) string {
 	var out []string

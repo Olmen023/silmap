@@ -358,7 +358,7 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 // target, or "" for an ordinary name. WPAD is the prime one: poisoning it
 // yields proxy auto-config and, via authenticated requests, NTLM relay.
 func highValueReason(name string) string {
-	switch strings.ToLower(strings.TrimSuffix(name, ".local")) {
+	switch normalizeName(name) {
 	case "wpad":
 		return "WPAD → NTLM relay"
 	case "isatap":
@@ -415,8 +415,13 @@ func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenN
 	return out
 }
 
+// normalizeName lower-cases first, then trims one trailing "." and the ".local"
+// suffix, so "PRINTER.LOCAL", "Printer.local." and "printer" compare equal. It
+// is only for comparison: the output keeps each name's original spelling.
 func normalizeName(n string) string {
-	return strings.ToLower(strings.TrimSuffix(n, ".local"))
+	n = strings.ToLower(n)
+	n = strings.TrimSuffix(n, ".")
+	return strings.TrimSuffix(n, ".local")
 }
 
 // otherIPs returns a host's addresses besides its primary IP, in arrival order.

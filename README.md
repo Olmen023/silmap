@@ -629,6 +629,15 @@ omitted when empty.
 | `ip` | `ip:<ip>` | `ip`, `kind` |
 | `mac` | `mac:<mac>` | _(none)_ |
 
+The list attributes of a `host` node (`hostnames`, `services`, `sources`, `ips`)
+are joined with `,`, each element escaped first: `\` becomes `\\` and `,`
+becomes `\,`, because a hostname may legitimately contain a comma (DHCP option
+12 accepts any bytes). To read one, split on every `,` not preceded by an odd
+number of backslashes, then turn `\\` into `\` and `\,` into `,`. A host
+named `a,b` is stored as `a\,b`: one element, not two. This mirrors the CSV
+list escaping (`|`, see [output formats](docs/output-formats.md#csv)). The
+`infra` and `kind` lists hold fixed words and are not escaped.
+
 An `ip` node is materialized only for an address that no host owns but still
 plays a role (`kind` = `gateway`, `dns`, `dhcp-server`, `mgmt` — a CDP/LLDP
 management address —, `silent`, `querier`, `contested`), or for a contested IP. A `mac` node is materialized only for a

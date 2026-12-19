@@ -59,6 +59,7 @@ var reportFuzzSeeds = []string{
 	"",
 	`a\|b`,
 	`a\\|b`,
+	"a,b",
 	`[x](y)`,
 	"![x](http://evil/y)",
 	"<img src=x onerror=alert(1)>",
@@ -322,12 +323,41 @@ func FuzzTextReport(f *testing.F) {
 
 // fuzzHostFields are the host attributes holding the fuzzed value in the
 // graph exporters (host A has a single hostname and a single service, so the
-// comma-joined attributes equal v).
+// list attributes decode to exactly [v] once unescaped).
 var fuzzHostFields = []string{"hostnames", "os", "vendor", "device", "domain", "services"}
+
+// fuzzGraphDecode reads a graph attribute the way the README says: a list
+// attribute (hostnames, services) is split on every "," not preceded by an odd
+// run of backslashes and each element unescaped; it must hold exactly one
+// element, which is returned. A scalar is returned as is.
+func fuzzGraphDecode(field, s string) (string, bool) {
+	if field != "hostnames" && field != "services" {
+		return s, true
+	}
+	var parts []string
+	var cur strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '\\' && i+1 < len(s):
+			i++
+			cur.WriteByte(s[i])
+		case s[i] == ',':
+			parts = append(parts, cur.String())
+			cur.Reset()
+		default:
+			cur.WriteByte(s[i])
+		}
+	}
+	parts = append(parts, cur.String())
+	if len(parts) != 1 {
+		return "", false
+	}
+	return parts[0], true
+}
 
 // FuzzStructuredReports checks invariants 5–8: the JSON report is valid and
 // round-trips the inventory unchanged; the graph JSON is valid and carries
-// the values unchanged; the GraphML parses (and carries the values minus the
+// the values unchanged (list attributes after unescaping); the GraphML parses (and carries the values minus the
 // XML-invalid characters sanitizeXML strips); the CSV parses with the same
 // number of fields per row, one row per host, and no cell starts with a
 // formula trigger; and no format panics or errors.
@@ -384,8 +414,9 @@ func FuzzStructuredReports(f *testing.F) {
 		for _, k := range fuzzHostFields {
 			got, ok := host[k]
 			s, _ := got.(string)
-			if v == "" && ok || v != "" && s != v {
-				t.Fatalf("value %q: graph JSON %s = %#v (present %v), want %q", v, k, got, ok, v)
+			dec, one := fuzzGraphDecode(k, s)
+			if v == "" && ok || v != "" && (!one || dec != v) {
+				t.Fatalf("value %q: graph JSON %s = %#v (present %v), want %q after unescaping", v, k, got, ok, v)
 			}
 		}
 		// The queried name, when unseen and not merged with "wpad" by case.
@@ -420,8 +451,10 @@ func FuzzStructuredReports(f *testing.F) {
 		}
 		for _, k := range fuzzHostFields {
 			got, ok := data["n_"+k]
-			if v == "" && ok || v != "" && (!ok || got != sanitizeXML(v)) {
-				t.Fatalf("value %q: GraphML n_%s = %q (present %v), want %q", v, k, got, ok, sanitizeXML(v))
+			want := sanitizeXML(v)
+			dec, one := fuzzGraphDecode(k, got)
+			if v == "" && ok || v != "" && (!ok || !one || dec != want) {
+				t.Fatalf("value %q: GraphML n_%s = %q (present %v), want %q after unescaping", v, k, got, ok, want)
 			}
 		}
 
