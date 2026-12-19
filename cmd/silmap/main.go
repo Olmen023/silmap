@@ -73,6 +73,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "silmap:", err)
 		os.Exit(2)
 	}
+	if !*listIfaces {
+		note, err := checkSources(o)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "silmap:", err)
+			os.Exit(2)
+		}
+		if note != "" {
+			fmt.Fprintln(os.Stderr, "silmap:", note)
+		}
+	}
 	if *asJSON {
 		o.format = "json"
 	}
@@ -112,6 +122,32 @@ func checkExclusiveFlags(set, args []string, list bool) error {
 		return fmt.Errorf("-list-ifaces cannot be combined with %s", strings.Join(others, ", "))
 	}
 	return nil
+}
+
+// checkSources rejects a command line whose source selection is wrong, before
+// anything touches the disk: -live together with -pcap (buildSource would use
+// -live and silently ignore the file), and no source at all, which would write
+// an empty report over whatever -o names (a forgotten -pcap). A run with only
+// -db is a re-export of that database and is allowed when the file exists (a
+// new path would only create an empty database); the note it returns says
+// so. The active-sweep preview (-active-arp -active-dry-run) reads no source.
+func checkSources(o options) (note string, err error) {
+	switch {
+	case o.live != "" && o.pcapPath != "":
+		return "", errors.New("-live and -pcap are mutually exclusive: -live captures from an interface, -pcap analyzes a file offline")
+	case o.live != "" || o.pcapPath != "":
+		return "", nil
+	case o.activeDryRun:
+		// With -active-arp it previews the sweep and reads no source; without
+		// it run() refuses with its own, more precise message.
+		return "", nil
+	case o.dbPath != "":
+		if _, serr := os.Stat(o.dbPath); serr != nil {
+			return "", fmt.Errorf("-db %s does not exist: give -live or -pcap to capture into it", o.dbPath)
+		}
+		return "no capture source: the report is built from the database " + o.dbPath, nil
+	}
+	return "", errors.New("no capture source: give -live <iface>, -pcap <file> or -db <file> (a run without one would write an empty report)")
 }
 
 func run(o options) (err error) {
@@ -292,6 +328,10 @@ func run(o options) (err error) {
 		fmt.Fprintf(os.Stderr, "silmap: warning: capture source error (results may be incomplete): %v\n", cerr)
 	}
 
+	if w := partialPcapWarning(o.pcapPath != "", st2.StopReason); w != "" {
+		fmt.Fprintln(os.Stderr, w)
+	}
+
 	meta := report.Meta{Tool: "silmap " + version, Engagement: r.Engagement, Operator: r.Operator, Generated: time.Now().UTC(), IPv6LinkLocal: r.IPv6LinkLocal}
 	// The store may hold more than this run's ROE allows (-db reuses a
 	// database filled under a wider one): nothing outside the ROE reaches
@@ -314,6 +354,16 @@ func run(o options) (err error) {
 		return errors.Join(runErr, fmt.Errorf("reading the inventory store failed, the report may be incomplete: %w", rerr))
 	}
 	return runErr
+}
+
+// partialPcapWarning is the stderr warning for an offline analysis the ROE
+// deadline cut short: the file was not read to its end, so the report is
+// partial (the exit status stays 0, as for a truncated file). Empty otherwise.
+func partialPcapWarning(isPcap bool, stopReason string) string {
+	if !isPcap || stopReason != sensor.StopDeadline {
+		return ""
+	}
+	return "silmap: warning: the ROE capture deadline ended the analysis before the pcap was read to its end; the report is partial"
 }
 
 // closeInto closes c and, if that fails, joins the error into *err with
@@ -357,7 +407,7 @@ func buildSource(live, pcapPath, iface string, ipv6LinkLocal bool) (sensor.Packe
 		fmt.Fprintf(os.Stderr, "silmap: offline analysis of %s (iface label %q)\n", pcapPath, iface)
 		return sensor.NewPcapFileSource(pcapPath, iface), nil
 	default:
-		fmt.Fprintln(os.Stderr, "silmap: no source selected (stub); use -live <iface> or -pcap <file>")
+		fmt.Fprintln(os.Stderr, "silmap: no capture source (stub); the report comes from the database only")
 		return sensor.NewStubSource(), nil
 	}
 }

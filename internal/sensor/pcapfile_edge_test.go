@@ -201,7 +201,7 @@ func TestPcapFileSourceEdgeCases(t *testing.T) {
 			name: "pcapng section header",
 			data: join([]byte{0x0a, 0x0d, 0x0d, 0x0a, 0x1c, 0, 0, 0, 0x4d, 0x3c, 0x2b, 0x1a},
 				make([]byte, 16)),
-			wantErr: true, errHas: "Unknown magic",
+			wantErr: true, errHas: "pcapng files are not supported",
 		},
 		{
 			name:    "LINKTYPE_RAW rejected",

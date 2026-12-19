@@ -127,9 +127,14 @@ type Sensor struct {
 
 // Stats are the capture counters a run produced, available after Run returns.
 type Stats struct {
-	Frames  uint64 // frames pulled off the source
-	Dropped uint64 // frames dropped (wrong interface or out-of-scope source)
-	Events  uint64 // normalized events emitted
+	// StopReason is why Run ended, as recorded in the audit session_stop:
+	// StopDeadline, "source_exhausted", "source_error", "store_error" or
+	// "interrupted". Empty until Run returns; not meaningful when Run returns
+	// an error from Start or the audit log (no stop was recorded).
+	StopReason string
+	Frames     uint64 // frames pulled off the source
+	Dropped    uint64 // frames dropped (wrong interface or out-of-scope source)
+	Events     uint64 // normalized events emitted
 	// ByProtocol counts the emitted events per protocol — a view of what is
 	// chatty on the segment (e.g. many ARP, some mDNS, a little DHCP).
 	ByProtocol map[model.Protocol]uint64
@@ -180,6 +185,9 @@ func safeParse(p Parser, f Frame) (ev *model.Event, matched bool) {
 // interrupted, and does not wait for the ROE deadline on a full channel.
 var ErrConsumer = errors.New("event consumer failed")
 
+// StopDeadline is the stop reason of a capture ended by the ROE deadline.
+const StopDeadline = "deadline"
+
 // stopReason maps the cancellation cause of the capture context to an audit
 // reason: a deadline (the ROE time-box or expiry), a failed event consumer
 // (store_error) or anything else, an operator interrupt.
@@ -189,7 +197,7 @@ func stopReason(cause error) string {
 		// First: the store's own error may itself wrap a deadline.
 		return "store_error"
 	case errors.Is(cause, context.DeadlineExceeded):
-		return "deadline"
+		return StopDeadline
 	}
 	return "interrupted"
 }
@@ -234,7 +242,7 @@ func (s *Sensor) Run(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() {
-		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events, ByProtocol: byProto, OutOfScope: s.removed}
+		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events, ByProtocol: byProto, OutOfScope: s.removed, StopReason: reason}
 		// The audit error is sticky: once it is already being returned, the
 		// failed SessionStop repeats it and is not joined a second time.
 		if serr := s.audit.SessionStop(frames, dropped, events, reason); serr != nil && !errors.Is(err, serr) {

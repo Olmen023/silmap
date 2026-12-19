@@ -680,8 +680,8 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `-roe` | `configs/roe.json` | Rules of Engagement file (must be valid and unexpired) |
-| `-pcap` | | Analyze a capture file offline |
-| `-live` | | Capture live on an interface (linux + cgo build, or a Windows `-tags npcap` build with Npcap) |
+| `-pcap` | | Analyze a capture file offline (classic pcap, Ethernet; convert a pcapng with `editcap -F pcap in.pcapng out.pcap`) |
+| `-live` | | Capture live on an interface (linux + cgo build, or a Windows `-tags npcap` build with Npcap); not together with `-pcap` |
 | `-list-ifaces` | | List the local capture interfaces and exit (no ROE or audit); takes no other flag |
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
 | `-db` | | SQLite file to persist the inventory (default: in-memory); a reused file is never modified, and the report is re-filtered by the current ROE (CIDRs and interfaces) |
@@ -717,6 +717,11 @@ output resolve to the same file (symlinks, hard links, relative paths and SQLite
 | `roe: engagement expired at 2026-...` | `expires_at` in the ROE is in the past. Renew the authorization, then update the file; silmap does not start on an expired ROE |
 | `unsupported pcap link type 113: only Ethernet (1) is supported; convert the capture (e.g. editcap -T ether) or capture on one Ethernet interface instead of "any"` (the number varies, and the message may follow `capture source error, no frame read:`) | The pcap is not Ethernet-framed, for example captured with `tcpdump -i any`. Capture on one Ethernet interface or convert it |
 | `read roe: open configs/roe.json: ...` plus a hint naming `configs/roe.example.json` | The ROE file is missing; copy the example and pass it with `-roe` |
+| `no capture source: give -live <iface>, -pcap <file> or -db <file>` (exit 2) | The source flag is missing. One of `-live`, `-pcap` or an existing `-db` is required; `-db` alone re-exports that database (with a note on stderr) |
+| `-db <file> does not exist: give -live or -pcap to capture into it` (exit 2) | `-db` without a capture source only re-exports an existing database |
+| `-live and -pcap are mutually exclusive` (exit 2) | Pick one source |
+| `pcapng files are not supported: ...` | Convert the capture: `editcap -F pcap in.pcapng out.pcap` |
+| `warning: ... the report is partial` after a `-pcap` run | The ROE time-box or expiry ended the analysis before the file was read to its end. Raise `max_capture_minutes` or renew `expires_at` and rerun; the exit status stays 0 |
 
 ## Disclaimer
 

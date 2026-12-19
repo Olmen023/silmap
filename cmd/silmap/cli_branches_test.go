@@ -48,7 +48,7 @@ func TestMainVersionAndExitStatus(t *testing.T) {
 		t.Errorf("-version: code=%d stdout=%q, want 0 and \"silmap <version>\"", code, out)
 	}
 
-	_, serr, code := runMain(t, "-roe", filepath.Join(t.TempDir(), "absent.json"), "-out", t.TempDir())
+	_, serr, code := runMain(t, "-roe", filepath.Join(t.TempDir(), "absent.json"), "-pcap", "x.pcap", "-out", t.TempDir())
 	if code != 1 || !strings.Contains(serr, "silmap: ") {
 		t.Errorf("missing ROE: code=%d stderr=%q, want exit 1 and a \"silmap:\" message", code, serr)
 	}

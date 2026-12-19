@@ -2,7 +2,9 @@ package sensor
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -54,6 +56,12 @@ func (s *PcapFileSource) loop() {
 	defer f.Close()
 
 	br := bufio.NewReader(f)
+	// A gzip-compressed pcapng (1f 8b) is not seen here and still gets pcapgo's
+	// generic error.
+	if h, _ := br.Peek(4); len(h) == 4 && bytes.Equal(h, pcapngMagic) {
+		s.setErr(errors.New("pcapng files are not supported: convert the capture to classic pcap (e.g. editcap -F pcap in.pcapng out.pcap)"))
+		return
+	}
 	raw, rawOK := headerLinkType(br)
 	r, err := pcapgo.NewReader(br)
 	if err != nil {
@@ -113,6 +121,10 @@ func headerLinkType(br *bufio.Reader) (lt uint32, ok bool) {
 	}
 	return 0, false
 }
+
+// pcapngMagic is the block type of a pcapng Section Header Block, which opens
+// every pcapng file (0x0A0D0D0A is a palindrome: byte order does not matter).
+var pcapngMagic = []byte{0x0a, 0x0d, 0x0d, 0x0a}
 
 // maxPcapSnaplen is libpcap's MAXIMUM_SNAPLEN, the largest record a capture
 // file may legitimately hold; larger incl_len values are rejected.

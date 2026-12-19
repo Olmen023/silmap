@@ -18,6 +18,14 @@ version may change flags or report formats.
   `.arpa` name as the hostname; as in LLMNR, a `.arpa` name is now never a
   hostname or a lookup, and a reverse PTR names the sender, with its target,
   only when it maps to the sender's own address.
+- **A pcapng file gets a clear error.** Wireshark and dumpcap write pcapng
+  by default, which silmap does not read; the error now says so and names
+  the conversion (`editcap -F pcap in.pcapng out.pcap`) instead of "Unknown
+  magic".
+- **A pcap cut short by the ROE deadline is reported as partial.** When the
+  time-box or the expiry ends an offline analysis before the end of the
+  file, silmap prints a warning that the report is partial; the exit status
+  stays 0.
 - **Every store write failure stops the capture.** The correlator ignored
   the error of every write but the observation log and the host upsert, so
   with `-db` a briefly locked file or an I/O error on a hostname, network fact,
@@ -207,6 +215,12 @@ version may change flags or report formats.
 
 ### Changed
 
+- **A run needs a capture source** (behaviour change). With none of `-live`,
+  `-pcap` or `-db`, silmap analysed nothing and wrote an empty report, over
+  `-o` if given; it now exits 2. `-db` alone still re-exports an existing
+  database (with a note on stderr), but a `-db` file that does not exist is
+  refused instead of creating an empty database. `-live` together with
+  `-pcap` is refused with exit 2; before, `-pcap` was silently ignored.
 - **CSV list columns escape their elements** (format change). `hostnames`,
   `os_signals`, `services`, `sources` and `ips` join their values with `|`,
   but a value containing `|` (a DHCP hostname accepts any byte) read as two,

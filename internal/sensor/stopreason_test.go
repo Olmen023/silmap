@@ -61,3 +61,41 @@ func TestRunConsumerCauseIsStoreError(t *testing.T) {
 		t.Errorf("last record = %+v, want session_stop with reason store_error", stop)
 	}
 }
+
+// TestRunStatsStopReason: Stats exposes why Run ended, so a caller can warn that
+// an offline analysis was cut short by the ROE deadline instead of reading the
+// source to its end.
+func TestRunStatsStopReason(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		src  func() PacketSource
+		want string
+	}{
+		{"deadline", func() PacketSource { return blockingSource{ch: make(chan Frame)} }, StopDeadline},
+		{"source exhausted", func() PacketSource { ch := make(chan Frame); close(ch); return blockingSource{ch: ch} }, "source_exhausted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := loadTestROE(t)
+			r.ExpiresAt = time.Now().Add(150 * time.Millisecond)
+			audit, err := NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer audit.Close()
+			s := New(r, tc.src(), audit, ipParser{})
+			done := make(chan error, 1)
+			go func() { done <- s.Run(context.Background()) }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("Run = %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("Run did not stop")
+			}
+			if got := s.Stats().StopReason; got != tc.want {
+				t.Errorf("StopReason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
