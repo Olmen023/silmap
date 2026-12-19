@@ -132,9 +132,20 @@ func fuzzInventory(v string) ([]model.Host, Inventory, string) {
 			OS: v, Vendor: v, Domain: v, Role: "server",
 			Sources: []string{"dhcp"}, FirstSeen: seen, LastSeen: seen,
 		},
+		{
+			// Host C holds four names the others queried for (plus v, queried
+			// too): a name-poisoning suspect, so its note, section, warning
+			// and graph attribute carry the fuzzed value in every format.
+			IP: "10.0.0.20", MAC: "aa:bb:cc:00:00:20",
+			Hostnames: []string{v, "fz-a", "fz-b", "fz-c", "fz-d"},
+			Sources:   []string{"llmnr"}, FirstSeen: seen, LastSeen: seen,
+		},
 	}
 	q := coreCleanText(v + "-q")
-	queriers := map[string][]string{q: {fuzzIPA}, "wpad": {fuzzIPB}}
+	queriers := map[string][]string{
+		q: {fuzzIPA}, "wpad": {fuzzIPB}, v: {fuzzIPA},
+		"fz-a": {fuzzIPA}, "fz-b": {fuzzIPA}, "fz-c": {fuzzIPB}, "fz-d": {fuzzIPB},
+	}
 	facts := []store.NetFact{
 		{Kind: "gateway", Value: fuzzIPB},
 		{Kind: "dns", Value: fuzzIPA},
@@ -157,7 +168,7 @@ func fuzzInventory(v string) ([]model.Host, Inventory, string) {
 // routing/DTP label adds a finding, and the "locally administered" vendor adds
 // the randomized-MAC group to the summary.
 func structureVaries(inv Inventory, v string) bool {
-	return len(inv.QueriedUnseen) != 2 || len(inv.WeakRoutingAuth) != 0 ||
+	return len(inv.QueriedUnseen) != 6 || len(inv.SuspectedNamePoisoning) != 1 || len(inv.WeakRoutingAuth) != 0 ||
 		len(inv.DTPNegotiable) != 0 || v == fingerprint.LocallyAdministered
 }
 

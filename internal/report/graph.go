@@ -110,6 +110,7 @@ func BuildGraph(inv Inventory) Graph {
 	// infra role solely to a host whose MAC is Expected in the conflict
 	// (contestedNamer), so no claimant is credited with it.
 	barred := suspectGateways(inv)
+	poisoners := poisonerSet(inv.SuspectedNamePoisoning)
 	mayName := contestedNamer(inv.Conflicts)
 	owned := func(h model.Host) []string {
 		var out []string
@@ -171,9 +172,14 @@ func BuildGraph(inv Inventory) Graph {
 			}
 		}
 		set("infra", strings.Join(infra, ","))
+		var suspect []string
 		if len(barred[h.MAC]) > 0 {
-			set("suspect", "arp-spoofing")
+			suspect = append(suspect, "arp-spoofing")
 		}
+		if poisoners[[2]string{h.MAC, h.IP}] {
+			suspect = append(suspect, "name-poisoning")
+		}
+		set("suspect", strings.Join(suspect, ","))
 
 		g.Nodes = append(g.Nodes, node)
 		for _, ip := range ips {

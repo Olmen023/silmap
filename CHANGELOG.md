@@ -9,6 +9,12 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **A network device without an IP is no longer lost.** A switch seen only
+  through STP, DTP, CDP or LLDP has a MAC and no IP: the summary printed an
+  empty entry for it (`Network devices: , 10.0.0.2`), and an IP-less
+  DTP-desirable port never reached the priority targets. It is now listed by
+  its MAC, and the priority targets show it as `` `MAC` (no IP) `` with its
+  role and DTP reasons in one entry.
 - **A Windows desktop is no longer reported as a "server".** Windows 10
   and 11 announce the Browser Server and Workstation bits together
   (`0x00011003`) and register `NAME<20>`, and both gave role "server", so
@@ -212,6 +218,17 @@ version may change flags or report formats.
 
 ### Added
 
+- **Name-poisoning suspects.** A host holding four or more names that other
+  hosts queried over LLMNR, NBT-NS or mDNS (at most one IPv4 address, unless
+  it is also an ARP-spoofing suspect) is reported as a suspected name
+  poisoner: `suspected_name_poisoning` in the JSON, a summary line and a
+  warning, a Markdown section, a findings item, a priority-target reason and
+  `suspect=name-poisoning` on its graph node. Before, a Responder-style
+  poisoner answering with its own address took every name it answered, so
+  those names, and the WPAD note, left `queried_unseen` exactly when
+  poisoning was happening; when the host is flagged they now stay there
+  with `answered_by`. A server with several aliases looks the same, so it
+  is a suspect, not a verdict.
 - **Opt-in IPv6 link-local scope in the ROE.** The new optional field
   `"ipv6_link_local": true` authorizes IPv6 link-local addresses
   (`fe80::/10`) seen through an authorized interface, so what the existing

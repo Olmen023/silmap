@@ -37,12 +37,13 @@ The JSON report is one indented object. Keys are in this order.
 | `mgmt_ips` | array of `{ "ip": string, "device": string }` (`device` omitted when empty): management addresses from CDP/LLDP | Omitted when empty |
 | `routes` | array of CIDR strings advertised by RIP/RIPng | Omitted when empty |
 | `ipv6_prefixes` | array of CIDR strings advertised by NDP Router Advertisements | Omitted when empty |
-| `queried_unseen` | array of `{ "name": string, "queriers": [string], "high_value": string }` (`queriers` and `high_value` omitted when empty): names looked up but never announced | Omitted when empty |
+| `queried_unseen` | array of `{ "name": string, "queriers": [string], "high_value": string, "answered_by": [string] }` (`queriers`, `high_value` and `answered_by` omitted when empty): names looked up but never announced. `answered_by` lists the [name-poisoning suspects](#name-poisoner) holding the name as a hostname (their IP, or MAC when they have none): such a host does not make the name known | Omitted when empty |
 | `silent_hosts` | array of IP strings (ARP-requested, never seen) | Omitted when empty |
 | `conflicts` | array of [conflict](#conflict) | Omitted when empty |
 | `weak_routing_auth` | array of `{ "ip": string, "service": string }`, e.g. service `ospf-area-0.0.0.0/auth-none` | Omitted when empty |
 | `dtp_negotiable` | array of `{ "mac": string, "ip": string, "service": string }` (`ip` omitted when empty) | Omitted when empty |
 | `suspected_arp_spoofing` | array of [ARP suspect](#arp-suspect) (a heuristic with known false positives, not a verdict) | Omitted when empty |
+| `suspected_name_poisoning` | array of [name poisoner](#name-poisoner) (a heuristic with a known false positive, not a verdict) | Omitted when empty |
 | `truncated` | object: cap name to integer count of dropped elements | Omitted when nothing was dropped |
 | `out_of_scope_removed` | object: field name to integer count of ROE removals (numbers only) | Omitted when nothing was removed |
 
@@ -98,6 +99,34 @@ One IP seen with more than one MAC.
 | `gateway_ips` | array of strings | Gateway IPs the MAC claims |
 | `other_ips` | array of strings | Its other addresses that count as evidence (IPv4, or an IPv6 gateway address when an IPv4 gateway is known) |
 | `claimed_by_others` | array of strings | Addresses a different MAC also claims (the stronger evidence); omitted when empty |
+
+### Name poisoner
+
+A host with at least 4 hostnames that another host queried for (distinct names
+compared case-insensitively, by first label, cut to 15 bytes), holding at most
+one IPv4 address: what a Responder-style LLMNR/NBT-NS/mDNS poisoner looks like.
+A server legitimately holding several aliases looks the same, so this is a
+suspect, never a verdict. Its hostnames stay in `hosts`, but do not count as
+announced, so the names remain in `queried_unseen`.
+
+The "at most one IPv4 address" rule exists because a MAC can front several
+machines (a NAT, a proxy, a virtualization host), whose names would be pooled
+into one host. A host that is also an ARP-spoofing suspect
+(`suspected_arp_spoofing`, which needs two or more addresses by definition) is
+exempt from that rule, so Responder combined with ARP spoofing is still
+reported; the graph node then carries `suspect` = `arp-spoofing,name-poisoning`
+(a comma-joined list of fixed words: `arp-spoofing`, `name-poisoning`).
+
+Visibility: a poisoner's LLMNR and NBT-NS answers are unicast to the querier, so
+a passive sensor on an ordinary switch port sees them only with a SPAN/mirror
+port or when it is itself the querier; mDNS answers are multicast. Seeing no
+suspect therefore does not prove there is no poisoning.
+
+| Key | Type | Notes |
+|---|---|---|
+| `mac` | string | |
+| `ip` | string | The host's primary address; omitted when empty |
+| `names` | array of strings | The hostnames that counted (one per distinct name), sorted |
 
 ### truncated and out_of_scope_removed
 

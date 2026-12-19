@@ -177,6 +177,20 @@ the crashing inputs it has found kept as regression seeds.
   devices that answer ARP on behalf of others. A passive sensor cannot tell
   these from an attack: treat the line as a lead to verify (switch CAM/ARP
   tables), not a verdict.
+  **Name poisoning** (heuristic): a host holding four or more names that
+  other hosts queried over LLMNR, NBT-NS or mDNS is listed as a *name-poisoning
+  suspect* (text/Markdown warning, `suspected_name_poisoning` in the JSON,
+  `suspect=name-poisoning` on its graph node), which is what a Responder-style
+  poisoner answering with its own address looks like. Names that differ only
+  in case, a `.local` or domain suffix, or NetBIOS truncation to 15 bytes
+  count once. The host must have at most one IPv4 address (a MAC fronting
+  several machines is not judged), unless it is also an ARP-spoofing suspect.
+  Its hostnames no longer count as announced, so the names it answered stay
+  in `queried_unseen` with `answered_by` naming it, and the WPAD note is kept.
+  A server legitimately holding several aliases looks the same: it is a lead,
+  not a verdict. LLMNR and NBT-NS answers are unicast to the querier, so a
+  sensor without a SPAN port mostly sees mDNS answers: no suspect does not
+  mean no poisoning.
 - An IP in a conflict is never named after a claimant: the DNS, DHCP and
   gateway lists, the Markdown priority targets and the graph's infrastructure
   roles show it bare (the conflict line lists the claimants), unless the MAC
@@ -629,7 +643,7 @@ omitted when empty.
 
 | Type | id pattern | Attributes |
 |------|-----------|------------|
-| `host` | `host:<ip>\|<mac>` | `ip`, `ips` (every address, when more than one), `mac`, `hostnames`, `os`, `os_confidence`, `vendor`, `device`, `role`, `domain`, `services`, `sources`, `infra` |
+| `host` | `host:<ip>\|<mac>` | `ip`, `ips` (every address, when more than one), `mac`, `hostnames`, `os`, `os_confidence`, `vendor`, `device`, `role`, `domain`, `services`, `sources`, `infra`, `suspect` |
 | `name` | `name:<lowercased name>` | `name`, `high_value` |
 | `ip` | `ip:<ip>` | `ip`, `kind` |
 | `mac` | `mac:<mac>` | _(none)_ |
@@ -641,7 +655,8 @@ becomes `\,`, because a hostname may legitimately contain a comma (DHCP option
 number of backslashes, then turn `\\` into `\` and `\,` into `,`. A host
 named `a,b` is stored as `a\,b`: one element, not two. This mirrors the CSV
 list escaping (`|`, see [output formats](docs/output-formats.md#csv)). The
-`infra` and `kind` lists hold fixed words and are not escaped.
+`infra`, `kind` and `suspect` lists hold fixed words and are not escaped
+(`suspect` is `arp-spoofing`, `name-poisoning` or both).
 
 An `ip` node is materialized only for an address that no host owns but still
 plays a role (`kind` = `gateway`, `dns`, `dhcp-server`, `mgmt` — a CDP/LLDP
