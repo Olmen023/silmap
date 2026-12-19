@@ -520,7 +520,10 @@ true` and an IPv6 network such as `2001:db8:1::/48` in `in_scope_cidrs`.
 ### Rules of Engagement file
 
 The ROE (`configs/roe.example.json` is a starting point) is strict JSON: an
-unknown key is an error, so a typo can never widen the scope silently.
+unknown key is an error, so a typo can never widen the scope silently. Keys
+must also be written exactly as documented (letter case included) and appear
+once: `"INTERFACES"` or a repeated `"in_scope_cidrs"` is rejected, so the
+file is always read the way a person reads it.
 
 | Field | Meaning |
 |---|---|

@@ -14,6 +14,9 @@ import (
 	"math"
 	"net"
 	"os"
+	"reflect"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -81,6 +84,9 @@ func parse(b []byte) (*ROE, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, fmt.Errorf("parse roe: unexpected trailing data after the ROE object")
 	}
+	if err := checkKeys(b); err != nil {
+		return nil, err
+	}
 	if err := r.compile(); err != nil {
 		return nil, err
 	}
@@ -88,6 +94,62 @@ func parse(b []byte) (*ROE, error) {
 		return nil, err
 	}
 	return &r, nil
+}
+
+// roeKeys lists the JSON keys of the ROE, taken from the struct tags so the
+// list cannot drift from the struct.
+var roeKeys = func() []string {
+	t := reflect.TypeOf(ROE{})
+	var keys []string
+	for i := 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			keys = append(keys, name)
+		}
+	}
+	return keys
+}()
+
+// checkKeys rejects a top-level key that is not a ROE key written exactly (byte
+// for byte, after JSON unescaping: "\u0069nterfaces" is the same key), and a key
+// that appears twice. encoding/json matches keys without
+// regard to case (Unicode folds included: the long s for s, the Kelvin sign for
+// k) and lets the last duplicate win, so a key not written as intended could
+// silently change the scope. It runs after the strict decode, which has already
+// refused unknown keys and so fixed the error text for them; the ROE has no
+// nested objects, so only the top level is walked.
+func checkKeys(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if tok, err := dec.Token(); err != nil {
+		return fmt.Errorf("parse roe: %w", err)
+	} else if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return fmt.Errorf("parse roe: ROE must be a JSON object")
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("parse roe: %w", err)
+		}
+		key, _ := tok.(string)
+		if !slices.Contains(roeKeys, key) {
+			for _, k := range roeKeys {
+				if strings.EqualFold(key, k) {
+					return fmt.Errorf("parse roe: key %q must be written %q", key, k)
+				}
+			}
+			return fmt.Errorf("parse roe: unknown key %q", key)
+		}
+		if seen[key] {
+			return fmt.Errorf("parse roe: duplicate key %q", key)
+		}
+		seen[key] = true
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil { // the value
+			return fmt.Errorf("parse roe: %w", err)
+		}
+	}
+	return nil
 }
 
 func (r *ROE) compile() error {

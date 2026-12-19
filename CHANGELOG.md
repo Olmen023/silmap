@@ -173,6 +173,13 @@ version may change flags or report formats.
 
 ### Changed
 
+- **The ROE loader rejects mis-cased and repeated keys** (behaviour
+  change). `encoding/json` matched keys without regard to case, Unicode folds
+  included (`ſ` for `s`, the Kelvin sign for `k`), and let the last duplicate
+  win, so a reviewer could read `"in_scope_cidrs"` while silmap enforced a
+  later `"IN_SCOPE_CIDRS"`. Such files used to load and now fail with
+  `parse roe: key "INTERFACES" must be written "interfaces"` or `parse roe:
+  duplicate key "interfaces"`; a top level that is not an object fails too.
 - **Each frame is decoded once.** The capture loop now decodes every frame
   a single time and shares the result with all 23 parsers, which used to
   decode it again each. On the dispatch benchmark that is about 6.5-7 times

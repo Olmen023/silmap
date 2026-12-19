@@ -1,7 +1,10 @@
 package roe
 
 import (
+	"bytes"
+	"encoding/json"
 	"net"
+	"slices"
 	"testing"
 	"time"
 )
@@ -18,6 +21,11 @@ func FuzzLoad(f *testing.F) {
 	f.Add([]byte(`{"engagement":"E","operator":"o","interfaces":["eth0"],"in_scope_cidrs":["::ffff:10.0.0.0/104"],"max_capture_minutes":153722868,"expires_at":"9999-12-31T23:59:59Z"}`))
 	f.Add([]byte(`{"engagement":"E"} {"operator":"o"}`))
 	f.Add([]byte(`{"Engagement":"E","OPERATOR":"o","interfaces":["eth0"],"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`))
+	const k = `"engagement":"E","operator":"o","in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"`
+	f.Add([]byte(`{` + k + `,"interfaces":["eth0"],"interfaces":["eth1"]}`))
+	f.Add([]byte(`{` + k + `,"interfaces":["eth0"],"INTERFACES":["eth1"]}`))
+	f.Add([]byte(`{` + k + `,"interface\u017f":["eth0"]}`))
+	f.Add([]byte(`{` + k + `,"interfaces":["eth0"],"ipv6_link_local":true,"ipv6_link_local":false}`))
 	f.Add([]byte(""))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -30,6 +38,29 @@ func FuzzLoad(f *testing.F) {
 				t.Fatalf("parse returned an ROE together with error %v", err)
 			}
 			return
+		}
+		// An accepted document has only known keys, each exactly once and
+		// written byte for byte: encoding/json alone would also take other
+		// cases, Unicode folds and repeated keys.
+		dec := json.NewDecoder(bytes.NewReader(data))
+		if _, err := dec.Token(); err != nil {
+			t.Fatalf("accepted input has no opening token: %v", err)
+		}
+		var seen []string
+		for dec.More() {
+			tok, err := dec.Token()
+			if err != nil {
+				t.Fatalf("accepted input does not tokenize: %v", err)
+			}
+			key, _ := tok.(string)
+			if !slices.Contains(roeKeys, key) || slices.Contains(seen, key) {
+				t.Fatalf("accepted input has key %q that is unknown or repeated", key)
+			}
+			seen = append(seen, key)
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if !r.ExpiresAt.After(now) {
 			return

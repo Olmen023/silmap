@@ -300,3 +300,35 @@ func TestIPv6LinkLocalOptIn(t *testing.T) {
 		}
 	}
 }
+
+// TestKeysMustBeExactAndUnique: encoding/json matches keys without regard to
+// case (Unicode folds too) and lets the last duplicate win; the loader must
+// refuse both, since an ROE read differently from how it was written could
+// widen the scope.
+func TestKeysMustBeExactAndUnique(t *testing.T) {
+	const tail = `"in_scope_cidrs":["10.0.0.0/24"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"`
+	const head = `"engagement":"E","operator":"o"`
+	cases := []struct{ name, body, want string }{
+		{"duplicate, same case", `{` + head + `,"interfaces":["eth0"],"interfaces":["eth1"],` + tail + `}`, `duplicate key "interfaces"`},
+		{"mis-cased key", `{` + head + `,"INTERFACES":["eth0"],` + tail + `}`, `key "INTERFACES" must be written "interfaces"`},
+		{"unicode fold (long s)", `{` + head + `,"interface` + "\u017f" + `":["eth0"],` + tail + `}`, `must be written "interfaces"`},
+		{"null document", `null`, "ROE must be a JSON object"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Load(write(t, c.body))
+			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.HasPrefix(err.Error(), "parse roe: ") {
+				t.Fatalf("Load error = %v, want one containing %q", err, c.want)
+			}
+		})
+	}
+	// Every key the struct declares is accepted when written exactly once.
+	all := `{` + head + `,"interfaces":["eth0"],"ipv6_link_local":true,` + tail + `}`
+	if _, err := Load(write(t, all)); err != nil {
+		t.Fatalf("exact keys rejected: %v", err)
+	}
+	// The shipped example still loads.
+	if _, err := Load(filepath.Join("..", "..", "configs", "roe.example.json")); err != nil && !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("configs/roe.example.json: %v", err)
+	}
+}
