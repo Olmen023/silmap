@@ -107,6 +107,11 @@ keys of `out_of_scope_removed` (for example `source`, `gateway`, `route`,
 explains both in the Features section. The key sets are not exhaustive here:
 new caps and fields may appear.
 
+`observations` counts events the SQLite store did not append to its
+observation log because the log reached 2,000,000 rows (first rows kept). When
+it is above 0, no conflict carries `sequential` or `seen`, since their windows
+are incomplete. The in-memory store never reports it.
+
 ## CSV
 
 `-format csv` writes one row per host, with a header row, using Go's

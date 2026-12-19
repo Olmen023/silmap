@@ -168,27 +168,34 @@ func TestSQLiteBatchCloseCommits(t *testing.T) {
 	}
 }
 
-// TestSQLiteBatchCommitsAtLimit: a batch is committed after batchMaxWrites
-// writes, without any read, and more writes than that cross the limit into a
-// new batch; nothing is lost across batches.
+// TestSQLiteBatchCommitsAtLimit: a batch is committed after maxWrites writes,
+// without any read, and more writes than that cross the limit into a new
+// batch; nothing is lost across batches. A fresh store takes its limit from
+// batchMaxWrites (asserted once); the rest runs with a small limit, since the
+// logic does not depend on its value and a thousand SQLite writes per batch
+// would only slow the suite.
 func TestSQLiteBatchCommitsAtLimit(t *testing.T) {
 	s, path := openBatchSQLite(t)
+	if s.maxWrites != batchMaxWrites {
+		t.Fatalf("fresh store maxWrites = %d, want batchMaxWrites (%d)", s.maxWrites, batchMaxWrites)
+	}
+	const limit, extra = 8, 3
+	s.maxWrites = limit
 	s.maxAge = time.Hour // only the write count commits here
-	const extra = 3
-	total := 2*batchMaxWrites + extra
+	total := 2*limit + extra
 	for i := 0; i < total; i++ {
 		noErr(t, s.SaveObservation(batchObs(i)))
-		if i+1 == batchMaxWrites {
+		if i+1 == limit {
 			if s.tx != nil {
-				t.Fatalf("batch still open after %d writes, want it committed", batchMaxWrites)
+				t.Fatalf("batch still open after %d writes, want it committed", limit)
 			}
-			if n := rawCount(t, path, "observations"); n != batchMaxWrites {
-				t.Fatalf("another connection sees %d observations after the first batch, want %d", n, batchMaxWrites)
+			if n := rawCount(t, path, "observations"); n != limit {
+				t.Fatalf("another connection sees %d observations after the first batch, want %d", n, limit)
 			}
 		}
 	}
-	if n := rawCount(t, path, "observations"); n != 2*batchMaxWrites {
-		t.Errorf("another connection sees %d observations, want %d (two full batches; %d pending)", n, 2*batchMaxWrites, extra)
+	if n := rawCount(t, path, "observations"); n != 2*limit {
+		t.Errorf("another connection sees %d observations, want %d (two full batches; %d pending)", n, 2*limit, extra)
 	}
 	if s.pending != extra {
 		t.Errorf("pending = %d, want %d", s.pending, extra)

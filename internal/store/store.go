@@ -246,6 +246,7 @@ const (
 	truncWantedQueriers = "wanted-queriers"
 	truncWantedIPs      = "wanted-ips"
 	truncVRRPPairs      = "vrrp-pairs"
+	truncObservations   = "observations"
 )
 
 func truncFactKey(kind string) string { return "facts:" + kind }
@@ -951,8 +952,8 @@ const MaxFactsPerKind = 256
 // MaxHosts bounds the hosts a store holds (the in-memory host map, or the
 // SQLite hosts table and the per-host rows hanging off it), so a flood of
 // frames with random source MACs or IPs (DHCP starvation, ARP storms) cannot
-// grow the host inventory without limit. It does NOT bound the SQLite
-// observation log, which keeps every event. Once reached, a NEW host is refused
+// grow the host inventory without limit. (The SQLite observation log has its
+// own cap, MaxObservations.) Once reached, a NEW host is refused
 // (UpsertHost returns ErrHostsFull and Truncated()["hosts"] counts it) while
 // the hosts already held keep updating. Far above any real segment; a database
 // that already holds more is never trimmed, only closed to new hosts.
@@ -969,8 +970,18 @@ const MaxConflictIPs = MaxHosts
 // Conflicts. Past it a NEW MAC for that IP is not recorded (first come, first
 // kept) and Truncated()["ip-macs"] counts it; the IP stays flagged as a
 // conflict, since it already holds more than one MAC. A real conflict involves
-// two or three MACs; the observation log itself keeps every event.
+// two or three MACs; the observation log is bounded separately (MaxObservations).
 const MaxMACsPerIP = 16
+
+// MaxObservations bounds the rows of the SQLite observation log, so a flood
+// (or just a very long capture) cannot fill the disk, which would also stop the
+// fail-closed audit log. The log keeps its FIRST rows: past the cap a new event
+// is not appended and Truncated()["observations"] counts it, while everything
+// else (hosts, names, facts, the ip_macs bindings, VRRP pairs) keeps updating.
+// The windows Conflicts derives from the log (Sequential, Seen) are then no
+// longer complete, so Conflicts stops labelling any conflict Sequential once the
+// cap has been hit. The in-memory store keeps no log and has no such cap.
+const MaxObservations = 2_000_000
 
 // maxHostsLimit, maxMACsPerIP and maxConflictIPs are the limits the stores apply: the exported
 // documented values, as variables only so tests can lower them to reach the cap
@@ -979,6 +990,8 @@ var (
 	maxHostsLimit  = MaxHosts
 	maxMACsPerIP   = MaxMACsPerIP
 	maxConflictIPs = MaxConflictIPs
+	// maxObservations is MaxObservations, a variable only so tests can lower it.
+	maxObservations = MaxObservations
 )
 
 // maxOSFamilies and maxOSSignals bound the OS guesses kept per host: distinct

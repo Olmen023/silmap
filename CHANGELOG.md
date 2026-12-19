@@ -65,9 +65,18 @@ version may change flags or report formats.
   open the observations above it are folded in under the same caps, so a
   database written by an older silmap, or by both versions in turn, keeps its
   conflicts. Excess bindings found that way are counted per distinct (IP,
-  MAC) pair, while live refusals are counted per frame. Known limit: the
-  caps bound memory and the host inventory, not the SQLite observation log;
-  with `-db` a flood still grows the database file on disk.
+  MAC) pair, while live refusals are counted per frame. The SQLite
+  observation log is capped too (see the next entry).
+
+- **The SQLite observation log is capped at 2,000,000 rows.** With `-db` a
+  flood or a very long capture could grow the database until the disk filled
+  and the fail-closed audit log ended the capture. The log now keeps its first
+  2,000,000 rows (`store.MaxObservations`); later events are not appended and
+  are counted under the `observations` truncation key. Hosts, names, facts,
+  IP/MAC bindings and VRRP pairs keep updating, so a MAC that first claims an
+  IP after the cap still produces a conflict. The sighting windows come from
+  the log, so once the cap has been hit no conflict is labelled sequential
+  and `seen` is omitted. The in-memory store keeps no log and is unchanged.
 
 ### Added
 

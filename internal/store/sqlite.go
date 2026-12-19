@@ -104,6 +104,10 @@ type SQLite struct {
 	// ip_macs watermark (see ipMACsMark).
 	nhosts, nips int
 	markDirty    bool
+	// nobs is the number of rows in observations, seeded at open (COUNT(*): rows
+	// are never deleted) and moved with each insert (under wmu), so the
+	// observation cap (MaxObservations) costs no SQL scan.
+	nobs int
 }
 
 var _ Store = (*SQLite)(nil)
@@ -481,7 +485,7 @@ func OpenSQLite(path string) (*SQLite, error) {
 		return nil, err
 	}
 	s := &SQLite{maxWrites: batchMaxWrites, maxAge: batchMaxAge, legacyHostIPs: legacy}
-	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts), (SELECT COUNT(DISTINCT ip) FROM ip_macs)`).Scan(&s.nhosts, &s.nips); err != nil {
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts), (SELECT COUNT(DISTINCT ip) FROM ip_macs), (SELECT COUNT(*) FROM observations)`).Scan(&s.nhosts, &s.nips, &s.nobs); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -794,19 +798,27 @@ func (s *SQLite) Close() error {
 
 func ts(t time.Time) string { return t.Format(time.RFC3339Nano) }
 
-// SaveObservation appends an event to the append-only observations table.
+// SaveObservation appends an event to the append-only observations table, up
+// to MaxObservations rows (first rows kept). Past the cap only the row is
+// skipped and counted (truncObservations); the bindings and VRRP pairs below
+// are still recorded, so a late claimant of an IP still shows as a conflict.
 func (s *SQLite) SaveObservation(e model.Event) error {
 	return s.write(func(q execer) error {
-		_, err := q.Exec(
-			`INSERT INTO observations(ts,protocol,iface,src_ip,src_mac,hostname,service,domain,role,os_hint,summary)
-			 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-			ts(e.Timestamp), string(e.Protocol), e.Iface, e.SrcIP, e.SrcMAC,
-			e.Hostname, e.Service, e.Domain, e.Role, e.OSHint, e.Summary)
-		if err != nil {
-			return err
+		if s.nobs >= maxObservations {
+			if err := s.drop(q, truncObservations); err != nil {
+				return err
+			}
+		} else {
+			if _, err := q.Exec(
+				`INSERT INTO observations(ts,protocol,iface,src_ip,src_mac,hostname,service,domain,role,os_hint,summary)
+				 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+				ts(e.Timestamp), string(e.Protocol), e.Iface, e.SrcIP, e.SrcMAC,
+				e.Hostname, e.Service, e.Domain, e.Role, e.OSHint, e.Summary); err != nil {
+				return err
+			}
+			s.nobs++
 		}
-		// The binding Conflicts needs, bounded (the observation row above is kept
-		// either way); a refused one counts a drop in this same batch, like the
+		// The binding Conflicts needs, bounded (whether or not the row was logged); a refused one counts a drop in this same batch, like the
 		// in-memory store.
 		if e.SrcIP != "" && e.SrcMAC != "" {
 			if err := s.addBinding(q, e.SrcIP, e.SrcMAC); err != nil {
@@ -1220,7 +1232,18 @@ func (s *SQLite) NetFacts() []NetFact {
 	return out
 }
 
-// Conflicts reports IPs bound to more than one MAC across the observation log.
+// unloggedBindingsSQL lists the (ip, mac) pairs of IPs with several MACs that
+// the observation log has no row for. The NOT EXISTS repeats the terms of the
+// partial index observations_ip_mac (non-empty src_ip and src_mac), without
+// which SQLite cannot use it and scans the whole log once per pair.
+const unloggedBindingsSQL = `SELECT m.ip, m.mac FROM ip_macs m
+	 WHERE m.ip IN (SELECT ip FROM ip_macs GROUP BY ip HAVING COUNT(*) > 1)
+	   AND NOT EXISTS (SELECT 1 FROM observations o
+	     WHERE o.src_ip = m.ip AND o.src_mac = m.mac AND o.src_ip != '' AND o.src_mac != '')`
+
+// Conflicts reports IPs bound to more than one MAC across the observation log,
+// plus, once the log is capped, the ip_macs bindings that have no log row (see
+// MaxObservations).
 func (s *SQLite) Conflicts() []IPConflict {
 	// pairs reads a two-column (ip, mac) query into a set per IP.
 	pairs := func(q string) map[string]map[string]bool {
@@ -1258,6 +1281,21 @@ func (s *SQLite) Conflicts() []IPConflict {
 		addSighting(bindings, ip, mac, t) // never refused: the join already caps it
 		return nil
 	})
+	// Only when the log lost events can ip_macs hold a binding the log has no row
+	// for (an event that arrived after the cap): without truncation every pair
+	// has one, so the query is skipped. Such a binding joins with a zero window:
+	// it still counts as a claimant of the IP, but its window is unknown.
+	capped := s.Truncated()[truncObservations] > 0
+	if capped {
+		s.each(unloggedBindingsSQL, func(r *sql.Rows) error {
+			var ip, mac string
+			if err := r.Scan(&ip, &mac); err != nil {
+				return err
+			}
+			addSighting(bindings, ip, mac, time.Time{}) // never refused: ip_macs is capped
+			return nil
+		})
+	}
 	vrrp := pairs(`SELECT ip, mac FROM vrrp_vips`)
 	infra := map[string]bool{}
 	args := make([]any, len(conflictInfraKinds))
@@ -1272,7 +1310,15 @@ func (s *SQLite) Conflicts() []IPConflict {
 		infra[infraFactIP(v)] = true
 		return nil
 	}, args...)
-	return conflictsFrom(bindings, vrrp, infra)
+	out := conflictsFrom(bindings, vrrp, infra)
+	if capped {
+		// The log lost events, so no window is known to be complete: a MAC that
+		// looks to have been silent may just have had its later events dropped.
+		for i := range out {
+			out[i].Sequential, out[i].Seen = false, nil
+		}
+	}
+	return out
 }
 
 // WantedNames returns the distinct queried names, sorted.
