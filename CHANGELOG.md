@@ -17,6 +17,10 @@ version may change flags or report formats.
   unspecified address now counts as no address: the device is kept by MAC,
   like other IP-less devices, and is no longer counted as an out-of-scope
   removal. An MNDP announcement from `::` is still rejected.
+- **A VTP updater of 0.0.0.0 is not counted as out of scope.** A VTP
+  summary whose domain has no recorded updater carries 0.0.0.0; it was
+  reported as the updater and counted under `vtp-updater` and `summary` in
+  the out-of-scope removals on every advert. It is now omitted.
 - **A network device without an IP is no longer lost.** A switch seen only
   through STP, DTP, CDP or LLDP has a MAC and no IP: the summary printed an
   empty entry for it (`Network devices: , 10.0.0.2`), and an IP-less

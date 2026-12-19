@@ -98,9 +98,13 @@ func (VTP) Parse(f sensor.Frame) (*model.Event, bool) {
 		dom := vtpDomain(p)
 		rev := fmt.Sprintf("revision %d", binary.BigEndian.Uint32(p[36:40]))
 		summary = prefix + " summary" + vtpDomainPart(dom) + ", " + rev
+		// 0.0.0.0 means the domain has no recorded updater: it is no address,
+		// so it is not reported (the scope filter would count it as removed).
 		if len(p) >= 44 {
-			vtpUpdater = net.IP(p[40:44]).String()
-			summary += ", updater " + vtpUpdater
+			if u := net.IP(p[40:44]); !u.IsUnspecified() {
+				vtpUpdater = u.String()
+				summary += ", updater " + vtpUpdater
+			}
 		}
 		if dom != "" {
 			vtpDomLine = dom + " (" + rev + ")"
