@@ -212,6 +212,9 @@ func TestSQLiteBatchCommitsAtLimit(t *testing.T) {
 // TestSQLiteBatchCommitsWhenOld: the first write made once the batch is
 // batchMaxAge old commits it.
 func TestSQLiteBatchCommitsWhenOld(t *testing.T) {
+	// openBatchSQLite sets maxAge to an hour, so neither the idle timer nor
+	// the age check can commit the first write; the batch ages only when the
+	// test backdates it below.
 	s, path := openBatchSQLite(t)
 	noErr(t, s.SaveObservation(batchObs(0)))
 	if s.tx == nil {
@@ -360,6 +363,7 @@ func TestSQLiteBatchConcurrent(t *testing.T) {
 			defer wg.Done()
 			ip := fmt.Sprintf("10.0.2.%d", w+1)
 			mac := fmt.Sprintf("aa:bb:cc:00:02:%02x", w+1)
+			// Stop at the first error: one report per worker is enough.
 			for i := 0; i < 30; i++ {
 				id, err := s.UpsertHost(ip, mac, "eth0", time.Unix(int64(i+1), 0))
 				if err != nil {
@@ -368,12 +372,15 @@ func TestSQLiteBatchConcurrent(t *testing.T) {
 				}
 				if err := s.AddHostname(id, "host"); err != nil {
 					t.Errorf("AddHostname: %v", err)
+					return
 				}
 				if err := s.AddNetFact("gateway", ip); err != nil {
 					t.Errorf("AddNetFact: %v", err)
+					return
 				}
 				if err := s.SaveObservation(model.Event{Protocol: model.ProtoARP, SrcIP: ip, SrcMAC: mac, Timestamp: time.Unix(int64(i+1), 0)}); err != nil {
 					t.Errorf("SaveObservation: %v", err)
+					return
 				}
 				_ = s.Hosts()
 				_ = s.Conflicts()
@@ -382,10 +389,17 @@ func TestSQLiteBatchConcurrent(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
+	// The watchdog only guards a hang, so it is generous: on a loaded machine
+	// the whole package has taken minutes. On expiry it reports and keeps
+	// waiting, never returning (and so never running the cleanup that closes
+	// the store) while a worker still uses it; the test binary's own timeout
+	// then ends a real deadlock with a goroutine dump.
 	select {
 	case <-done:
-	case <-time.After(60 * time.Second):
-		t.Fatal("concurrent writers and readers deadlocked")
+	case <-time.After(5 * time.Minute):
+		t.Errorf("writers and readers did not finish within 5m (machine load or a deadlock); waiting for them before closing the store")
+		<-done
+		return
 	}
 	if got := len(s.Hosts()); got != workers {
 		t.Errorf("Hosts() has %d hosts, want %d", got, workers)
