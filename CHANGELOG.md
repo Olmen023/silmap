@@ -190,6 +190,11 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **An mDNS name with nothing before `._tcp` or `._udp` records no
+  service.** A name starting with `._tcp` or `._udp` (possible when a label
+  holds a literal dot) was recorded as the service `tcp` or `udp`, or as a
+  service named later in the name. It now records no service, like any
+  other name without a valid service label.
 - **Only an ARP request names a silent host.** Every ARP operation other than
   a reply was read as a who-has, so an InARP or RARP reply, or an unknown
   operation, listed its target address as a silent host. Only a request

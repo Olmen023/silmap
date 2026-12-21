@@ -240,8 +240,11 @@ func serviceLabel(name string) string {
 	// so it can never take the "<proto>-…/auth-…" or "dtp-<mode>/<oper>" shape
 	// of the OSPF/EIGRP/RIP/RIPng/DTP labels the report turns into findings; a name
 	// such as "ospf-x" or "dtp-y" is therefore kept as an ordinary service.
+	// The Contains check above guarantees one of the two is present, so the
+	// loop always decides. A name starting with "._tcp" or "._udp" (a label holding a literal
+	// dot) has no label before the protocol, so it names no service.
 	for _, proto := range []string{"._tcp", "._udp"} {
-		if k := strings.Index(s, proto); k > 0 {
+		if k := strings.Index(s, proto); k >= 0 {
 			head := s[:k]
 			if d := strings.LastIndexByte(head, '.'); d >= 0 {
 				head = head[d+1:]
@@ -250,12 +253,6 @@ func serviceLabel(name string) string {
 				return head[1:]
 			}
 			return ""
-		}
-	}
-	if i := strings.Index(s, "_"); i >= 0 {
-		rest := s[i+1:]
-		if j := strings.IndexByte(rest, '.'); j > 0 && validServiceName(rest[:j]) {
-			return rest[:j]
 		}
 	}
 	return ""

@@ -89,6 +89,8 @@ func TestMDNSGenericServiceRFC6335(t *testing.T) {
 		"_123._tcp.local":                             "", // no letter
 		"_[x](//e)._tcp.local":                        "",
 		"_" + strings.Repeat("a", 64) + "._tcp.local": "", // too long
+		"._tcp.local":                                 "", // no label before "._tcp"
+		"._udp.local":                                 "", // no label before "._udp"
 	} {
 		if got := serviceLabel(in); got != want {
 			t.Errorf("serviceLabel(%q) = %q, want %q", in, got, want)
