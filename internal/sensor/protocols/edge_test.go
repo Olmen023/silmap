@@ -924,6 +924,9 @@ func TestEdgeWSDActionFromHeaderOnly(t *testing.T) {
 		{`<wsa:ActionX>u/hello</wsa:ActionX>`, "action", "", false},
 		{`</wsa:Action>`, "action", "", false},
 		{`no tags here`, "action", "", false},
+		// Payload cut inside the start tag: name in the last byte, and no closing ">".
+		{`<d:Types`, "types", "", false},
+		{`<d:Types xmlns:d="urn:x"`, "types", "", true},
 	}
 	for _, c := range elems {
 		if got, found := wsdElement(c.in, c.name); got != c.want || found != c.found {

@@ -60,6 +60,15 @@ func TestMDNSHostnameAndService(t *testing.T) {
 	if got := firstHostname(q); got != "host.local" {
 		t.Errorf("firstHostname(question-only) = %q, want host.local", got)
 	}
+	// With no A/AAAA answer and no question, a non-service answer name is the
+	// host; a service-type answer name is skipped.
+	ans := &layers.DNS{Answers: []layers.DNSResourceRecord{
+		{Name: []byte("_ipp._tcp.local"), Type: layers.DNSTypePTR},
+		{Name: []byte("nas.local"), Type: layers.DNSTypeTXT},
+	}}
+	if got := firstHostname(ans); got != "nas.local" {
+		t.Errorf("firstHostname(answers-only) = %q, want nas.local", got)
+	}
 	// No names at all → empty.
 	if got := firstHostname(&layers.DNS{}); got != "" {
 		t.Errorf("firstHostname(empty) = %q, want empty", got)

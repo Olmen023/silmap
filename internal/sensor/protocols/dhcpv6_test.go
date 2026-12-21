@@ -247,6 +247,7 @@ func TestDHCPv6DUIDDirection(t *testing.T) {
 		{"server with a client DUID", d6Server(t, "fe80::fe", d6Msg(2, d6ClientID(duid))), "dhcpv6 advertise"},
 		{"1-byte DUID", d6Client(t, "fe80::1", d6Msg(1, d6ClientID([]byte{0}))), "dhcpv6 solicit"},
 		{"unknown type", d6Client(t, "fe80::1", d6Msg(1, d6ClientID([]byte{0, 9, 1}))), "dhcpv6 solicit, duid-other 000901"},
+		{"uuid type", d6Client(t, "fe80::1", d6Msg(1, d6ClientID([]byte{0, 4, 1}))), "dhcpv6 solicit, duid-uuid 000401"},
 		{"first DUID wins", d6Client(t, "fe80::1", d6Msg(1, d6ClientID([]byte{0, 3, 1}), d6ClientID(duid))), "dhcpv6 solicit, duid-ll 000301"},
 		{"hex cut to 32 bytes", d6Client(t, "fe80::1", d6Msg(1, d6ClientID(long))), "dhcpv6 solicit, duid-en 0002" + strings.Repeat("ab", 30)},
 	} {
