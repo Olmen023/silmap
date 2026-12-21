@@ -9,8 +9,8 @@ import (
 	"silmap/internal/sensor"
 )
 
-// TestARPEdgeCases fija el filtrado de sondas (origen 0.0.0.0) y objetivos
-// no utilizables en el campo "who-has".
+// TestARPEdgeCases checks that probes (source 0.0.0.0) are filtered out and
+// that unusable targets are left out of the "who-has" field.
 func TestARPEdgeCases(t *testing.T) {
 	mac := net.HardwareAddr{0x02, 0x00, 0x5e, 0x00, 0x00, 0x20}
 	cases := []struct {
@@ -22,8 +22,8 @@ func TestARPEdgeCases(t *testing.T) {
 		wantSrcIP  string
 		wantWanted string
 	}{
-		{"sonda ACD (origen 0.0.0.0)", layers.ARPRequest, net.IPv4zero, net.IP{192, 0, 2, 5}, false, "", ""},
-		{"who-has con objetivo 0.0.0.0", layers.ARPRequest, net.IP{192, 0, 2, 20}, net.IPv4zero, true, "192.0.2.20", ""},
+		{"ACD probe (source 0.0.0.0)", layers.ARPRequest, net.IPv4zero, net.IP{192, 0, 2, 5}, false, "", ""},
+		{"who-has with target 0.0.0.0", layers.ARPRequest, net.IP{192, 0, 2, 20}, net.IPv4zero, true, "192.0.2.20", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -40,7 +40,7 @@ func TestARPEdgeCases(t *testing.T) {
 			}
 			if !ok {
 				if ev != nil {
-					t.Errorf("evento no nulo con ok=false: %+v", ev)
+					t.Errorf("non-nil event with ok=false: %+v", ev)
 				}
 				return
 			}

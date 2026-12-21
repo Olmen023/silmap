@@ -4,9 +4,9 @@ import (
 	"testing"
 )
 
-// TestCDPAddressTLVEdgeCases fija como se tratan los TLV de direccion mal
-// formados: el dispositivo se conserva por MAC y nombre, y MgmtIP queda vacio
-// salvo que haya una entrada IPv4 genuina (NLPID 0xcc, 4 bytes) completa.
+// TestCDPAddressTLVEdgeCases checks how malformed address TLVs are handled:
+// the device is kept by MAC and name, and MgmtIP stays empty unless there is
+// a complete, genuine IPv4 entry (NLPID 0xcc, 4 bytes).
 func TestCDPAddressTLVEdgeCases(t *testing.T) {
 	ipv4 := []byte{0x01, 0x01, 0xcc, 0x00, 0x04, 192, 0, 2, 10}
 	cases := []struct {
@@ -14,16 +14,16 @@ func TestCDPAddressTLVEdgeCases(t *testing.T) {
 		addr   []byte
 		wantIP string
 	}{
-		{"valor de 3 bytes (< campo de cuenta)", []byte{0, 0, 0}, ""},
-		{"cuenta 1 sin entradas", []byte{0, 0, 0, 1}, ""},
-		{"cuenta 0", append([]byte{0, 0, 0, 0}, ipv4...), ""},
-		{"cuenta enorme con una sola entrada valida", append([]byte{0xff, 0xff, 0xff, 0xff}, ipv4...), "192.0.2.10"},
-		{"longitud de protocolo mayor que el resto", []byte{0, 0, 0, 1, 0x01, 0x40, 0xcc, 0x00, 0x04, 192, 0, 2, 10}, ""},
-		{"longitud de direccion mayor que el resto", []byte{0, 0, 0, 1, 0x01, 0x01, 0xcc, 0x00, 0x10, 192, 0, 2, 10}, ""},
-		{"longitud de direccion 3 (no IPv4)", []byte{0, 0, 0, 1, 0x01, 0x01, 0xcc, 0x00, 0x03, 192, 0, 2}, ""},
-		{"NLPID distinto de 0xcc (p. ej. 0xaa)", []byte{0, 0, 0, 1, 0x01, 0x01, 0xaa, 0x00, 0x04, 192, 0, 2, 10}, ""},
-		{"tipo de protocolo 802.2 (2) no cuenta como IPv4", []byte{0, 0, 0, 1, 0x02, 0x01, 0xcc, 0x00, 0x04, 192, 0, 2, 10}, ""},
-		{"segunda entrada valida tras una no IPv4",
+		{"value of 3 bytes (shorter than the count field)", []byte{0, 0, 0}, ""},
+		{"count 1 with no entries", []byte{0, 0, 0, 1}, ""},
+		{"count 0", append([]byte{0, 0, 0, 0}, ipv4...), ""},
+		{"huge count with a single valid entry", append([]byte{0xff, 0xff, 0xff, 0xff}, ipv4...), "192.0.2.10"},
+		{"protocol length larger than the rest", []byte{0, 0, 0, 1, 0x01, 0x40, 0xcc, 0x00, 0x04, 192, 0, 2, 10}, ""},
+		{"address length larger than the rest", []byte{0, 0, 0, 1, 0x01, 0x01, 0xcc, 0x00, 0x10, 192, 0, 2, 10}, ""},
+		{"address length 3 (not IPv4)", []byte{0, 0, 0, 1, 0x01, 0x01, 0xcc, 0x00, 0x03, 192, 0, 2}, ""},
+		{"NLPID other than 0xcc (e.g. 0xaa)", []byte{0, 0, 0, 1, 0x01, 0x01, 0xaa, 0x00, 0x04, 192, 0, 2, 10}, ""},
+		{"protocol type 802.2 (2) does not count as IPv4", []byte{0, 0, 0, 1, 0x02, 0x01, 0xcc, 0x00, 0x04, 192, 0, 2, 10}, ""},
+		{"valid second entry after a non-IPv4 one",
 			[]byte{0, 0, 0, 2, 0x01, 0x01, 0xaa, 0x00, 0x04, 203, 0, 113, 4, 0x01, 0x01, 0xcc, 0x00, 0x04, 198, 51, 100, 4}, "198.51.100.4"},
 	}
 	for _, c := range cases {

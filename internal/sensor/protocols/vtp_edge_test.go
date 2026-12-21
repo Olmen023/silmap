@@ -9,8 +9,8 @@ import (
 	"silmap/internal/sensor"
 )
 
-// TestVTPEdgeCases fija las cabeceras recortadas, versiones fuera de rango y
-// los mensajes Request/Join cuyo campo de dominio falta o esta cortado.
+// TestVTPEdgeCases checks truncated headers, out-of-range versions and
+// Request/Join messages whose domain field is missing or cut short.
 func TestVTPEdgeCases(t *testing.T) {
 	full := vtpSummaryBody(2, "lab", 5, net.IP{192, 0, 2, 3}, "000000000000", "0123456789abcdef")
 	cases := []struct {
@@ -21,15 +21,15 @@ func TestVTPEdgeCases(t *testing.T) {
 		wantDomain  string
 	}{
 		{"version 4", vtpHeader(4, 3, 0, "lab"), false, "", ""},
-		{"codigo 0", vtpHeader(2, 0, 0, "lab"), false, "", ""},
-		{"Summary de 39 bytes", full[:39], false, "", ""},
-		{"Subset de 39 bytes", vtpSubsetBody(2, "lab", 5)[:39], false, "", ""},
-		{"Request de 2 bytes: sin dominio", []byte{2, 3}, true, "vtp v2 request", ""},
-		{"Request con longitud de dominio mayor que el payload", []byte{2, 3, 0, 8, 'l', 'a', 'b'}, true, "vtp v2 request", ""},
-		{"Request con longitud 200 se acota a 32", append([]byte{2, 3, 0, 200}, bytes.Repeat([]byte("d"), 32)...), true,
+		{"code 0", vtpHeader(2, 0, 0, "lab"), false, "", ""},
+		{"Summary of 39 bytes", full[:39], false, "", ""},
+		{"Subset of 39 bytes", vtpSubsetBody(2, "lab", 5)[:39], false, "", ""},
+		{"Request of 2 bytes: no domain", []byte{2, 3}, true, "vtp v2 request", ""},
+		{"Request with domain length larger than the payload", []byte{2, 3, 0, 8, 'l', 'a', 'b'}, true, "vtp v2 request", ""},
+		{"Request with length 200 is capped at 32", append([]byte{2, 3, 0, 200}, bytes.Repeat([]byte("d"), 32)...), true,
 			"vtp v2 request, domain " + strings.Repeat("d", 32), ""},
-		{"Request con dominio completo", vtpHeader(2, 3, 0, "lab"), true, "vtp v2 request, domain lab", ""},
-		{"Summary de 40 bytes: sin updater", vtpSummaryBody(2, "lab", 7, net.IP{}, "", ""), true,
+		{"Request with a complete domain", vtpHeader(2, 3, 0, "lab"), true, "vtp v2 request, domain lab", ""},
+		{"Summary of 40 bytes: no updater", vtpSummaryBody(2, "lab", 7, net.IP{}, "", ""), true,
 			"vtp v2 summary, domain lab, revision 7", "lab (revision 7)"},
 	}
 	for _, c := range cases {
@@ -40,7 +40,7 @@ func TestVTPEdgeCases(t *testing.T) {
 			}
 			if !ok {
 				if ev != nil {
-					t.Errorf("evento no nulo con ok=false: %+v", ev)
+					t.Errorf("non-nil event with ok=false: %+v", ev)
 				}
 				return
 			}
@@ -48,7 +48,7 @@ func TestVTPEdgeCases(t *testing.T) {
 				t.Errorf("Summary / VTPDomain = %q / %q, want %q / %q", ev.Summary, ev.VTPDomain, c.wantSummary, c.wantDomain)
 			}
 			if ev.VTPUpdater != "" {
-				t.Errorf("VTPUpdater = %q, want vacio", ev.VTPUpdater)
+				t.Errorf("VTPUpdater = %q, want empty", ev.VTPUpdater)
 			}
 			if ev.Role != "network-device" || ev.SrcMAC != dtpSrcMAC.String() {
 				t.Errorf("Role / SrcMAC = %q / %q", ev.Role, ev.SrcMAC)
@@ -57,19 +57,19 @@ func TestVTPEdgeCases(t *testing.T) {
 	}
 }
 
-// TestVTPSubsetEntryEdgeCases fija el recorrido de entradas VLAN con una
-// longitud de nombre mayor que la propia entrada.
+// TestVTPSubsetEntryEdgeCases checks the walk over VLAN entries when a name
+// length is larger than the entry itself.
 func TestVTPSubsetEntryEdgeCases(t *testing.T) {
 	nameOver := vtpEntry(50, "abcd")
-	nameOver[3] = 200 // la longitud del nombre excede la entrada
+	nameOver[3] = 200 // the name length exceeds the entry
 	cases := []struct {
 		name      string
 		entries   [][]byte
 		wantVLANs []uint16
 		wantSum   string
 	}{
-		{"sin entradas", nil, nil, "vtp v2 subset, domain lab, revision 3, 0 vlans"},
-		{"longitud de nombre mayor que la entrada se acota", [][]byte{nameOver}, []uint16{50},
+		{"no entries", nil, nil, "vtp v2 subset, domain lab, revision 3, 0 vlans"},
+		{"name length larger than the entry is capped", [][]byte{nameOver}, []uint16{50},
 			"vtp v2 subset, domain lab, revision 3, 1 vlans: abcd"},
 	}
 	for _, c := range cases {
