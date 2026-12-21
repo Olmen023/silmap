@@ -80,14 +80,15 @@ func (EIGRP) Parse(f sensor.Frame) (*model.Event, bool) {
 				hold = binary.BigEndian.Uint16(val[6:8])
 			}
 		case 0x0002: // Authentication: read only the auth type, never the key/digest
+			// A TLV too short to hold its type is still authentication of an
+			// unknown type: the sender did send one, so it is not "none".
+			auth = "unknown"
 			if len(val) >= 2 {
 				switch binary.BigEndian.Uint16(val[0:2]) {
 				case 2:
 					auth = "md5"
 				case 3:
 					auth = "sha256"
-				default:
-					auth = "unknown"
 				}
 			}
 		case 0x0004: // Software version: IOS release, then EIGRP TLV version

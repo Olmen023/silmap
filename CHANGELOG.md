@@ -195,6 +195,11 @@ version may change flags or report formats.
   operation, listed its target address as a silent host. Only a request
   (operation 1) does now; the sender of any operation is still recorded as a
   host.
+- **A truncated EIGRP authentication TLV is not "no authentication".** An
+  authentication TLV too short to hold its type left the router at
+  `eigrp-as-N/auth-none`, a false route-injection finding under weak routing
+  auth. It is now reported as `auth-unknown`, like any other unrecognised
+  auth type.
 - **The active sweep's own probes no longer make silent hosts.** With
   `-live -active-arp` the capture also sees the ARP requests silmap sends, so
   every probed address that did not answer was listed as a silent host.
