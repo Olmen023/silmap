@@ -835,8 +835,8 @@ func propARP(t *testing.T, data []byte, ev *model.Event) {
 		if !isIPText(ev.WantedIP, true) || ev.WantedIP == "0.0.0.0" || ev.WantedIP == ev.SrcIP {
 			t.Errorf("arp: WantedIP %q is not a who-has target", ev.WantedIP)
 		}
-		if l := decodeFrame(data).Layer(layers.LayerTypeARP); l == nil || l.(*layers.ARP).Operation == layers.ARPReply {
-			t.Errorf("arp: a reply (or non-ARP frame) names wanted IP %q", ev.WantedIP)
+		if l := decodeFrame(data).Layer(layers.LayerTypeARP); l == nil || l.(*layers.ARP).Operation != layers.ARPRequest {
+			t.Errorf("arp: a non-request (or non-ARP frame) names wanted IP %q", ev.WantedIP)
 		}
 	}
 }

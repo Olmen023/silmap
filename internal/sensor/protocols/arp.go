@@ -40,11 +40,13 @@ func (ARP) Parse(f sensor.Frame) (*model.Event, bool) {
 		// ARP probe from 0.0.0.0 — no host identity to record.
 		return nil, false
 	}
-	op := "request"
+	op := fmt.Sprintf("op %d", a.Operation)
 	wantedIP := ""
-	if a.Operation == layers.ARPReply {
+	switch a.Operation {
+	case layers.ARPReply:
 		op = "reply"
-	} else {
+	case layers.ARPRequest:
+		op = "request"
 		// An ARP request "who-has <target>" names an IP the sender is trying to
 		// reach. If that IP never announces itself, it is a silent host. A
 		// gratuitous ARP (target == sender) is an announcement, not a query, so
@@ -52,6 +54,9 @@ func (ARP) Parse(f sensor.Frame) (*model.Event, bool) {
 		if t := net.IP(a.DstProtAddress); !t.IsUnspecified() && t.To4() != nil && !t.Equal(ip) {
 			wantedIP = t.String()
 		}
+	default:
+		// Any other operation (RARP, InARP, unknown) still names its sender,
+		// but its target is not a who-has: nobody is looking for that IP.
 	}
 	return &model.Event{
 		Timestamp: f.Time,

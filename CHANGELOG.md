@@ -190,6 +190,11 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **Only an ARP request names a silent host.** Every ARP operation other than
+  a reply was read as a who-has, so an InARP or RARP reply, or an unknown
+  operation, listed its target address as a silent host. Only a request
+  (operation 1) does now; the sender of any operation is still recorded as a
+  host.
 - **The active sweep's own probes no longer make silent hosts.** With
   `-live -active-arp` the capture also sees the ARP requests silmap sends, so
   every probed address that did not answer was listed as a silent host.
