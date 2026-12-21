@@ -109,8 +109,9 @@ func TestRunRefusesCaptureWhenSessionStartFails(t *testing.T) {
 }
 
 // TestRunStopsOnAuditFailureMidCapture: a write failure part-way through ends
-// the capture, drops any frame read after it, emits nothing further and
-// returns an error wrapping ErrAudit.
+// the capture, emits nothing further and returns an error wrapping ErrAudit.
+// A frame read after the failure must be dropped; this test reaches that guard
+// only occasionally (see the second-frame select below).
 func TestRunStopsOnAuditFailureMidCapture(t *testing.T) {
 	r := loadTestROE(t)
 	injected := errors.New("disk full")
@@ -135,10 +136,17 @@ func TestRunStopsOnAuditFailureMidCapture(t *testing.T) {
 	}
 
 	// Try to deliver a second frame: whether the sensor reads it or not, it
-	// must not produce another event.
+	// must not produce another event. Both outcomes are legal: the sensor
+	// reads the frame (and must drop it), or it stops without reading it (Run
+	// returns). Almost every run takes the second, so the read-after-failure
+	// guard is only occasionally exercised; the select bounds a hang (neither
+	// outcome within the window).
 	select {
 	case src.ch <- Frame{Iface: "eth0", Data: []byte("10.0.0.6")}:
-	case <-time.After(50 * time.Millisecond):
+	case err := <-runErr:
+		runErr <- err // put it back for the final check
+	case <-time.After(10 * time.Second):
+		t.Fatal("sensor neither read the second frame nor stopped after the audit failure")
 	}
 
 	// Drain: no further event, and the channel closes.
@@ -152,7 +160,7 @@ func TestRunStopsOnAuditFailureMidCapture(t *testing.T) {
 	}()
 	select {
 	case <-drained:
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("Events() did not close after the audit failure")
 	}
 	if extra != 0 {

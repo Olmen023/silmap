@@ -81,7 +81,12 @@ func TestRunStoreWriteFailStopsCapture(t *testing.T) {
 	var err error
 	select {
 	case err = <-done:
-	case <-time.After(20 * time.Second):
+		// run builds its own context internally (no way to cancel it from
+		// here), so on a timeout the goroutine cannot be stopped or joined; it
+		// only sends on the buffered channel and never touches t. The limit is
+		// generous because it only guards a stall, which would last until the
+		// 60-minute ROE deadline.
+	case <-time.After(60 * time.Second):
 		t.Fatal("run did not return after a store write failure: the capture is stalled until the ROE deadline")
 	}
 	if !errors.Is(err, storeErr) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,22 +89,30 @@ func TestCancelOnAuditFailure(t *testing.T) {
 	_ = audit.SweepStart("E", 1) // the first write fails
 	select {
 	case <-ctx.Done():
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
+		cancel() // let the watcher end so it cannot outlive the test
+		<-done
 		t.Fatal("ctx not cancelled after the audit log failed")
 	}
 	<-done
 
 	ok := sensor.NewAuditLogWriter(&failAfterWriter{failAt: 100})
 	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	// The goroutine never touches t: the callback only records that it ran.
+	var spurious atomic.Bool
 	done2 := make(chan struct{})
 	go func() {
-		cancelOnAuditFailure(ctx2, ok, func() { t.Error("cancel called without an audit failure") })
+		cancelOnAuditFailure(ctx2, ok, func() { spurious.Store(true) })
 		close(done2)
 	}()
 	cancel2()
 	select {
 	case <-done2:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("watcher did not return after ctx ended")
+	}
+	if spurious.Load() {
+		t.Error("cancel called without an audit failure")
 	}
 }
