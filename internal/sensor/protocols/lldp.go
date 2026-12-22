@@ -3,7 +3,6 @@ package protocols
 import (
 	"net"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -23,7 +22,7 @@ func (LLDP) Protocol() model.Protocol { return model.ProtoLLDP }
 
 // Parse implements sensor.Parser.
 func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 	if pkt.Layer(layers.LayerTypeLinkLayerDiscovery) == nil {
 		return nil, false
 	}
@@ -65,20 +64,25 @@ func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
 
 // lldpRole maps the advertised LLDP system capabilities to a coarse device
 // role. Enabled capabilities are preferred; the advertised (system) set is the
-// fallback. A router/bridge is network infrastructure, which is the most
-// valuable LLDP find — it marks the segment's switches and routers.
+// fallback. A router is network infrastructure, which is the most valuable
+// LLDP find, so it is checked first. Phone and WLAN AP come before Bridge on
+// purpose: an IP phone commonly advertises Bridge+Telephone (its PC port is a
+// 2-port bridge) and an access point commonly advertises Bridge+WLAN, so
+// testing Bridge first would report both as network infrastructure.
 func lldpRole(c layers.LLDPSysCapabilities) string {
 	caps := c.EnabledCap
 	if !anyCap(caps) {
 		caps = c.SystemCap
 	}
 	switch {
-	case caps.Router || caps.Bridge:
+	case caps.Router:
 		return "network-device"
-	case caps.WLANAP:
-		return "wifi-ap"
 	case caps.Phone:
 		return "phone"
+	case caps.WLANAP:
+		return "wifi-ap"
+	case caps.Bridge:
+		return "network-device"
 	case caps.StationOnly:
 		return "workstation"
 	}
@@ -92,15 +96,16 @@ func anyCap(c layers.LLDPCapabilities) bool {
 
 // lldpMgmtIP returns the dotted management address when LLDP advertises an
 // IPv4 or IPv6 one, else "". LLDP is link-local L2, but the management-address
-// TLV still carries the device's own IP.
+// TLV still carries the device's own IP. An unspecified address (0.0.0.0, ::)
+// is no address.
 func lldpMgmtIP(m layers.LLDPMgmtAddress) string {
 	switch m.Subtype {
 	case layers.IANAAddressFamilyIPV4:
-		if len(m.Address) == 4 {
+		if len(m.Address) == 4 && !net.IP(m.Address).IsUnspecified() {
 			return net.IP(m.Address).String()
 		}
 	case layers.IANAAddressFamilyIPV6:
-		if len(m.Address) == 16 {
+		if len(m.Address) == 16 && !mapped6(m.Address) && !net.IP(m.Address).IsUnspecified() {
 			return net.IP(m.Address).String()
 		}
 	}

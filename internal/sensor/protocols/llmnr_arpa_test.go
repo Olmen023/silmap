@@ -79,6 +79,15 @@ func TestLLMNRReversePTRResponse(t *testing.T) {
 	if ev.Hostname != "" {
 		t.Errorf("PTR target under .arpa: Hostname = %q, want empty", ev.Hostname)
 	}
+
+	// A response with no question but a ".arpa" answer owner is still a reverse
+	// response: it names the sender only through its own address.
+	noQ := ptr("10.2.0.192.in-addr.arpa", "FILESRV01")
+	noQ.Questions = nil
+	ev = llmnrEvent(t, net.IP{192, 0, 2, 10}, 5355, 50001, noQ)
+	if ev.Hostname != "FILESRV01" || ev.Summary != "llmnr reverse response FILESRV01" {
+		t.Errorf("answer-owner-only reverse response: Hostname %q Summary %q", ev.Hostname, ev.Summary)
+	}
 }
 
 // TestIsArpaName checks the ".arpa" test is case-insensitive, accepts a

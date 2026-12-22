@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -128,8 +131,9 @@ func TestReportBranches(t *testing.T) {
 	}
 	// priorityTargets: the DC/gateway IP appears once carrying all its reasons,
 	// including the contested (ARP-spoofing) one, and a contested-only IP is on
-	// the shortlist too.
-	if want := "10.0.0.1 (DC01) — domain controller, gateway, contested — possible ARP spoofing"; !strings.Contains(md.String(), want) {
+	// the shortlist too. The gateway is contested by two ordinary MACs, so it is
+	// shown bare: DC01 is only one of the claimants.
+	if want := "10.0.0.1 — domain controller, gateway, contested — possible ARP spoofing"; !strings.Contains(md.String(), want) {
 		t.Errorf("markdown priority targets missing %q in:\n%s", want, md.String())
 	}
 	if want := "10.0.0.42 — contested — possible ARP spoofing"; !strings.Contains(md.String(), want) {
@@ -197,7 +201,8 @@ func TestCSVFormulaInjection(t *testing.T) {
 		if err := CSV(&b, hosts); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(b.String(), "'"+name) {
+		// The list column also escapes "|" as "\|".
+		if !strings.Contains(b.String(), "'"+strings.ReplaceAll(name, "|", `\|`)) {
 			t.Errorf("formula hostname %q not neutralized in:\n%s", name, b.String())
 		}
 	}
@@ -285,13 +290,13 @@ func TestSummaryAnnotatesInfra(t *testing.T) {
 func TestReportMetadata(t *testing.T) {
 	gen := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil, nil, nil)
-	inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "ACME-2026", Operator: "hugo", Generated: gen}
+	inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "ACME-2026", Operator: "analyst", Generated: gen}
 
 	var md bytes.Buffer
 	if err := Markdown(&md, inv); err != nil {
 		t.Fatal(err)
 	}
-	if want := "_silmap v1.2.3 · engagement ACME-2026 · operator hugo · generated 2026-11-19T10:00:00Z_"; !strings.Contains(md.String(), want) {
+	if want := "_silmap v1.2.3 · engagement ACME-2026 · operator analyst · generated 2026-11-19T10:00:00Z · IPv6 link-local in scope: no_"; !strings.Contains(md.String(), want) {
 		t.Errorf("markdown missing metadata header %q in:\n%s", want, md.String())
 	}
 
@@ -303,8 +308,61 @@ func TestReportMetadata(t *testing.T) {
 	if err := json.Unmarshal(js.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Meta == nil || got.Meta.Engagement != "ACME-2026" || got.Meta.Operator != "hugo" {
-		t.Errorf("json meta = %+v, want engagement ACME-2026 / operator hugo", got.Meta)
+	if got.Meta == nil || got.Meta.Engagement != "ACME-2026" || got.Meta.Operator != "analyst" {
+		t.Errorf("json meta = %+v, want engagement ACME-2026 / operator analyst", got.Meta)
+	}
+}
+
+// TestReportMetadataIPv6LinkLocal: the ROE's ipv6_link_local reaches every
+// format that carries metadata, false included, so a report shows its scope.
+func TestReportMetadataIPv6LinkLocal(t *testing.T) {
+	gen := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
+	for _, on := range []bool{false, true} {
+		inv := BuildInventory([]model.Host{{IP: "10.0.0.5", MAC: "aa:bb:cc:00:00:05"}}, nil, nil, nil, nil, nil)
+		inv.Meta = &Meta{Tool: "silmap v1.2.3", Engagement: "E", Operator: "analyst", Generated: gen, IPv6LinkLocal: on}
+		word := map[bool]string{false: "no", true: "yes"}[on]
+
+		var md bytes.Buffer
+		if err := Markdown(&md, inv); err != nil {
+			t.Fatal(err)
+		}
+		if want := "IPv6 link-local in scope: " + word + "_"; !strings.Contains(md.String(), want) {
+			t.Errorf("on=%v: markdown missing %q", on, want)
+		}
+
+		var js bytes.Buffer
+		if err := JSON(&js, inv); err != nil {
+			t.Fatal(err)
+		}
+		var raw struct {
+			Meta map[string]any `json:"meta"`
+		}
+		if err := json.Unmarshal(js.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := raw.Meta["ipv6_link_local"].(bool); !ok || v != on {
+			t.Errorf("on=%v: json meta ipv6_link_local = %#v, want the boolean %v", on, raw.Meta["ipv6_link_local"], on)
+		}
+
+		var gj bytes.Buffer
+		if err := GraphJSON(&gj, inv); err != nil {
+			t.Fatal(err)
+		}
+		raw.Meta = nil
+		if err := json.Unmarshal(gj.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := raw.Meta["ipv6_link_local"].(bool); !ok || v != on {
+			t.Errorf("on=%v: graph json meta ipv6_link_local = %#v, want the boolean %v", on, raw.Meta["ipv6_link_local"], on)
+		}
+
+		var gml bytes.Buffer
+		if err := GraphML(&gml, inv); err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf(`<data key="g_ipv6_link_local">%v</data>`, on); !strings.Contains(gml.String(), want) {
+			t.Errorf("on=%v: graphml missing %s", on, want)
+		}
 	}
 }
 
@@ -530,7 +588,7 @@ func TestAdvertisedRoutes(t *testing.T) {
 	var sum bytes.Buffer
 	Summary(&sum, inv)
 	out := sum.String()
-	if want := "  Advertised routes (RIP): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12"; !strings.Contains(out, want) {
+	if want := "  Advertised routes (RIP/RIPng): 10.20.0.0/16, 10.30.5.0/24, 172.16.0.0/12"; !strings.Contains(out, want) {
 		t.Errorf("summary missing advertised routes %q in:\n%s", want, out)
 	}
 	if strings.Index(out, "  STP root bridge:") > strings.Index(out, "  Advertised routes") {
@@ -557,6 +615,7 @@ func TestWeakRoutingServiceClassification(t *testing.T) {
 		"eigrp-as-200/auth-simple",
 		"rip-v2/auth-none",
 		"rip-v2/auth-simple",
+		"ripng/auth-none",
 	}
 	for _, svc := range weak {
 		if !weakRoutingService(svc) {
@@ -570,6 +629,7 @@ func TestWeakRoutingServiceClassification(t *testing.T) {
 		"eigrp-as-100/auth-sha256",
 		"rip-v2/auth-md5",
 		"rip-v2/auth-unknown",
+		"ripng/auth-md5",
 		"afp", // unrelated service
 		"routeros-6.49.10",
 	}
@@ -577,6 +637,41 @@ func TestWeakRoutingServiceClassification(t *testing.T) {
 		if weakRoutingService(svc) {
 			t.Errorf("weakRoutingService(%q) = true, want false", svc)
 		}
+	}
+}
+
+// TestWeakRoutingAuthRIPng: a RIPng router (no authentication, no IPsec) is a
+// weak routing auth finding like a RIP one: in the findings line, the summary,
+// the Markdown section and the priority targets, under the "ripng" protocol.
+func TestWeakRoutingAuthRIPng(t *testing.T) {
+	inv := BuildInventory([]model.Host{
+		{IP: "fe80::1", Services: []string{"ripng/auth-none"}},
+	}, nil, nil, nil, nil, nil)
+	if want := "1 router with weak routing auth"; !strings.Contains(findingsLine(inv), want) {
+		t.Errorf("findingsLine = %q, want substring %q", findingsLine(inv), want)
+	}
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if want := "  Weak routing auth (route injection risk): fe80::1 ripng/auth-none"; !strings.Contains(sum.String(), want) {
+		t.Errorf("summary missing %q in:\n%s", want, sum.String())
+	}
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## Weak routing authentication", "- `fe80::1` `ripng/auth-none`"} {
+		if !strings.Contains(md.String(), want) {
+			t.Errorf("markdown missing %q in:\n%s", want, md.String())
+		}
+	}
+	found := false
+	for _, line := range priorityTargets(inv) {
+		if strings.Contains(line, "fe80::1") && strings.Contains(line, "weak routing auth (ripng)") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("priorityTargets missing weak routing auth (ripng): %v", priorityTargets(inv))
 	}
 }
 
@@ -1213,7 +1308,7 @@ func TestMarkdownHostileValues(t *testing.T) {
 }
 
 // TestForgedRoutingAndDTPServices checks that only the exact labels the
-// OSPF/EIGRP/RIP/DTP parsers build become findings: a look-alike service
+// OSPF/EIGRP/RIP/RIPng/DTP parsers build become findings: a look-alike service
 // (an mDNS "_ospf-x/auth-none._tcp" type, an NBT-NS "<20>" label, …) does not.
 func TestForgedRoutingAndDTPServices(t *testing.T) {
 	forged := []string{
@@ -1221,6 +1316,8 @@ func TestForgedRoutingAndDTPServices(t *testing.T) {
 		"ospf-area-1.2.3.4/auth-none<20>", "ospf-area-1.2.3/auth-simple",
 		"eigrp-as-070/auth-none", "eigrp-as-65536/auth-none", "eigrp-as-+1/auth-none",
 		"rip-v256/auth-none", "rip-v2/auth-none/x", "rip-x/auth-none",
+		"ripng-x/auth-none", "ripng2/auth-none", "ripng/auth-none/x", "ripng/auth-none<20>",
+		"ripng/auth-simple", // RIPng has no auth modes: only the parser's "none" label is genuine
 		"dtp-desirable/x", "dtp-auto/trunkx", "dtp-x/trunk", "dtp-auto/access/trunk",
 	}
 	for _, svc := range forged {
@@ -1246,6 +1343,7 @@ func TestForgedRoutingAndDTPServices(t *testing.T) {
 	// The genuine labels still parse.
 	for svc, proto := range map[string]string{
 		"ospf-area-10.0.0.1/auth-simple": "ospf", "eigrp-as-65535/auth-none": "eigrp", "rip-v1/auth-none": "rip",
+		"ripng/auth-none": "ripng",
 	} {
 		if !weakRoutingService(svc) || weakRoutingProto(svc) != proto {
 			t.Errorf("%q: weak=%v proto=%q, want weak %s", svc, weakRoutingService(svc), weakRoutingProto(svc), proto)
@@ -1399,7 +1497,7 @@ func TestTextQuotesHostileAnnotations(t *testing.T) {
 		"DHCP domain: corp.local, \"a=b\"\n",
 		"STP root bridge: \"x] [y\"\n",
 		"Management IPs (CDP/LLDP): 10.0.0.3 (\"sw@core\")\n",
-		"Advertised routes (RIP): 10.20.0.0/16\n",
+		"Advertised routes (RIP/RIPng): 10.20.0.0/16\n",
 		"Poisoning candidate (queried, unseen): \"x=y\" (asked by 10.0.0.70)\n",
 	} {
 		if !strings.Contains(out, want) {
@@ -1506,7 +1604,7 @@ func TestSequentialConflictAnnotated(t *testing.T) {
 // hit, a real gateway/DNS/DHCP server/VIP may be missing from the lists, so a
 // Sequential conflict loses its annotation.
 func TestSequentialNotDowngradedWhenInfraTruncated(t *testing.T) {
-	for _, k := range []string{"facts:gateway", "facts:dns", "facts:dhcp-server", "facts:mgmt-ip", "vrrp-pairs"} {
+	for _, k := range []string{"facts:gateway", "facts:dns", "facts:dhcp-server", "facts:mgmt-ip", "vrrp-pairs", "ip-macs", "conflict-ips"} {
 		c := []store.IPConflict{{IP: "10.0.0.40", MACs: []string{"aa:aa:aa:aa:aa:0a", "bb:bb:bb:bb:bb:0b"}, Sequential: true}}
 		inv := BuildInventory(nil, nil, nil, nil, c, map[string]int{k: 3})
 		if len(inv.Conflicts) != 1 || inv.Conflicts[0].Sequential {
@@ -1595,5 +1693,256 @@ func TestOutOfScopeCounts(t *testing.T) {
 	}
 	if strings.Contains(s.String(), outOfScopeLabel) || strings.Contains(j.String(), "out_of_scope_removed") {
 		t.Errorf("counts shown with none removed:\n%s\n%s", s.String(), j.String())
+	}
+}
+
+// TestUnresolvedNamesFQDN: a host known by its fully qualified name (DHCPv6
+// Client FQDN) answers a lookup for its short name, so it is not reported as
+// unseen; an unrelated short name still is.
+func TestUnresolvedNamesFQDN(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.5", Hostnames: []string{"pc1.corp.example"}}}
+	got := unresolvedNames(hosts, map[string][]string{"PC1": {"10.0.0.9"}, "PC2": {"10.0.0.9"}, "corp": {"10.0.0.9"}})
+	var names []string
+	for _, u := range got {
+		names = append(names, u.Name)
+	}
+	if want := []string{"PC2", "corp"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("unseen names = %v, want %v", names, want)
+	}
+}
+
+// TestAdvertisedIPv6Prefixes checks the "ipv6-prefix" facts surface in the
+// inventory (sorted by address, then mask length, an unparseable value last),
+// the JSON, the text summary and the Markdown infrastructure list.
+func TestAdvertisedIPv6Prefixes(t *testing.T) {
+	facts := []store.NetFact{
+		{Kind: "ipv6-prefix", Value: "2001:db8:2::/64"},
+		{Kind: "ipv6-prefix", Value: "junk"},
+		{Kind: "ipv6-prefix", Value: "2001:db8:1::/64"},
+		{Kind: "ipv6-prefix", Value: "2001:db8:1::/48"},
+	}
+	inv := BuildInventory(nil, nil, nil, facts, nil, nil)
+	want := []string{"2001:db8:1::/48", "2001:db8:1::/64", "2001:db8:2::/64", "junk"}
+	if !equalStrings(inv.IPv6Prefixes, want) {
+		t.Fatalf("IPv6Prefixes = %v, want %v", inv.IPv6Prefixes, want)
+	}
+
+	var sum bytes.Buffer
+	Summary(&sum, inv)
+	if w := "  Advertised IPv6 prefixes (NDP): 2001:db8:1::/48, 2001:db8:1::/64, 2001:db8:2::/64, junk"; !strings.Contains(sum.String(), w) {
+		t.Errorf("summary missing %q in:\n%s", w, sum.String())
+	}
+	var md bytes.Buffer
+	if err := Markdown(&md, inv); err != nil {
+		t.Fatal(err)
+	}
+	if w := "- **Advertised IPv6 prefixes (NDP):** 2001:db8:1::/48, 2001:db8:1::/64, 2001:db8:2::/64, junk"; !strings.Contains(md.String(), w) {
+		t.Errorf("markdown missing %q in:\n%s", w, md.String())
+	}
+	js, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), `"ipv6_prefixes":["2001:db8:1::/48","2001:db8:1::/64","2001:db8:2::/64","junk"]`) {
+		t.Errorf("json missing ipv6_prefixes: %s", js)
+	}
+	// Without the facts, nothing is rendered or serialised.
+	empty := BuildInventory(nil, nil, nil, nil, nil, nil)
+	var s2 bytes.Buffer
+	Summary(&s2, empty)
+	js, _ = json.Marshal(empty)
+	if strings.Contains(s2.String(), "IPv6 prefixes") || strings.Contains(string(js), "ipv6_prefixes") {
+		t.Errorf("empty inventory mentions IPv6 prefixes:\n%s\n%s", s2.String(), js)
+	}
+}
+
+// TestSortRoutesMixedIPv4IPv6: RIP (IPv4) and RIPng (IPv6) routes share one
+// list, ordered numerically by address then length, IPv4 first. IPv6 prefixes
+// that differ only late in the address, or sit under the same address, keep
+// their numeric order whatever the input order.
+func TestSortRoutesMixedIPv4IPv6(t *testing.T) {
+	in := []string{
+		"2001:db8::10:0/112", "172.16.0.0/12", "2001:db8::9:0/112", "2001:db8:1::/64",
+		"10.30.5.0/24", "2001:db8::/32", "10.20.0.0/16", "2001:db8:1::/48",
+	}
+	want := []string{
+		"10.20.0.0/16", "10.30.5.0/24", "172.16.0.0/12",
+		"2001:db8::/32", "2001:db8::9:0/112", "2001:db8::10:0/112", "2001:db8:1::/48", "2001:db8:1::/64",
+	}
+	if got := sortRoutes(in); !reflect.DeepEqual(got, want) {
+		t.Errorf("sortRoutes = %v, want %v", got, want)
+	}
+}
+
+// TestQueriedNameSpellingsAreOneCandidate: "wpad" over LLMNR and "WPAD" over
+// NBT-NS are one name, listed once with every querier and drawn as one node
+// with one edge per querier.
+func TestQueriedNameSpellingsAreOneCandidate(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.5", IPs: []string{"10.0.0.5", "10.0.0.15"}, MAC: "aa:00:00:00:00:05"}}
+	queriers := map[string][]string{
+		"wpad":        {"10.0.0.5", "10.0.0.9"},
+		"WPAD":        {"10.0.0.5"},
+		"Wpad.local.": {"10.0.0.15", "10.0.0.7"},
+	}
+	want := []UnseenName{{Name: "WPAD", Queriers: []string{"10.0.0.15", "10.0.0.5", "10.0.0.7", "10.0.0.9"}, HighValue: highValueReason("wpad")}}
+	for i := 0; i < 20; i++ { // queriers is a map: the spelling must not vary
+		if got := unresolvedNames(hosts, queriers); !reflect.DeepEqual(got, want) {
+			t.Fatalf("unresolvedNames = %+v, want %+v", got, want)
+		}
+	}
+	// The graph keeps edges unique for "ip:" sources too, even when handed
+	// two entries for one node.
+	inv := Inventory{QueriedUnseen: []UnseenName{
+		{Name: "WPAD", Queriers: []string{"10.0.0.9"}},
+		{Name: "wpad", Queriers: []string{"10.0.0.9"}},
+	}}
+	if g := BuildGraph(inv); len(g.Edges) != 1 || g.Edges[0].ID != "e0" {
+		t.Errorf("edges = %+v, want one", g.Edges)
+	}
+}
+
+// TestSummaryQuotesHostileOS: an unrecognised DHCP vendor class is stored as
+// the OS, so it must not forge a gateway or an OS count in the summary.
+func TestSummaryQuotesHostileOS(t *testing.T) {
+	const gw = "x), 10.0.0.250 (core-rtr, IOS"
+	inv := Inventory{
+		Hosts: []model.Host{
+			{IP: "10.0.0.1", MAC: "aa:00:00:00:00:01", OS: gw},
+			{IP: "10.0.0.2", MAC: "aa:00:00:00:00:02", OS: "FreeBSD=40 Solaris"},
+			{IP: "10.0.0.3", MAC: "aa:00:00:00:00:03", OS: "Windows"},
+			{IP: "10.0.0.4", MAC: "aa:00:00:00:00:04"},
+			{IP: "10.0.0.5", MAC: "aa:00:00:00:00:05", OS: "40 Solaris"},
+		},
+		Gateways: []string{"10.0.0.1"},
+	}
+	var b bytes.Buffer
+	Summary(&b, inv)
+	for _, want := range []string{
+		"  OS: \"40 Solaris\"=1 \"FreeBSD=40 Solaris\"=1 Windows=1 unknown=1 " + strconv.Quote(gw) + "=1\n",
+		"  Gateways: 10.0.0.1 (" + strconv.Quote(gw) + ")\n",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("summary lacks %q:\n%s", want, b.String())
+		}
+	}
+}
+
+// TestPriorityDCSuspectKeptOffGatewayIP: a host that is also an ARP-spoofing
+// suspect has none of its reasons hung on the gateway IP, whether from its role
+// or from another suspicion. They move to an address that can only be its own,
+// or else it is listed by its MAC.
+func TestPriorityDCSuspectKeptOffGatewayIP(t *testing.T) {
+	const mac = "aa:00:00:00:00:09"
+	const more = ", name-poisoning suspect (a server with several aliases looks the same)" +
+		", ARP-sweep suspect (a gateway or monitoring server looks the same)"
+	// .2 and .3 are a printer's, .4 the DNS server, .5 the DHCP server, .6 is
+	// in a conflict and .7 is a management address: none can be blamed on it.
+	shared := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6", "10.0.0.7"}
+	for _, tc := range []struct {
+		role string
+		own  []string
+		want string
+	}{
+		{"dc", []string{"10.0.0.30"}, "10.0.0.30 (dc1) — domain controller"},
+		{"dc", nil, mdCode(mac) + " dc1 — domain controller"},
+		{"server", []string{"10.0.0.30"}, "10.0.0.30 (dc1) — server"},
+		{"network-device", nil, mdCode(mac) + " dc1 — network device"},
+	} {
+		inv := Inventory{
+			Hosts: []model.Host{
+				{IP: "10.0.0.1", IPs: append(append([]string(nil), shared...), tc.own...), MAC: mac, Role: tc.role, Hostnames: []string{"dc1"}},
+				{IP: "10.0.0.2", IPs: []string{"10.0.0.2", "10.0.0.3"}, MAC: "aa:00:00:00:00:02", Hostnames: []string{"printer"}},
+			},
+			Gateways:               []string{"10.0.0.1"},
+			DNSServers:             []string{"10.0.0.4"},
+			DHCPServers:            []string{"10.0.0.5"},
+			Conflicts:              []store.IPConflict{{IP: "10.0.0.6", MACs: []string{mac, "aa:00:00:00:00:66"}}},
+			MgmtIPs:                []MgmtAddr{{IP: "10.0.0.7"}},
+			SuspectedARPSpoofing:   []ARPSuspect{{MAC: mac, IP: "10.0.0.1", GatewayIPs: []string{"10.0.0.1"}}},
+			SuspectedNamePoisoning: []NamePoisoner{{MAC: mac, IP: "10.0.0.1"}},
+			SuspectedARPSweeps:     []ARPSweep{{MAC: mac, IP: "10.0.0.1"}},
+		}
+		got := priorityTargets(inv)
+		all := strings.Join(got, "\n")
+		if !slices.Contains(got, tc.want+more) || strings.Count(all, "suspect (") != 2 || strings.Contains(all, "(no IP)") {
+			t.Errorf("%s, own %v: want the line %q and its reasons nowhere else:\n%s", tc.role, tc.own, tc.want+more, all)
+		}
+	}
+
+	// A suspect whose primary address is its own is listed under it, also for
+	// what it did from the gateway's.
+	got := priorityTargets(Inventory{
+		Hosts:                []model.Host{{IP: "10.0.0.66", IPs: []string{"10.0.0.1", "10.0.0.66"}, MAC: mac, Role: "dc", Hostnames: []string{"dc1"}}},
+		Gateways:             []string{"10.0.0.1"},
+		SuspectedARPSpoofing: []ARPSuspect{{MAC: mac, IP: "10.0.0.66", GatewayIPs: []string{"10.0.0.1"}}},
+		SuspectedARPSweeps:   []ARPSweep{{MAC: mac, IP: "10.0.0.1"}},
+	})
+	if len(got) != 2 || !strings.HasPrefix(got[0], "10.0.0.66 (dc1) — domain controller, ") || !strings.Contains(got[0], "ARP-sweep suspect") {
+		t.Errorf("own primary address: %q", got)
+	}
+}
+
+// TestQueriedNameManySpellings: thousands of spellings of one name give one
+// entry with every querier once, and the store's slices are left alone.
+func TestQueriedNameManySpellings(t *testing.T) {
+	const name = "abcdefghijkl"
+	queriers, before := map[string][]string{}, map[string][]string{}
+	var want []string
+	for i := 0; i < 64; i++ {
+		want = append(want, fmt.Sprintf("10.0.0.%d", i))
+	}
+	sort.Strings(want)
+	for mask := 0; mask < 1<<len(name); mask++ {
+		b := []byte(name)
+		for bit := range b {
+			if mask&(1<<bit) != 0 {
+				b[bit] -= 'a' - 'A'
+			}
+		}
+		// Unsorted, with spare capacity an append could write into.
+		qs := append(make([]string, 0, 8), want[(mask+1)%64], want[mask%64])
+		queriers[string(b)] = qs
+		before[string(b)] = append([]string(nil), qs[:cap(qs)]...)
+	}
+	got := unresolvedNames(nil, queriers)
+	if len(got) != 1 || got[0].Name != strings.ToUpper(name) || !reflect.DeepEqual(got[0].Queriers, want) {
+		t.Fatalf("unresolvedNames = %+v, want %s asked by %v", got, strings.ToUpper(name), want)
+	}
+	for n, qs := range queriers {
+		if !reflect.DeepEqual(qs[:cap(qs)], before[n]) {
+			t.Fatalf("queriers of %s were changed: %q", n, qs[:cap(qs)])
+		}
+	}
+}
+
+// TestAnsweredByIsCapped: many suspects holding one name are listed up to the
+// cap, with the rest counted, in JSON, text and Markdown.
+func TestAnsweredByIsCapped(t *testing.T) {
+	var hosts []model.Host
+	var suspects []NamePoisoner
+	for i := 10; i < 30; i++ {
+		h := model.Host{IP: fmt.Sprintf("10.0.0.%d", i), MAC: fmt.Sprintf("aa:00:00:00:00:%d", i), Hostnames: []string{"files"}}
+		hosts = append(hosts, h)
+		suspects = append(suspects, NamePoisoner{MAC: h.MAC, IP: h.IP})
+	}
+	queriers := map[string][]string{"files": {"10.0.0.5"}, "files.corp.example": {"10.0.0.5"}}
+	inv := Inventory{Hosts: hosts, QueriedUnseen: unresolvedNamesExcluding(hosts, queriers, suspects)}
+	for _, u := range inv.QueriedUnseen {
+		if len(u.AnsweredBy) != 16 || u.AnsweredBy[0] != "10.0.0.10" || u.AnsweredBy[15] != "10.0.0.25" {
+			t.Fatalf("%s: answered_by = %v, want the first 16 suspects", u.Name, u.AnsweredBy)
+		}
+	}
+	for format, want := range map[string]string{
+		"json": `"answered_by_more": 4`,
+		"text": "10.0.0.25 and 4 more)",
+		"md":   "10.0.0.25 and 4 more",
+	} {
+		var b bytes.Buffer
+		if err := Render(&b, format, inv, hosts, true); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(b.String(), want) != 2 {
+			t.Errorf("%s lacks %q for both names:\n%s", format, want, b.String())
+		}
 	}
 }

@@ -134,6 +134,13 @@ func TestPcapFileSourceEdgeCases(t *testing.T) {
 			},
 		},
 		{
+			// pcapgo reports a body with no bytes at all as a plain io.EOF.
+			name: "cut right after a record header",
+			data: join(globalHeader(le, magicMicro, 65535, linkEthernet), goodRecord(0x10),
+				goodRecord(0x20)[:16]),
+			wantFrames: 1, wantErr: true, errIs: io.ErrUnexpectedEOF,
+		},
+		{
 			name: "record body shorter than incl_len",
 			data: join(globalHeader(le, magicMicro, 65535, linkEthernet), goodRecord(0x10),
 				pcapRecord(le, 1700000001, 0, 60, 60, make([]byte, 20))),
@@ -186,6 +193,12 @@ func TestPcapFileSourceEdgeCases(t *testing.T) {
 			},
 		},
 		{
+			name: "zero-length record at the end",
+			data: join(globalHeader(le, magicMicro, 65535, linkEthernet),
+				pcapRecord(le, 1700000000, 0, 0, 0, nil)),
+			wantFrames: 1,
+		},
+		{
 			name: "big-endian nanosecond magic",
 			data: join(globalHeader(binary.BigEndian, magicNano, 65535, linkEthernet),
 				pcapRecord(binary.BigEndian, 1700000000, 5, 14, 14, ethFrame(0x50))),
@@ -201,7 +214,7 @@ func TestPcapFileSourceEdgeCases(t *testing.T) {
 			name: "pcapng section header",
 			data: join([]byte{0x0a, 0x0d, 0x0d, 0x0a, 0x1c, 0, 0, 0, 0x4d, 0x3c, 0x2b, 0x1a},
 				make([]byte, 16)),
-			wantErr: true, errHas: "Unknown magic",
+			wantErr: true, errHas: "pcapng files are not supported",
 		},
 		{
 			name:    "LINKTYPE_RAW rejected",

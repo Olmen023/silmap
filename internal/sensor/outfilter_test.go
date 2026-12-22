@@ -78,17 +78,39 @@ func TestFilterReportHosts(t *testing.T) {
 	}
 }
 
-// TestFilterReportHostAtIPCap: a host whose IP list is at the store's cap may
-// have dropped an out-of-scope address unseen, so it goes even though every
-// stored IP is in scope.
+// TestFilterReportHostAtIPCap: a host whose IP list is full is kept, with its
+// data and its in-scope addresses: the store refuses a new address of a full
+// host together with everything its event carried, so the data of the host all
+// comes from addresses it records, which the scope check covers.
 func TestFilterReportHostAtIPCap(t *testing.T) {
+	var ips []string
+	for i := 1; i <= store.MaxPerHost; i++ {
+		ips = append(ips, "10.0.0."+strconv.Itoa(i))
+	}
+	full := model.Host{IP: ips[0], IPs: ips, MAC: "aa:aa:aa:aa:aa:09", Hostnames: []string{"busy"}, Services: []string{"ssh"}}
+	under := model.Host{IP: ips[0], IPs: ips[:store.MaxPerHost-1], MAC: "aa:aa:aa:aa:aa:0a"}
+	out, removed := FilterReport(loadTestROE(t), ReportData{Hosts: []model.Host{full, under}})
+	if len(out.Hosts) != 2 || removed["host"] != 0 {
+		t.Fatalf("hosts = %+v, removed %v; want both kept", out.Hosts, removed)
+	}
+	if got := out.Hosts[0]; got.MAC != full.MAC || len(got.IPs) != store.MaxPerHost ||
+		!reflect.DeepEqual(got.Hostnames, []string{"busy"}) || !reflect.DeepEqual(got.Services, []string{"ssh"}) {
+		t.Errorf("full host = %+v, want it whole", got)
+	}
+}
+
+// TestFilterReportLegacyHostAtIPCap: for hosts read from a database written
+// before the store refused a full host's new address whole, a full IP list may
+// have dropped an out-of-scope address whose data the host kept: such a host
+// is dropped, counted, while one under the cap is kept.
+func TestFilterReportLegacyHostAtIPCap(t *testing.T) {
 	var ips []string
 	for i := 1; i <= store.MaxPerHost; i++ {
 		ips = append(ips, "10.0.0."+strconv.Itoa(i))
 	}
 	full := model.Host{IP: ips[0], IPs: ips, MAC: "aa:aa:aa:aa:aa:09", Hostnames: []string{"busy"}}
 	under := model.Host{IP: ips[0], IPs: ips[:store.MaxPerHost-1], MAC: "aa:aa:aa:aa:aa:0a"}
-	out, removed := FilterReport(loadTestROE(t), ReportData{Hosts: []model.Host{full, under}})
+	out, removed := FilterReport(loadTestROE(t), ReportData{Hosts: []model.Host{full, under}, LegacyHostIPs: true})
 	if len(out.Hosts) != 1 || out.Hosts[0].MAC != under.MAC || removed["host"] != 1 {
 		t.Errorf("hosts = %+v, removed %v; want only the host under the cap kept", out.Hosts, removed)
 	}
@@ -109,6 +131,42 @@ func TestFilterReportWantedIPsAndConflicts(t *testing.T) {
 	}
 	if removed["wanted-ip"] != 2 || removed["conflict"] != 1 {
 		t.Errorf("removed = %v", removed)
+	}
+}
+
+// TestFilterReportARPRequests: a pair is kept only when its target and, if it
+// has one, its requester IP are in scope; a removed pair counts once.
+func TestFilterReportARPRequests(t *testing.T) {
+	r := loadTestROE(t)
+	in := ReportData{ARPRequests: []store.ARPRequest{
+		{MAC: "02:00:00:00:00:01", IP: "10.0.0.5", Target: "10.0.0.6"},
+		{MAC: "02:00:00:00:00:02", IP: "", Target: "10.0.0.6"},
+		{MAC: "02:00:00:00:00:03", IP: "192.168.9.9", Target: "10.0.0.6"},
+		{MAC: "02:00:00:00:00:04", IP: "10.0.0.5", Target: "192.168.9.9"},
+		{MAC: "02:00:00:00:00:05", IP: "192.168.9.9", Target: "172.16.5.5"},
+		{MAC: "02:00:00:00:00:06", IP: "10.0.0.5", Target: ""},
+		{MAC: "02:00:00:00:00:07", IP: "junk", Target: "10.0.0.6"},
+	}}
+	out, removed := FilterReport(r, in)
+	// A requester that may not be shown leaves its in-scope target without one:
+	// somebody else did ask for it, which the sweep finding must know.
+	want := append([]store.ARPRequest(nil), in.ARPRequests[:2]...)
+	want = append(want, store.ARPRequest{Target: "10.0.0.6"}, store.ARPRequest{Target: "10.0.0.6"})
+	if !reflect.DeepEqual(out.ARPRequests, want) {
+		t.Errorf("ARP requests = %+v, want %+v", out.ARPRequests, want)
+	}
+	if removed["arp-request"] != 5 {
+		t.Errorf("removed = %v, want arp-request 5", removed)
+	}
+
+	// A host the filter drops whole must not come back as a requester.
+	in = ReportData{
+		Hosts:       []model.Host{{MAC: "02:00:00:00:00:01", IP: "10.0.0.5", IPs: []string{"10.0.0.5", "192.168.9.9"}}},
+		ARPRequests: []store.ARPRequest{{MAC: "02:00:00:00:00:01", IP: "10.0.0.5", Target: "10.0.0.6"}},
+	}
+	out, _ = FilterReport(r, in)
+	if want := []store.ARPRequest{{Target: "10.0.0.6"}}; len(out.Hosts) != 0 || !reflect.DeepEqual(out.ARPRequests, want) {
+		t.Errorf("dropped host: hosts %+v, requests %+v, want none and %+v", out.Hosts, out.ARPRequests, want)
 	}
 }
 
@@ -193,6 +251,9 @@ func TestFilterReportCleanDataUntouched(t *testing.T) {
 		WantedIPs: []string{"10.0.0.77"},
 		Facts:     []store.NetFact{{Kind: "gateway", Value: "10.0.0.1"}, {Kind: "route", Value: "10.0.0.0/24"}, {Kind: "vlan", Value: "5"}},
 		Conflicts: []store.IPConflict{{IP: "10.0.0.9", MACs: []string{"a", "b"}}},
+		ARPRequests: []store.ARPRequest{
+			{MAC: "02:00:00:00:00:01", IP: "10.0.0.5", Target: "10.0.0.6"},
+		},
 	}
 	out, removed := FilterReport(r, in)
 	if len(removed) != 0 {

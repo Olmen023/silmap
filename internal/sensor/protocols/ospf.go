@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"net"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -29,7 +28,7 @@ func (OSPF) Protocol() model.Protocol { return model.ProtoOSPF }
 
 // Parse implements sensor.Parser.
 func (OSPF) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 	l := pkt.Layer(layers.LayerTypeIPv4)
 	if l == nil {
 		return nil, false

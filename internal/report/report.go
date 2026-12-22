@@ -3,12 +3,13 @@ package report
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -219,13 +220,13 @@ func Summary(w io.Writer, inv Inventory) {
 	// against the host graph, so an infrastructure address that also announced
 	// itself is shown with its identity.
 	if len(inv.Gateways) > 0 {
-		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(inv.Gateways, inv, hostLabel, tagValue), ", "))
+		fmt.Fprintf(w, "  Gateways: %s\n", strings.Join(annotateIPs(inv.Gateways, inv, hostLabel, listValue), ", "))
 	}
 	if len(inv.DNSServers) > 0 {
-		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(inv.DNSServers, inv, hostLabel, tagValue), ", "))
+		fmt.Fprintf(w, "  DNS servers: %s\n", strings.Join(annotateIPs(inv.DNSServers, inv, hostLabel, listValue), ", "))
 	}
 	if len(inv.DHCPServers) > 0 {
-		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(inv.DHCPServers, inv, hostLabel, tagValue), ", "))
+		fmt.Fprintf(w, "  DHCP servers: %s\n", strings.Join(annotateIPs(inv.DHCPServers, inv, hostLabel, listValue), ", "))
 	}
 	if len(inv.Domains) > 0 {
 		fmt.Fprintf(w, "  DHCP domain: %s\n", strings.Join(listValues(inv.Domains), ", "))
@@ -254,7 +255,10 @@ func Summary(w io.Writer, inv Inventory) {
 		fmt.Fprintf(w, "  Management IPs (CDP/LLDP): %s\n", strings.Join(labels, ", "))
 	}
 	if len(inv.Routes) > 0 {
-		fmt.Fprintf(w, "  Advertised routes (RIP): %s\n", strings.Join(tagValues(inv.Routes), ", "))
+		fmt.Fprintf(w, "  Advertised routes (RIP/RIPng): %s\n", strings.Join(tagValues(inv.Routes), ", "))
+	}
+	if len(inv.IPv6Prefixes) > 0 {
+		fmt.Fprintf(w, "  Advertised IPv6 prefixes (NDP): %s\n", strings.Join(tagValues(inv.IPv6Prefixes), ", "))
 	}
 	for _, a := range inv.WeakRoutingAuth {
 		fmt.Fprintf(w, "  Weak routing auth (route injection risk): %s %s\n", a.IP, a.Service)
@@ -282,6 +286,14 @@ func Summary(w io.Writer, inv Inventory) {
 		fmt.Fprintf(w, "  ARP spoofing suspect: %s (%s)\n", arpSuspectNote(s, func(v string) string { return v }), arpSuspectCaveat)
 	}
 
+	for _, p := range inv.SuspectedNamePoisoning {
+		fmt.Fprintf(w, "  Name poisoning suspect: %s (%s)\n", namePoisonerNote(p, listValue), namePoisonerCaveat)
+	}
+
+	for _, s := range inv.SuspectedARPSweeps {
+		fmt.Fprintf(w, "  ARP sweep suspect: %s (%s)\n", arpSweepNote(s, inv.Truncated[arpRequestsCap] > 0, listValue), arpSweepCaveat)
+	}
+
 	// Names hosts queried for but that we never saw announce: hosts the
 	// environment expects to exist — candidate targets. When we know which
 	// host asked, it is a concrete LLMNR/NBT-NS poisoning (Responder) target.
@@ -289,6 +301,9 @@ func Summary(w io.Writer, inv Inventory) {
 		line := listValue(u.Name) + highValueNote(u.Name)
 		if len(u.Queriers) > 0 {
 			line += " (asked by " + strings.Join(u.Queriers, ", ") + ")"
+		}
+		if len(u.AnsweredBy) > 0 {
+			line += " (answered by name-poisoning suspect " + strings.Join(listValues(u.AnsweredBy), ", ") + andMore(u.AnsweredByMore) + ")"
 		}
 		fmt.Fprintf(w, "  Poisoning candidate (queried, unseen): %s\n", line)
 	}
@@ -329,6 +344,12 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 			for _, sp := range inv.SuspectedARPSpoofing {
 				fmt.Fprintf(w, "WARNING: ARP spoofing suspect: %s (%s)\n", arpSuspectNote(sp, func(v string) string { return v }), arpSuspectCaveat)
 			}
+			for _, p := range inv.SuspectedNamePoisoning {
+				fmt.Fprintf(w, "WARNING: Name poisoning suspect: %s (%s)\n", namePoisonerNote(p, listValue), namePoisonerCaveat)
+			}
+			for _, s := range inv.SuspectedARPSweeps {
+				fmt.Fprintf(w, "WARNING: ARP sweep suspect: %s (%s)\n", arpSweepNote(s, inv.Truncated[arpRequestsCap] > 0, listValue), arpSweepCaveat)
+			}
 			// A full cap hides whatever came after it (a real gateway behind
 			// a flood of forged ones), so say so without -summary too.
 			if t := truncatedCounts(inv.Truncated); t != "" {
@@ -355,7 +376,7 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 // target, or "" for an ordinary name. WPAD is the prime one: poisoning it
 // yields proxy auto-config and, via authenticated requests, NTLM relay.
 func highValueReason(name string) string {
-	switch strings.ToLower(strings.TrimSuffix(name, ".local")) {
+	switch normalizeName(name) {
 	case "wpad":
 		return "WPAD → NTLM relay"
 	case "isatap":
@@ -384,30 +405,130 @@ type UnseenName struct {
 	// poisoning target (e.g. WPAD), so a JSON consumer gets the same
 	// prioritization the text and Markdown reports show inline.
 	HighValue string `json:"high_value,omitempty"`
+	// AnsweredBy lists the name-poisoning suspects (inv.SuspectedNamePoisoning)
+	// that hold this name as a hostname, by IP (MAC when they have none): the
+	// name is kept here because such a host's answer does not make it known.
+	AnsweredBy []string `json:"answered_by,omitempty"`
+	// AnsweredByMore counts the addresses left out of AnsweredBy, which lists
+	// at most maxAnsweredBy.
+	AnsweredByMore int `json:"answered_by_more,omitempty"`
+}
+
+// maxAnsweredBy caps each AnsweredBy list: forged suspects times forged names
+// sharing a key would otherwise make a report of gigabytes.
+const maxAnsweredBy = 16
+
+// andMore is the text after a capped list that left n entries out.
+func andMore(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" and %d more", n)
 }
 
 // unresolvedNames returns the queried names that no observed host announced,
-// sorted by name, each annotated with the hosts that asked for it.
+// sorted by name, each annotated with the hosts that asked for it. Spellings
+// that normalizeName makes equal ("wpad", "WPAD") are one entry, under the
+// spelling that sorts first, with their queriers merged.
 func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenName {
+	return unresolvedNamesExcluding(hosts, queriers, suspectNamePoisoners(hosts, queriers, nil))
+}
+
+// unresolvedNamesExcluding is unresolvedNames where the hostnames of the
+// name-poisoning suspects do not make a name known: a poisoner answers every
+// query with its own address, so counting those names as announced would hide
+// the candidates (and the WPAD note) exactly when poisoning is happening.
+func unresolvedNamesExcluding(hosts []model.Host, queriers map[string][]string, poisoners []NamePoisoner) []UnseenName {
+	suspect := poisonerSet(poisoners)
 	known := map[string]bool{}
-	for _, h := range hosts {
+	answers := map[string]map[string]bool{} // nameKey → suspects holding it
+	addNames := func(h model.Host, mark func(string)) {
 		for _, n := range h.Hostnames {
-			known[normalizeName(n)] = true
+			n = normalizeName(n)
+			mark(n)
+			// A fully qualified name (a DHCPv6 Client FQDN, "pc1.corp.example")
+			// also announces its host label: a lookup for "PC1" is answered.
+			if label, _, dotted := strings.Cut(n, "."); dotted && label != "" {
+				mark(label)
+			}
 		}
 	}
-	var out []UnseenName
-	for name, qs := range queriers {
-		if known[normalizeName(name)] {
+	for _, h := range hosts {
+		if suspect[[2]string{h.MAC, h.IP}] {
+			who := h.IP
+			if who == "" {
+				who = h.MAC
+			}
+			for _, hn := range h.Hostnames {
+				// Indexed by the detection key, so every spelling that
+				// counted toward the suspicion gets its answered_by.
+				if k := nameKey(hn); k != "" {
+					if answers[k] == nil {
+						answers[k] = map[string]bool{}
+					}
+					answers[k][who] = true
+				}
+			}
 			continue
 		}
-		out = append(out, UnseenName{Name: name, Queriers: qs, HighValue: highValueReason(name)})
+		addNames(h, func(n string) { known[n] = true })
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	var out []UnseenName
+	names := make([]string, 0, len(queriers))
+	for name := range queriers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	at := map[string]int{} // normalized name → index in out
+	merged := map[int]bool{}
+	byKey := map[string][]string{} // nameKey → its suspects, sorted once
+	for _, name := range names {
+		qs := queriers[name]
+		n := normalizeName(name)
+		if known[n] {
+			continue
+		}
+		if i, ok := at[n]; ok {
+			// A copy: the caller's slices stay as they are.
+			if !merged[i] {
+				out[i].Queriers = slices.Clone(out[i].Queriers)
+				merged[i] = true
+			}
+			out[i].Queriers = append(out[i].Queriers, qs...)
+			continue
+		}
+		at[n] = len(out)
+		u := UnseenName{Name: name, Queriers: qs, HighValue: highValueReason(name)}
+		key := nameKey(name)
+		all, ok := byKey[key]
+		if !ok {
+			for who := range answers[key] {
+				all = append(all, who)
+			}
+			sort.Strings(all)
+			byKey[key] = all
+		}
+		u.AnsweredBy = all
+		if len(all) > maxAnsweredBy {
+			u.AnsweredBy, u.AnsweredByMore = all[:maxAnsweredBy:maxAnsweredBy], len(all)-maxAnsweredBy
+		}
+		out = append(out, u)
+	}
+	// Once per entry: sorting at every spelling is quadratic.
+	for i := range merged {
+		slices.Sort(out[i].Queriers)
+		out[i].Queriers = slices.Compact(out[i].Queriers)
+	}
 	return out
 }
 
+// normalizeName lower-cases first, then trims one trailing "." and the ".local"
+// suffix, so "PRINTER.LOCAL", "Printer.local." and "printer" compare equal. It
+// is only for comparison: the output shows one original spelling.
 func normalizeName(n string) string {
-	return strings.ToLower(strings.TrimSuffix(n, ".local"))
+	n = strings.ToLower(n)
+	n = strings.TrimSuffix(n, ".")
+	return strings.TrimSuffix(n, ".local")
 }
 
 // otherIPs returns a host's addresses besides its primary IP, in arrival order.
@@ -444,7 +565,7 @@ func silentHosts(hosts []model.Host, wantedIPs []string) []string {
 }
 
 // WeakAuth is one weak routing-protocol authentication observation: a host
-// whose OSPF/EIGRP/RIP service uses no or cleartext (simple) authentication, so
+// whose OSPF/EIGRP/RIP/RIPng service uses no or cleartext (simple) authentication, so
 // an attacker can inject routes into the segment.
 type WeakAuth struct {
 	IP      string `json:"ip"`
@@ -482,17 +603,17 @@ func weakRoutingAuth(hosts []model.Host) []WeakAuth {
 	return out
 }
 
-// weakRoutingService reports whether svc is an OSPF/EIGRP/RIP service whose
-// authentication is absent ("none") or cleartext ("simple").
+// weakRoutingService reports whether svc is an OSPF/EIGRP/RIP/RIPng service
+// whose authentication is absent ("none") or cleartext ("simple").
 func weakRoutingService(svc string) bool {
 	_, auth, ok := routingService(svc)
 	return ok && (auth == "none" || auth == "simple")
 }
 
 // routingService parses a routing-protocol service label in the exact form
-// the OSPF, EIGRP and RIP parsers build — "ospf-area-<dotted IPv4>/auth-<a>",
-// "eigrp-as-<0..65535>/auth-<a>" or "rip-v<0..255>/auth-<a>", with <a> one of
-// their auth modes — and returns the protocol and the auth mode. Services are
+// the OSPF, EIGRP, RIP and RIPng parsers build — "ospf-area-<dotted IPv4>/auth-<a>",
+// "eigrp-as-<0..65535>/auth-<a>", "rip-v<0..255>/auth-<a>" or "ripng/auth-<a>",
+// with <a> one of their auth modes — and returns the protocol and the auth mode. Services are
 // pooled per host whatever protocol reported them, so any other label (an
 // mDNS, NBT-NS or SSDP service shaped to look similar) yields ok=false and
 // never becomes a routing finding.
@@ -525,6 +646,12 @@ func routingService(svc string) (proto, auth string, ok bool) {
 		}
 		return "rip", auth, true
 	}
+	// RIPng has no version in its label: it carries no authentication, and a
+	// response that reaches an event travelled without IPsec (see RIPng), so
+	// its only label is "ripng/auth-none".
+	if head == "ripng" && auth == "none" {
+		return "ripng", auth, true
+	}
 	return "", "", false
 }
 
@@ -536,7 +663,7 @@ func canonicalUint(s string, bits int) bool {
 }
 
 // weakRoutingProto returns the routing protocol of a weak-auth service
-// (ospf/eigrp/rip).
+// (ospf/eigrp/rip/ripng).
 func weakRoutingProto(svc string) string {
 	if proto, _, ok := routingService(svc); ok {
 		return proto
@@ -664,6 +791,12 @@ func findingsLine(inv Inventory) string {
 	if n := len(inv.SuspectedARPSpoofing); n > 0 {
 		parts = append(parts, plural(n, "ARP-spoofing suspect"))
 	}
+	if n := len(inv.SuspectedNamePoisoning); n > 0 {
+		parts = append(parts, plural(n, "name-poisoning suspect"))
+	}
+	if n := len(inv.SuspectedARPSweeps); n > 0 {
+		parts = append(parts, plural(n, "ARP-sweep suspect"))
+	}
 	if n := len(inv.SilentHosts); n > 0 {
 		parts = append(parts, plural(n, "silent host"))
 	}
@@ -705,19 +838,57 @@ func dashIfEmpty(s string) string {
 	return s
 }
 
+// contestedNamer returns the predicate "may the host with this MAC be named
+// after this IP?". An IP that is not contested is free to name its owner. A
+// contested IP (claimed by several MACs) names nobody except a MAC in the
+// conflict's Expected set (an FHRP virtual MAC or a VRRP cluster node): a
+// host's primary IP is just the first one seen for its MAC, so a spoofer whose
+// first frame claimed the DNS or DHCP server's address would otherwise be
+// printed as that server. The conflict line already lists every claimant.
+func contestedNamer(conflicts []store.IPConflict) func(mac, ip string) bool {
+	if len(conflicts) == 0 {
+		return func(string, string) bool { return true }
+	}
+	allowed := make(map[string]map[string]bool, len(conflicts))
+	for _, c := range conflicts {
+		set := allowed[c.IP]
+		if set == nil {
+			set = map[string]bool{}
+			allowed[c.IP] = set
+		}
+		for _, e := range expectedMACs(c) {
+			set[strings.ToLower(e)] = true
+		}
+	}
+	return func(mac, ip string) bool {
+		set, contested := allowed[ip]
+		return !contested || set[strings.ToLower(mac)]
+	}
+}
+
 // annotateIPs renders each infrastructure IP, appending the identity of the
 // host that owns it (hostname and/or OS) when one announced itself — so a
 // gateway or DNS server that is also a discovered host is shown as such. The
 // hostname and the OS come from the wire, so they pass through name and osFmt
-// (hostLabel/tagValue for text, mdText for Markdown).
+// (hostLabel/listValue for text, mdText for Markdown).
 //
 // A host suspected of ARP-spoofing a gateway (inv.SuspectedARPSpoofing) never
 // names a gateway IP it claims, whether primary or secondary: the IP is shown
 // bare, so the report does not credit the impersonator with the gateway role.
+//
+// The same holds for every IP in inv.Conflicts that it annotates, infrastructure
+// or not (the priority targets pass servers and domain controllers too): while
+// several MACs claim an address its owner is ambiguous, and a host's primary IP
+// is only the first one seen for its MAC. Such an IP names a host only when that
+// host's MAC is Expected in the conflict (an FHRP virtual MAC or a VRRP cluster
+// node); otherwise it is shown bare and the conflict line lists the claimants.
 func annotateIPs(ips []string, inv Inventory, name, osFmt func(string) string) []string {
 	hosts := inv.Hosts
 	barred := suspectGateways(inv)
-	names := func(h model.Host, ip string) bool { return !barred[h.MAC][ip] }
+	mayName := contestedNamer(inv.Conflicts)
+	names := func(h model.Host, ip string) bool {
+		return !barred[h.MAC][ip] && mayName(h.MAC, ip)
+	}
 	byIP := make(map[string]model.Host, len(hosts))
 	for _, h := range hosts {
 		if names(h, h.IP) {
@@ -773,11 +944,17 @@ func sortNumeric(vals []string) []string {
 // domain controllers first, then gateways, DHCP and DNS servers, then other
 // network devices and servers, routers with weak routing auth and switch ports
 // negotiating DTP trunks. Each IP appears once, carrying every reason it
-// is interesting plus its host identity when known. The lines are Markdown:
-// the hostname and OS are escaped with mdText.
+// is interesting plus its host identity when known. Management IPs advertised
+// by a phone are labelled "phone management IP" and listed after the other
+// management IPs.
+// The lines are Markdown: the hostname and OS are escaped with mdText.
 func priorityTargets(inv Inventory) []string {
 	reasons := map[string][]string{}
 	var order []string
+	// An entry is keyed by its IP; a host without one (a switch seen only
+	// through STP/DTP/CDP/LLDP) by its MAC, under a key no IP can equal. Such
+	// an entry is never merged into an IP entry (a management IP, say).
+	const macKey = "mac:"
 	add := func(ip, why string) {
 		if ip == "" {
 			return
@@ -792,10 +969,34 @@ func priorityTargets(inv Inventory) []string {
 		}
 		reasons[ip] = append(reasons[ip], why)
 	}
+	addHost := func(ip, mac, why string) {
+		if ip == "" && mac != "" {
+			ip = macKey + mac
+		}
+		add(ip, why)
+	}
+
+	// Nothing about a suspect host is hung on a gateway IP it answers for:
+	// listed gives the key to use instead, its own address or "" (its MAC).
+	barred := suspectGateways(inv)
+	var own, ownName map[string]string // by MAC, built once
+	if len(barred) > 0 {
+		own, ownName = ownAddresses(inv, barred)
+	}
+	byMAC := map[string]string{} // suspect listed by MAC → its first hostname
+	listed := func(ip, mac string) string {
+		if !barred[mac][ip] {
+			return ip
+		}
+		if own[mac] == "" {
+			byMAC[mac] = ownName[mac]
+		}
+		return own[mac]
+	}
 
 	for _, h := range inv.Hosts {
 		if h.Role == "dc" {
-			add(h.IP, "domain controller")
+			addHost(listed(h.IP, h.MAC), h.MAC, "domain controller")
 		}
 	}
 	for _, ip := range inv.Gateways {
@@ -807,24 +1008,31 @@ func priorityTargets(inv Inventory) []string {
 	for _, ip := range inv.DNSServers {
 		add(ip, "DNS server")
 	}
-	// A suspect's own role is not hung on the gateway IP it answers for.
-	barred := suspectGateways(inv)
 	for _, h := range inv.Hosts {
-		if barred[h.MAC][h.IP] {
-			continue
-		}
 		switch h.Role {
 		case "network-device", "wifi-ap":
-			add(h.IP, "network device")
+			addHost(listed(h.IP, h.MAC), h.MAC, "network device")
 		case "server":
-			add(h.IP, "server")
+			addHost(listed(h.IP, h.MAC), h.MAC, "server")
 		}
 	}
 	// A device's advertised management address (CDP/LLDP) is where it is
 	// administered from: as valuable as the device itself, and no longer a
 	// host's own IP (the frame came from a port MAC), so listed explicitly.
+	// A phone's management address is labelled apart and listed after the
+	// other management IPs; it is never hidden.
+	var phoneMgmt []MgmtAddr
+	mayName := contestedNamer(inv.Conflicts)
+	names := func(mac, ip string) bool { return !barred[mac][ip] && mayName(mac, ip) }
 	for _, m := range inv.MgmtIPs {
-		add(m.IP, "management IP")
+		if mgmtReason(m, inv.Hosts, names) == mgmtReasonPhone {
+			phoneMgmt = append(phoneMgmt, m)
+			continue
+		}
+		add(m.IP, mgmtReasonPlain)
+	}
+	for _, m := range phoneMgmt {
+		add(m.IP, mgmtReasonPhone)
 	}
 	for _, a := range inv.WeakRoutingAuth {
 		add(a.IP, "weak routing auth ("+weakRoutingProto(a.Service)+")")
@@ -832,9 +1040,9 @@ func priorityTargets(inv Inventory) []string {
 	for _, d := range inv.DTPNegotiable {
 		// A port already trunking does not negotiate: say so instead of its mode.
 		if strings.HasSuffix(d.Service, "/trunk") {
-			add(d.IP, "dtp trunk (VLAN hopping)")
+			addHost(d.IP, d.MAC, "dtp trunk (VLAN hopping)")
 		} else {
-			add(d.IP, "dtp "+dtpMode(d.Service)+" (VLAN hopping)")
+			addHost(d.IP, d.MAC, "dtp "+dtpMode(d.Service)+" (VLAN hopping)")
 		}
 	}
 	// A contested IP (claimed by more than one MAC) is a high-signal finding —
@@ -850,41 +1058,172 @@ func priorityTargets(inv Inventory) []string {
 		}
 	}
 
+	// A name-poisoning suspect is a candidate for a poisoning/relay setup,
+	// whatever else it is; the caveat travels with the reason.
+	for _, p := range inv.SuspectedNamePoisoning {
+		addHost(listed(p.IP, p.MAC), p.MAC, "name-poisoning suspect (a server with several aliases looks the same)")
+	}
+	for _, s := range inv.SuspectedARPSweeps {
+		addHost(listed(s.IP, s.MAC), s.MAC, "ARP-sweep suspect (a gateway or monitoring server looks the same)")
+	}
+
+	// One annotateIPs call over the IP entries: its index and suspectGateways
+	// are built once, and each output depends only on its own input IP. The
+	// MAC-keyed entries are rendered outside it.
+	ips := make([]string, 0, len(order))
+	for _, k := range order {
+		if !strings.HasPrefix(k, macKey) {
+			ips = append(ips, k)
+		}
+	}
+	annotated := annotateIPs(ips, inv, mdText, mdText)
+	ipless := map[string]string{} // MAC → first hostname of its IP-less host
+	for _, h := range inv.Hosts {
+		if h.IP == "" && h.MAC != "" && len(h.Hostnames) > 0 {
+			if _, ok := ipless[h.MAC]; !ok {
+				ipless[h.MAC] = h.Hostnames[0]
+			}
+		}
+	}
 	out := make([]string, 0, len(order))
-	for _, ip := range order {
-		out = append(out, annotateIPs([]string{ip}, inv, mdText, mdText)[0]+" — "+strings.Join(reasons[ip], ", "))
+	next := 0
+	for _, k := range order {
+		who := ""
+		if mac, ok := strings.CutPrefix(k, macKey); ok {
+			who = mdCode(mac)
+			n, suspect := byMAC[mac]
+			if !suspect { // a suspect has addresses, only none to list it by
+				who += " (no IP)"
+				n = ipless[mac]
+			}
+			if n != "" {
+				who += " " + mdText(n)
+			}
+		} else {
+			who = annotated[next]
+			next++
+		}
+		out = append(out, who+" — "+strings.Join(reasons[k], ", "))
 	}
 	return out
 }
 
-// sortRoutes orders advertised route prefixes numerically by address, then by
-// mask length, so 10.20.0.0/16 precedes 10.30.5.0/24 and 172.16.0.0/12. The
-// input is not mutated.
-func sortRoutes(routes []string) []string {
-	out := append([]string(nil), routes...)
-	sort.Slice(out, func(i, j int) bool {
-		ai, am := routeKey(out[i])
-		bi, bm := routeKey(out[j])
-		if ai != bi {
-			return ai < bi
+// ownAddresses returns, by MAC, the address each ARP-spoofing suspect is
+// listed under instead of a gateway IP (its first one that no other host
+// holds, that is no gateway, DNS, DHCP or management address and that is in no
+// conflict; none if it has no such address) and its first hostname. One pass
+// over the hosts builds what every suspect is compared with: forged suspects
+// can be many.
+func ownAddresses(inv Inventory, barred map[string]map[string]bool) (own, name map[string]string) {
+	taken := map[string]bool{}
+	for _, list := range [][]string{inv.Gateways, inv.DNSServers, inv.DHCPServers} {
+		for _, ip := range list {
+			taken[ip] = true
 		}
-		return am < bm
+	}
+	for _, m := range inv.MgmtIPs {
+		taken[m.IP] = true
+	}
+	for _, c := range inv.Conflicts {
+		taken[c.IP] = true
+	}
+	holders := map[string]int{} // IP → hosts holding it
+	last := map[string]int{}    // IP → the last host counted for it
+	for i, h := range inv.Hosts {
+		count := func(ip string) {
+			if last[ip] != i+1 {
+				last[ip] = i + 1
+				holders[ip]++
+			}
+		}
+		count(h.IP)
+		for _, ip := range h.IPs {
+			count(ip)
+		}
+	}
+	own, name = map[string]string{}, map[string]string{}
+	for _, h := range inv.Hosts {
+		if barred[h.MAC] == nil {
+			continue
+		}
+		if len(h.Hostnames) > 0 {
+			name[h.MAC] = h.Hostnames[0]
+		}
+		for _, ip := range append([]string{h.IP}, otherIPs(h)...) {
+			if ip != "" && !taken[ip] && holders[ip] == 1 {
+				own[h.MAC] = ip
+				break
+			}
+		}
+	}
+	return own, name
+}
+
+const (
+	mgmtReasonPlain = "management IP"
+	mgmtReasonPhone = "phone management IP"
+)
+
+// mgmtReason labels a management address for the priority targets. It is the
+// phone label only when at least one host matches the address (by advertised
+// device name among its hostnames, or by IP) and every match is a phone; any
+// other case, including no match or a name shared with a non-phone, is plain.
+// An address match ignores a host the contested-IP and ARP-spoofing rules would
+// not let name that IP (as annotateIPs), so a spoofer cannot demote it. The
+// device name may be several names merged as "a, b" (CDP plus LLDP). names is
+// that rule; it is asked last, as every management address meets every host.
+func mgmtReason(m MgmtAddr, hosts []model.Host, names func(mac, ip string) bool) string {
+	matched := false
+	for _, h := range hosts {
+		if !hostMatchesMgmt(h, m, names) {
+			continue
+		}
+		if h.Role != "phone" {
+			return mgmtReasonPlain
+		}
+		matched = true
+	}
+	if matched {
+		return mgmtReasonPhone
+	}
+	return mgmtReasonPlain
+}
+
+func hostMatchesMgmt(h model.Host, m MgmtAddr, names func(mac, ip string) bool) bool {
+	if m.Device != "" {
+		for _, dev := range strings.Split(m.Device, ", ") {
+			for _, n := range h.Hostnames {
+				if strings.EqualFold(n, dev) {
+					return true
+				}
+			}
+		}
+	}
+	return m.IP != "" && (h.IP == m.IP || slices.Contains(h.IPs, m.IP)) && names(h.MAC, m.IP)
+}
+
+// sortRoutes orders advertised route prefixes (RIP IPv4, RIPng IPv6) numerically
+// by address, then by mask length, so 10.20.0.0/16 precedes 10.30.5.0/24 and
+// 172.16.0.0/12, and IPv4 precedes IPv6. The input is not mutated.
+func sortRoutes(routes []string) []string { return sortPrefixes(routes) }
+
+// sortPrefixes orders CIDR prefixes (the IPv6 ones from NDP, and the routes of
+// RIP and RIPng, IPv4 before IPv6) by address, then by mask length. A value
+// that is not a prefix goes last, in text order. The input is not mutated.
+func sortPrefixes(prefixes []string) []string {
+	out := append([]string(nil), prefixes...)
+	sort.SliceStable(out, func(i, j int) bool {
+		pi, erri := netip.ParsePrefix(out[i])
+		pj, errj := netip.ParsePrefix(out[j])
+		switch {
+		case erri != nil || errj != nil:
+			return erri == nil && errj != nil
+		case pi.Addr() != pj.Addr():
+			return pi.Addr().Less(pj.Addr())
+		}
+		return pi.Bits() < pj.Bits()
 	})
 	return out
-}
-
-// routeKey returns the numeric address and prefix length of a route string.
-func routeKey(prefix string) (uint32, int) {
-	ip, plen := prefix, 0
-	if slash := strings.LastIndexByte(prefix, '/'); slash >= 0 {
-		ip = prefix[:slash]
-		plen, _ = strconv.Atoi(prefix[slash+1:])
-	}
-	var addr uint32
-	if v4 := net.ParseIP(ip).To4(); v4 != nil {
-		addr = binary.BigEndian.Uint32(v4)
-	}
-	return addr, plen
 }
 
 // factValues returns the values of the facts of a given kind, in input order
@@ -1046,7 +1385,8 @@ func joinCounts(m map[string]int) string {
 	sort.Strings(keys)
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf("%s=%d", k, m[k]))
+		// hostLabel also quotes spaces, which separate the entries here.
+		parts = append(parts, fmt.Sprintf("%s=%d", hostLabel(k), m[k]))
 	}
 	return strings.Join(parts, " ")
 }
@@ -1067,6 +1407,9 @@ func group(w io.Writer, title string, hs []model.Host) {
 	labels := make([]string, 0, len(hs))
 	for _, h := range hs {
 		l := h.IP
+		if l == "" {
+			l = h.MAC // an IP-less device (seen only through STP/DTP/CDP/LLDP)
+		}
 		if len(h.Hostnames) > 0 {
 			l += " " + hostLabel(h.Hostnames[0])
 		}
@@ -1082,18 +1425,21 @@ func group(w io.Writer, title string, hs []model.Host) {
 // (JSON) report: the host graph plus the network-wide intel that the text
 // summary surfaces — infrastructure, queried-but-unseen names and IP conflicts.
 type Inventory struct {
-	Meta            *Meta              `json:"meta,omitempty"`
-	Hosts           []model.Host       `json:"hosts"`
-	Gateways        []string           `json:"gateways,omitempty"`
-	DNSServers      []string           `json:"dns_servers,omitempty"`
-	DHCPServers     []string           `json:"dhcp_servers,omitempty"`
-	Domains         []string           `json:"domains,omitempty"`
-	VLANs           []string           `json:"vlans,omitempty"`
-	VTPVLANs        []string           `json:"vtp_vlans,omitempty"`
-	VTPDomains      []string           `json:"vtp_domains,omitempty"`
-	STPRoots        []string           `json:"stp_roots,omitempty"`
-	MgmtIPs         []MgmtAddr         `json:"mgmt_ips,omitempty"`
-	Routes          []string           `json:"routes,omitempty"`
+	Meta        *Meta        `json:"meta,omitempty"`
+	Hosts       []model.Host `json:"hosts"`
+	Gateways    []string     `json:"gateways,omitempty"`
+	DNSServers  []string     `json:"dns_servers,omitempty"`
+	DHCPServers []string     `json:"dhcp_servers,omitempty"`
+	Domains     []string     `json:"domains,omitempty"`
+	VLANs       []string     `json:"vlans,omitempty"`
+	VTPVLANs    []string     `json:"vtp_vlans,omitempty"`
+	VTPDomains  []string     `json:"vtp_domains,omitempty"`
+	STPRoots    []string     `json:"stp_roots,omitempty"`
+	MgmtIPs     []MgmtAddr   `json:"mgmt_ips,omitempty"`
+	Routes      []string     `json:"routes,omitempty"`
+	// IPv6Prefixes are the on-link prefixes Router Advertisements announced
+	// (NDP, when the ROE enables ipv6_link_local), sorted by address.
+	IPv6Prefixes    []string           `json:"ipv6_prefixes,omitempty"`
 	QueriedUnseen   []UnseenName       `json:"queried_unseen,omitempty"`
 	SilentHosts     []string           `json:"silent_hosts,omitempty"`
 	Conflicts       []store.IPConflict `json:"conflicts,omitempty"`
@@ -1104,11 +1450,23 @@ type Inventory struct {
 	// gateway after them. A heuristic with known false positives (proxy ARP,
 	// multi-address routers), not a verdict.
 	SuspectedARPSpoofing []ARPSuspect `json:"suspected_arp_spoofing,omitempty"`
+	// SuspectedNamePoisoning lists the hosts holding several names that other
+	// hosts queried for (see suspectNamePoisoners): their hostnames do not
+	// count as announced, so those names stay in QueriedUnseen. A heuristic
+	// with a known false positive (a server with several aliases), not a verdict.
+	SuspectedNamePoisoning []NamePoisoner `json:"suspected_name_poisoning,omitempty"`
+	// SuspectedARPSweeps lists the requesters that ARP-requested many addresses
+	// in a short time (see ApplyARPSweeps). A heuristic, not a verdict.
+	SuspectedARPSweeps []ARPSweep `json:"suspected_arp_sweeps,omitempty"`
 	// Truncated counts, per store cap ("facts:gateway", "host-names", …), the
 	// new elements dropped because the cap was full (store.Store.Truncated):
 	// the oldest values were kept, so the inventory may miss later ones (a
 	// flood of forged gateways can hide the real one). Absent when nothing was
-	// dropped.
+	// dropped. "hosts" counts the new hosts refused at store.MaxHosts and
+	// "ip-macs" the new MACs of an IP not recorded at store.MaxMACsPerIP, and
+	// "conflict-ips" the new IPs not tracked for conflicts at store.MaxConflictIPs.
+	// "observations" counts the rows of the observation log dropped at
+	// store.MaxObservations (only the SQLite store reports it).
 	Truncated map[string]int `json:"truncated,omitempty"`
 	// OutOfScope counts, per field ("source", "gateway", "hostname",
 	// "summary", …), the removals the sensor's ROE filter made during this
@@ -1127,6 +1485,10 @@ type Meta struct {
 	Engagement string    `json:"engagement,omitempty"`
 	Operator   string    `json:"operator,omitempty"`
 	Generated  time.Time `json:"generated_at,omitempty"`
+	// IPv6LinkLocal is the ROE's ipv6_link_local: whether IPv6 link-local
+	// addresses were in scope (and the NDP parser ran). Always written, true
+	// or false, so a report shows the scope it was produced under.
+	IPv6LinkLocal bool `json:"ipv6_link_local"`
 }
 
 // BuildInventory assembles an Inventory from a store snapshot. queriers maps
@@ -1153,6 +1515,10 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 	// gateway may be missing from them, so nothing is downgraded.
 	infraTruncated := trunc["facts:gateway"] > 0 || trunc["facts:dns"] > 0 ||
 		trunc["facts:dhcp-server"] > 0 || trunc["facts:mgmt-ip"] > 0 || trunc["vrrp-pairs"] > 0
+	// A conflict whose IP hit the MAC cap lists only the first MACs seen, and one
+	// past the IP cap may be missing altogether: windows are incomplete, so
+	// nothing is called a reuse over time (fail-closed, for every conflict).
+	infraTruncated = infraTruncated || trunc["ip-macs"] > 0 || trunc["conflict-ips"] > 0
 	out := make([]store.IPConflict, 0, len(conflicts))
 	for _, c := range conflicts {
 		cc := c
@@ -1165,6 +1531,12 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		out = append(out, cc)
 	}
 	gateways := sortIPs(factValues(facts, "gateway"))
+	arp := suspectARPSpoofing(hosts, gateways, out)
+	arpMACs := make(map[string]bool, len(arp))
+	for _, s := range arp {
+		arpMACs[s.MAC] = true
+	}
+	poisoners := suspectNamePoisoners(hosts, queriers, arpMACs)
 	return Inventory{
 		Hosts:           hosts,
 		Gateways:        gateways,
@@ -1177,14 +1549,16 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		STPRoots:        factValues(facts, "stp-root"),
 		MgmtIPs:         mgmtAddrs(factValues(facts, "mgmt-ip")),
 		Routes:          sortRoutes(factValues(facts, "route")),
-		QueriedUnseen:   unresolvedNames(hosts, queriers),
+		IPv6Prefixes:    sortPrefixes(factValues(facts, "ipv6-prefix")),
+		QueriedUnseen:   unresolvedNamesExcluding(hosts, queriers, poisoners),
 		SilentHosts:     sortIPs(silentHosts(hosts, wantedIPs)),
 		Conflicts:       out,
 		WeakRoutingAuth: weakRoutingAuth(hosts),
 		DTPNegotiable:   dtpNegotiable(hosts),
 		Truncated:       trunc,
 
-		SuspectedARPSpoofing: suspectARPSpoofing(hosts, gateways, out),
+		SuspectedARPSpoofing:   arp,
+		SuspectedNamePoisoning: poisoners,
 	}
 }
 
@@ -1330,9 +1704,10 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
 
 	p("# Passive network inventory\n\n")
-	if m := inv.Meta; m != nil && (m.Engagement != "" || m.Operator != "" || m.Tool != "" || !m.Generated.IsZero()) {
-		p("_%s · engagement %s · operator %s · generated %s_\n\n",
-			dashIfEmpty(mdText(m.Tool)), dashIfEmpty(mdText(m.Engagement)), dashIfEmpty(mdText(m.Operator)), m.Generated.UTC().Format(time.RFC3339))
+	if m := inv.Meta; m != nil && (m.Engagement != "" || m.Operator != "" || m.Tool != "" || !m.Generated.IsZero() || m.IPv6LinkLocal) {
+		p("_%s · engagement %s · operator %s · generated %s · IPv6 link-local in scope: %s_\n\n",
+			dashIfEmpty(mdText(m.Tool)), dashIfEmpty(mdText(m.Engagement)), dashIfEmpty(mdText(m.Operator)), m.Generated.UTC().Format(time.RFC3339),
+			yesNo(m.IPv6LinkLocal))
 	}
 	p("%d host(s) observed, without transmitting.\n", len(inv.Hosts))
 	if from, to, ok := captureWindow(inv.Hosts); ok {
@@ -1373,7 +1748,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 	p("\n")
 
 	// Infrastructure the segment leaked passively (DHCP), reported up front.
-	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.MgmtIPs) > 0 || len(inv.Routes) > 0 {
+	if len(inv.Gateways) > 0 || len(inv.DNSServers) > 0 || len(inv.DHCPServers) > 0 || len(inv.Domains) > 0 || len(inv.VLANs) > 0 || len(inv.VTPVLANs) > 0 || len(inv.VTPDomains) > 0 || len(inv.STPRoots) > 0 || len(inv.MgmtIPs) > 0 || len(inv.Routes) > 0 || len(inv.IPv6Prefixes) > 0 {
 		p("## Infrastructure\n\n")
 		mdList(w, "Gateways", annotateIPs(inv.Gateways, inv, mdText, mdText))
 		mdList(w, "DNS servers", annotateIPs(inv.DNSServers, inv, mdText, mdText))
@@ -1404,6 +1779,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 			mdList(w, "Management IPs (CDP/LLDP)", labels)
 		}
 		mdList(w, "Advertised routes", mdTexts(inv.Routes))
+		mdList(w, "Advertised IPv6 prefixes (NDP)", mdTexts(inv.IPv6Prefixes))
 		p("\n")
 	}
 
@@ -1435,11 +1811,27 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("\n")
 	}
 
+	if len(inv.SuspectedNamePoisoning) > 0 {
+		p("## Suspected name poisoning (LLMNR/NBT-NS/mDNS)\n\n")
+		for _, sp := range inv.SuspectedNamePoisoning {
+			p("- %s (%s)\n", namePoisonerNote(sp, mdCode), mdText(namePoisonerCaveat))
+		}
+		p("\n")
+	}
+
+	if len(inv.SuspectedARPSweeps) > 0 {
+		p("## Suspected ARP sweep (scanning)\n\n")
+		for _, s := range inv.SuspectedARPSweeps {
+			p("- %s (%s)\n", arpSweepNote(s, inv.Truncated[arpRequestsCap] > 0, mdCode), mdText(arpSweepCaveat))
+		}
+		p("\n")
+	}
+
 	// Routing protocols with no or cleartext authentication: an attacker can
 	// inject routes into the segment, so these belong next to the conflicts.
 	if len(inv.WeakRoutingAuth) > 0 {
 		p("## Weak routing authentication\n\n")
-		p("Routers whose OSPF/EIGRP/RIP authentication is absent or cleartext\n")
+		p("Routers whose OSPF/EIGRP/RIP/RIPng authentication is absent or cleartext\n")
 		p("(`none`/`simple`), so an attacker can inject routes into the segment:\n\n")
 		for _, a := range inv.WeakRoutingAuth {
 			p("- %s %s\n", mdCode(a.IP), mdCode(a.Service))
@@ -1464,11 +1856,14 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("Names hosts looked up over LLMNR/NBT-NS/mDNS that never announced. Where\n")
 		p("a querier is known, it is a concrete Responder / spoofing target:\n\n")
 		for _, u := range inv.QueriedUnseen {
+			line := mdCode(u.Name) + highValueNote(u.Name)
 			if len(u.Queriers) > 0 {
-				p("- %s%s — asked by %s\n", mdCode(u.Name), highValueNote(u.Name), mdJoin(u.Queriers))
-			} else {
-				p("- %s%s\n", mdCode(u.Name), highValueNote(u.Name))
+				line += " — asked by " + mdJoin(u.Queriers)
 			}
+			if len(u.AnsweredBy) > 0 {
+				line += " — answered by name-poisoning suspect " + mdJoin(u.AnsweredBy) + andMore(u.AnsweredByMore)
+			}
+			p("- %s\n", line)
 		}
 		p("\n")
 	}
@@ -1617,12 +2012,12 @@ func CSV(w io.Writer, hosts []model.Host) error {
 	}
 	for _, h := range hosts {
 		row := []string{
-			h.IP, h.MAC, strings.Join(h.Hostnames, "|"), h.OS,
-			fmt.Sprintf("%.2f", h.OSConfidence), strings.Join(h.OSSignals, "|"),
+			h.IP, h.MAC, csvList(h.Hostnames), h.OS,
+			fmt.Sprintf("%.2f", h.OSConfidence), csvList(h.OSSignals),
 			h.Device, h.Vendor, h.Domain, h.Role,
-			strings.Join(h.Services, "|"), strings.Join(h.Sources, "|"),
+			csvList(h.Services), csvList(h.Sources),
 			h.FirstSeen.Format(time.RFC3339), h.LastSeen.Format(time.RFC3339),
-			strings.Join(h.IPs, "|"),
+			csvList(h.IPs),
 		}
 		for i, f := range row {
 			row[i] = csvSafe(f)
@@ -1633,6 +2028,23 @@ func CSV(w io.Writer, hosts []model.Host) error {
 	}
 	cw.Flush()
 	return cw.Error()
+}
+
+// csvListEscaper escapes the list separator and its own escape character.
+var csvListEscaper = strings.NewReplacer(`\`, `\\`, `|`, `\|`)
+
+// csvList joins the elements of a list-valued column with "|". Each element is
+// first made formula-safe on its own (csvSafe only looks at the start of the
+// cell) and then has "\" and "|" escaped as "\\" and "\|", so a value that
+// contains the separator cannot read as two elements. The per-element formula
+// protection holds only for a consumer that splits on unescaped "|"; splitting
+// on every "|" is not safe for untrusted data.
+func csvList(vals []string) string {
+	esc := make([]string, len(vals))
+	for i, v := range vals {
+		esc[i] = csvListEscaper.Replace(csvSafe(v))
+	}
+	return strings.Join(esc, "|")
 }
 
 // csvSafe neutralizes spreadsheet formula injection: hostnames, vendor classes
@@ -1657,4 +2069,12 @@ func csvSafe(s string) string {
 		return "'" + s
 	}
 	return s
+}
+
+// yesNo renders a boolean for a human reader.
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
 }

@@ -27,7 +27,6 @@ var ouiVendors = map[string]string{
 	"F0:18:98": "Apple",
 	"00:1A:A0": "Dell",
 	"00:14:22": "Dell",
-	"00:0F:FE": "Intel",
 	// Cisco's original and most recognizable OUI; HSRP virtual MACs
 	// (00:00:0c:07:ac:XX) are built on it, so it also tags the virtual gateway.
 	"00:00:0C": "Cisco",
@@ -41,7 +40,10 @@ func Vendor(mac string) string {
 	if len(mac) < 8 {
 		return ""
 	}
-	return ouiVendors[strings.ToUpper(mac[:8])]
+	if v, ok := ouiVendors[strings.ToUpper(mac[:8])]; ok {
+		return v // a curated label always wins over the optional OUI file
+	}
+	return extendedVendor(mac)
 }
 
 // LocallyAdministered is the vendor label recorded for a host whose MAC has no

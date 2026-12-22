@@ -12,11 +12,14 @@
 package activescan
 
 import (
+	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/rand"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/google/gopacket"
@@ -42,6 +45,10 @@ var ErrBadSource = errors.New("activescan: invalid source address (need a 6-byte
 // (stopped). Test for it with errors.Is.
 var ErrROEExpired = errors.New("activescan: ROE expired")
 
+// errAuditFailed stops a sweep whose auditor reports a lost trail; the
+// auditor's own error (from the SweepStop that follows) is joined to it.
+var errAuditFailed = errors.New("activescan: audit log failed, sweep stopped")
+
 // CheckSource reports ErrBadSource unless mac is a 6-byte MAC and ip an IPv4
 // address — what an ARP request needs as its sender. Callers can run it
 // before announcing a sweep so a bad interface (a tun device with no MAC, an
@@ -61,57 +68,117 @@ type Sender interface {
 	Close() error
 }
 
-// Auditor records the sweep in the engagement's audit trail.
+// Auditor records the sweep in the engagement's audit trail. Both methods
+// report a failure to write the trail, so the sweep can fail closed: without
+// an audit record it must not send a probe.
 type Auditor interface {
-	SweepStart(engagement string, targets int)
-	SweepStop(sent int)
+	SweepStart(engagement string, targets int) error
+	SweepStop(sent int) error
 }
 
 // Options parameterizes a sweep. SrcMAC/SrcIP are the probing interface's own
 // address (used as the ARP sender fields); Delay paces the probes; MaxTargets
-// caps how many are sent.
+// caps how many are sent; no probe goes out from Deadline on (zero: none).
 type Options struct {
 	SrcMAC     net.HardwareAddr
 	SrcIP      net.IP
 	Delay      time.Duration
 	MaxTargets int
+	Deadline   time.Time
 }
 
-// maxEnumerate bounds how many in-scope hosts are materialized before sampling,
-// so an implausibly large scope cannot exhaust memory. Realistic engagement
-// scopes (a handful of /24s, or a /16) are far below it.
+// maxEnumerate is the ceiling on the targets of one sweep, whatever the cap, so
+// an implausibly large one over a large scope cannot exhaust memory.
 const maxEnumerate = 1 << 20
 
 // Targets returns up to max usable IPv4 host addresses to probe inside the
-// ROE's in-scope CIDRs, de-duplicated. The network and broadcast addresses of
-// each block (for masks shorter than /31) are skipped, and IPv6 CIDRs are
-// ignored because ARP is IPv4-only; an IPv4-mapped block
-// ("::ffff:10.0.0.0/120") is swept as its IPv4 equivalent. When the scope has more usable hosts than
-// max, the targets are sampled evenly across the whole range rather than taken
-// from its bottom, so a capped sweep still covers the full segment instead of
-// only its lowest addresses. The selection is deterministic, so an
-// -active-dry-run preview lists the same addresses the sweep will probe.
+// ROE's in-scope CIDRs, never more than maxEnumerate, each one once. The
+// network and broadcast addresses of each block (for masks shorter than /31)
+// are skipped, and IPv6 CIDRs are ignored because ARP is IPv4-only; an
+// IPv4-mapped block ("::ffff:10.0.0.0/120") is swept as its IPv4 equivalent.
+//
+// When the hosts do not fit under the cap, it is shared equally among the
+// networks: one smaller than its share is covered whole and what it leaves goes
+// to the others, and inside a network the sample is evenly spread rather than
+// taken from its bottom. An address several CIDRs hold belongs to the most
+// specific one. With fewer targets than networks, some get none (see
+// Unprobed). The selection is deterministic, so an -active-dry-run preview
+// lists the same addresses the sweep will probe.
 func Targets(r *roe.ROE, max int) []net.IP {
-	if max <= 0 {
-		max = DefaultMaxTargets
+	nets := networks(r)
+	sizes := make([]uint64, len(nets))
+	bySize := make([]int, len(nets))
+	for k, spans := range nets {
+		bySize[k] = k
+		for _, s := range spans {
+			sizes[k] += s.hi - s.lo
+		}
 	}
-	all := inScopeHosts(r)
-	if len(all) <= max {
-		return all
+	// Smallest first: what a network cannot use is still there to be divided
+	// among the larger ones.
+	slices.SortStableFunc(bySize, func(a, b int) int { return cmp.Compare(sizes[a], sizes[b]) })
+	quota := make([]uint64, len(nets))
+	left := uint64(ceiling(max))
+	for i, k := range bySize {
+		quota[k] = min(sizes[k], left/uint64(len(nets)-i))
+		left -= quota[k]
 	}
-	out := make([]net.IP, 0, max)
-	for i := 0; i < max; i++ {
-		out = append(out, all[i*len(all)/max])
+	var out []net.IP
+	for k, spans := range nets {
+		j, before := 0, uint64(0) // the span reached and the addresses ahead of it
+		for i := range quota[k] {
+			// At most 2^20 * 2^32: no overflow, on 32-bit builds either.
+			at := i * sizes[k] / quota[k]
+			for at-before >= spans[j].hi-spans[j].lo {
+				before += spans[j].hi - spans[j].lo
+				j++
+			}
+			out = append(out, binary.BigEndian.AppendUint32(nil, uint32(spans[j].lo+at-before)))
+		}
 	}
 	return out
 }
 
-// inScopeHosts enumerates every usable IPv4 host address in the ROE's in-scope
-// CIDRs, de-duplicated, skipping each block's network and broadcast (for masks
-// shorter than /31). Enumeration stops at maxEnumerate.
-func inScopeHosts(r *roe.ROE) []net.IP {
-	seen := map[string]bool{}
-	var out []net.IP
+// Unprobed returns how many different in-scope IPv4 networks hold none of
+// Targets(r, max), which happens only when there are more networks than the cap.
+func Unprobed(r *roe.ROE, max int) int {
+	var at []uint64
+	for _, ip := range Targets(r, max) {
+		at = append(at, uint64(binary.BigEndian.Uint32(ip)))
+	}
+	slices.Sort(at)
+	missed := map[span]bool{}
+	usable, _ := usableSpans(r)
+	for _, s := range usable {
+		if i, _ := slices.BinarySearch(at, s.lo); i == len(at) || at[i] >= s.hi {
+			missed[s] = true
+		}
+	}
+	return len(missed)
+}
+
+// ceiling is the number of targets the cap max really allows.
+func ceiling(max int) int {
+	if max <= 0 {
+		max = DefaultMaxTargets
+	}
+	return min(max, maxEnumerate)
+}
+
+// Without removes own, the sensor's address, from targets: it is never probed,
+// so it must not be counted. It works on the capped list, so no other address
+// takes its place.
+func Without(targets []net.IP, own net.IP) []net.IP {
+	return slices.DeleteFunc(targets, own.Equal)
+}
+
+// span is the IPv4 addresses from lo up to, but not including, hi.
+type span struct{ lo, hi uint64 }
+
+// usableSpans returns the usable addresses of each in-scope IPv4 CIDR in ROE
+// order (network and broadcast skipped for masks shorter than /31), and its
+// prefix length.
+func usableSpans(r *roe.ROE) (usable []span, ones []int) {
 	for _, cidr := range r.InScopeCIDRs {
 		ip, n, err := net.ParseCIDR(cidr)
 		if err != nil || ip.To4() == nil {
@@ -129,22 +196,50 @@ func inScopeHosts(r *roe.ROE) []net.IP {
 			}
 			n = &net.IPNet{IP: v4, Mask: n.Mask[12:]}
 		}
-		ones, bits := n.Mask.Size()
-		skipEnds := bits-ones >= 2 // /31 and /32 have no network/broadcast to skip
-		network := n.IP.Mask(n.Mask).To4()
-		for cur := cloneIP(network); n.Contains(cur); incIP(cur) {
-			if skipEnds && (cur.Equal(network) || isBroadcast(cur, n)) {
-				continue
+		o, bits := n.Mask.Size()
+		lo := uint64(binary.BigEndian.Uint32(n.IP.To4()))
+		hi := lo + 1<<(bits-o)
+		if bits-o >= 2 { // /31 and /32 have no network/broadcast to skip
+			lo, hi = lo+1, hi-1
+		}
+		usable, ones = append(usable, span{lo, hi}), append(ones, o)
+	}
+	return usable, ones
+}
+
+// networks returns, for each in-scope CIDR in ROE order, the usable addresses
+// that no more specific CIDR holds, as ascending spans. A CIDR left with none,
+// such as a repeated one, is not listed. Nothing is enumerated.
+func networks(r *roe.ROE) [][]span {
+	usable, ones := usableSpans(r)
+	// Most specific first, so a network listed next to a larger one that
+	// contains it still has addresses of its own.
+	order := make([]int, len(usable))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(ones[b], ones[a]) })
+	own := make([][]span, len(usable))
+	for i, k := range order {
+		own[k] = []span{usable[k]}
+		for _, earlier := range order[:i] {
+			if cut := usable[earlier]; cut.lo < usable[k].hi && usable[k].lo < cut.hi {
+				own[k] = subtract(own[k], cut)
 			}
-			key := cur.String()
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, cloneIP(cur))
-			if len(out) >= maxEnumerate {
-				return out
-			}
+		}
+	}
+	return slices.DeleteFunc(own, func(s []span) bool { return len(s) == 0 })
+}
+
+// subtract returns from without the addresses of cut.
+func subtract(from []span, cut span) []span {
+	var out []span
+	for _, s := range from {
+		if below := (span{s.lo, min(s.hi, cut.lo)}); below.lo < below.hi {
+			out = append(out, below)
+		}
+		if above := (span{max(s.lo, cut.hi), s.hi}); above.lo < above.hi {
+			out = append(out, above)
 		}
 	}
 	return out
@@ -188,7 +283,9 @@ func BuildARPRequest(srcMAC net.HardwareAddr, srcIP, dstIP net.IP) ([]byte, erro
 // is refused before anything is audited or sent, and expiry is re-checked
 // before every probe so a sweep that outlives the engagement stops (auditing
 // what it sent) instead of probing on. An invalid source address returns
-// ErrBadSource before the sweep is audited or anything is sent.
+// ErrBadSource before the sweep is audited or anything is sent. A failed audit
+// write is refused too: if SweepStart cannot be recorded the sweep sends
+// nothing, and a SweepStop error is joined into the returned error.
 func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit Auditor) (int, error) {
 	if r.Expired() {
 		return 0, fmt.Errorf("%w, sweep refused", ErrROEExpired)
@@ -202,76 +299,68 @@ func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit A
 	if opts.MaxTargets <= 0 {
 		opts.MaxTargets = DefaultMaxTargets
 	}
-	targets := Targets(r, opts.MaxTargets)
+	targets := Without(Targets(r, opts.MaxTargets), opts.SrcIP)
 	rand.Shuffle(len(targets), func(i, j int) { targets[i], targets[j] = targets[j], targets[i] })
 	if audit != nil {
-		audit.SweepStart(r.Engagement, len(targets))
+		if err := audit.SweepStart(r.Engagement, len(targets)); err != nil {
+			return 0, fmt.Errorf("audit log: %w, sweep refused", err)
+		}
 	}
 	sent := 0
 	for _, t := range targets {
 		select {
 		case <-ctx.Done():
-			if audit != nil {
-				audit.SweepStop(sent)
-			}
-			return sent, ctx.Err()
+			return sent, auditStop(audit, sent, ctx.Err())
 		default:
 		}
 		if r.Expired() {
-			if audit != nil {
-				audit.SweepStop(sent)
-			}
-			return sent, fmt.Errorf("%w, sweep stopped after %d probe(s)", ErrROEExpired, sent)
+			return sent, auditStop(audit, sent,
+				fmt.Errorf("%w, sweep stopped after %d probe(s)", ErrROEExpired, sent))
 		}
-		if !r.InScope(t) || t.Equal(opts.SrcIP) {
+		// ctx's timer is monotonic and stands still while a Linux machine is
+		// suspended; Round(0) makes this a wall-clock comparison.
+		if !opts.Deadline.IsZero() && !time.Now().Before(opts.Deadline.Round(0)) {
+			return sent, auditStop(audit, sent,
+				fmt.Errorf("capture time-box elapsed, sweep stopped after %d probe(s): %w", sent, context.DeadlineExceeded))
+		}
+		if !r.InScope(t) {
 			continue
 		}
 		frame, err := BuildARPRequest(opts.SrcMAC, opts.SrcIP, t)
 		if err != nil {
 			continue
 		}
-		if err := sender.Send(frame); err != nil {
-			if audit != nil {
-				audit.SweepStop(sent)
+		// An auditor that can report a lost trail (the sensor's AuditLog) is
+		// checked right before each probe, so none goes out once the log has
+		// failed, without waiting for the caller to cancel ctx.
+		if f, ok := audit.(interface{ Failed() <-chan struct{} }); ok {
+			select {
+			case <-f.Failed():
+				return sent, auditStop(audit, sent, errAuditFailed)
+			default:
 			}
-			return sent, err
+		}
+		if err := sender.Send(frame); err != nil {
+			return sent, auditStop(audit, sent, err)
 		}
 		sent++
 		select {
 		case <-ctx.Done():
-			if audit != nil {
-				audit.SweepStop(sent)
-			}
-			return sent, ctx.Err()
+			return sent, auditStop(audit, sent, ctx.Err())
 		case <-time.After(opts.Delay):
 		}
 	}
+	return sent, auditStop(audit, sent, nil)
+}
+
+// auditStop records the sweep's end and joins a failed audit write into the
+// error being returned, so the sent count is preserved but the caller still
+// sees that the trail was lost. With a nil auditor it returns err unchanged.
+func auditStop(audit Auditor, sent int, err error) error {
 	if audit != nil {
-		audit.SweepStop(sent)
-	}
-	return sent, nil
-}
-
-func cloneIP(ip net.IP) net.IP {
-	c := make(net.IP, len(ip))
-	copy(c, ip)
-	return c
-}
-
-func incIP(ip net.IP) {
-	for i := len(ip) - 1; i >= 0; i-- {
-		ip[i]++
-		if ip[i] != 0 {
-			break
+		if serr := audit.SweepStop(sent); serr != nil {
+			return errors.Join(err, serr)
 		}
 	}
-}
-
-func isBroadcast(ip net.IP, n *net.IPNet) bool {
-	bc := make(net.IP, len(n.IP.To4()))
-	base := n.IP.Mask(n.Mask).To4()
-	for i := range bc {
-		bc[i] = base[i] | ^n.Mask[i]
-	}
-	return ip.Equal(bc)
+	return err
 }

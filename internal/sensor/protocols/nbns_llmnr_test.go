@@ -179,7 +179,8 @@ func nbnsEvent(t *testing.T, name string, suffix byte, srcIP net.IP) *model.Even
 }
 
 // TestNBTNSSuffixRoles checks that the service suffix classifies a domain
-// controller (1c, name is the domain) and a file server (20, name is the host).
+// controller (1c, name is the domain) and that 20 (name is the host) gives the
+// host name and service label but no role.
 func TestNBTNSSuffixRoles(t *testing.T) {
 	dc := nbnsEvent(t, "CORP", 0x1c, net.IP{10, 0, 0, 10})
 	if dc.Role != "dc" || dc.Domain != "CORP" || dc.Hostname != "" {
@@ -187,7 +188,9 @@ func TestNBTNSSuffixRoles(t *testing.T) {
 	}
 
 	srv := nbnsEvent(t, "FILESERV", 0x20, net.IP{10, 0, 0, 11})
-	if srv.Role != "server" || srv.Hostname != "FILESERV" {
-		t.Errorf("20 announce = {role:%q host:%q}, want {server FILESERV}", srv.Role, srv.Hostname)
+	// <20> is registered by every Windows desktop too: no role, but the host
+	// name and the service label are kept.
+	if srv.Role != "" || srv.Hostname != "FILESERV" || srv.Service != "FILESERV<20>" {
+		t.Errorf("20 announce = {role:%q host:%q svc:%q}, want {\"\" FILESERV FILESERV<20>}", srv.Role, srv.Hostname, srv.Service)
 	}
 }

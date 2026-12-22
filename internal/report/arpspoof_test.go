@@ -235,3 +235,128 @@ func TestARPSpoofJSONAndGraphML(t *testing.T) {
 		t.Errorf("no node carries the suspect attribute:\n%s", x.String())
 	}
 }
+
+func gwFactsOf(ips ...string) []store.NetFact {
+	var f []store.NetFact
+	for _, ip := range ips {
+		f = append(f, store.NetFact{Kind: "gateway", Value: ip})
+	}
+	return f
+}
+
+// A dual-stack router also seen from a link-local, a global or an IPv4-mapped
+// IPv6 address that is not a gateway is not an impersonation, and the gateway
+// line, Markdown and graph keep naming it.
+func TestARPSpoofIgnoresNonGatewayIPv6OfRouter(t *testing.T) {
+	const mac = "02:00:00:00:00:01"
+	for _, extra := range []string{"fe80::1", "2001:db8::1", "::ffff:10.0.0.5"} {
+		hosts := []model.Host{{IP: spoofGW, IPs: []string{spoofGW, extra}, MAC: mac, Hostnames: []string{"router1"}}}
+		inv := BuildInventory(hosts, nil, nil, gwFacts(), nil, nil)
+		if len(inv.SuspectedARPSpoofing) != 0 {
+			t.Errorf("%s: suspects = %+v, want none", extra, inv.SuspectedARPSpoofing)
+		}
+		summary, md, _ := renderAll(t, inv)
+		if !strings.Contains(summary, "Gateways: 10.0.0.1 (router1)") || strings.Contains(summary, "ARP spoofing suspect") {
+			t.Errorf("%s: summary:\n%s", extra, summary)
+		}
+		if !strings.Contains(md, "router1") || strings.Contains(md, "Suspected ARP spoofing") {
+			t.Errorf("%s: Markdown:\n%s", extra, md)
+		}
+		found := false
+		for _, n := range BuildGraph(inv).Nodes {
+			if n.ID == "host:"+spoofGW+"|"+mac {
+				found = true
+				if n.Attr["infra"] == "" || n.Attr["suspect"] != "" {
+					t.Errorf("%s: router node attrs = %v", extra, n.Attr)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s: router host node not in the graph", extra)
+		}
+	}
+}
+
+// An IPv6 address counts only as a gateway next to an IPv4 gateway. A dual-stack
+// router that is a gateway on both families, and an IPv6-only host holding
+// gateways plus a non-gateway address, raise nothing.
+func TestARPSpoofIPv6GatewaysNotSuspect(t *testing.T) {
+	cases := []struct {
+		name  string
+		gws   []string
+		hosts []model.Host
+	}{
+		{"dual-stack gateway on both families", []string{spoofGW, "fe80::1"},
+			[]model.Host{{IP: spoofGW, IPs: []string{spoofGW, "fe80::1"}, MAC: "02:00:00:00:00:01"}}},
+		{"IPv6-only host", []string{spoofGW, "fe80::1", "fe80::2"},
+			[]model.Host{{IP: "fe80::1", IPs: []string{"fe80::1", "fe80::2", "2001:db8::1"}, MAC: "02:00:00:00:00:02"}}},
+		{"IPv6 gateway only", []string{"fe80::1"}, []model.Host{
+			{IP: "10.0.0.66", IPs: []string{"10.0.0.66", "fe80::1"}, MAC: spoofMAC},
+			{IP: spoofGW, IPs: []string{spoofGW, "fe80::1"}, MAC: "02:00:00:00:00:01"},
+		}},
+	}
+	for _, c := range cases {
+		inv := BuildInventory(c.hosts, nil, nil, gwFactsOf(c.gws...), nil, nil)
+		if len(inv.SuspectedARPSpoofing) != 0 {
+			t.Errorf("%s: suspects = %+v, want none", c.name, inv.SuspectedARPSpoofing)
+		}
+	}
+}
+
+// A station at 10.0.0.66 sending Router Advertisements as fe80::a (mitm6) is
+// still suspect, with the IPv6 gateway as evidence and no fe80::66; the
+// gateway line names the real router and never the station.
+func TestARPSpoofRogueRouterAdvertisement(t *testing.T) {
+	hosts := []model.Host{
+		{IP: spoofGW, MAC: "02:00:00:00:00:01", Hostnames: []string{"router1"}},
+		{IP: "10.0.0.66", IPs: []string{"10.0.0.66", "fe80::a", "fe80::66"}, MAC: spoofMAC, Hostnames: []string{"evilbox"}},
+	}
+	inv := BuildInventory(hosts, nil, nil, gwFactsOf(spoofGW, "fe80::a"), nil, nil)
+	if len(inv.SuspectedARPSpoofing) != 1 {
+		t.Fatalf("suspects = %+v, want only the station", inv.SuspectedARPSpoofing)
+	}
+	s := inv.SuspectedARPSpoofing[0]
+	if s.MAC != spoofMAC || !reflect.DeepEqual(s.GatewayIPs, []string{"fe80::a"}) || !reflect.DeepEqual(s.OtherIPs, []string{"10.0.0.66"}) {
+		t.Errorf("suspect = %+v, want gateway fe80::a and other 10.0.0.66 only", s)
+	}
+	summary, md, _ := renderAll(t, inv)
+	if !strings.Contains(summary, "10.0.0.1 (router1)") || strings.Contains(summary, "fe80::a (") || strings.Contains(summary, "evilbox)") {
+		t.Errorf("summary:\n%s", summary)
+	}
+	if !strings.Contains(md, "10.0.0.1 (router1") || strings.Contains(md, "fe80::a (") || strings.Contains(md, "evilbox)") {
+		t.Errorf("Markdown:\n%s", md)
+	}
+}
+
+// IPv4 evidence stays: the IPv6 address of a mixed host is dropped from other_ips.
+func TestARPSpoofMixedFamilyStillSuspect(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.66", IPs: []string{"10.0.0.66", spoofGW, "fe80::66"}, MAC: spoofMAC}}
+	inv := BuildInventory(hosts, nil, nil, gwFacts(), nil, nil)
+	if len(inv.SuspectedARPSpoofing) != 1 {
+		t.Fatalf("suspects = %+v, want one", inv.SuspectedARPSpoofing)
+	}
+	s := inv.SuspectedARPSpoofing[0]
+	if !reflect.DeepEqual(s.GatewayIPs, []string{spoofGW}) || !reflect.DeepEqual(s.OtherIPs, []string{"10.0.0.66"}) {
+		t.Errorf("suspect = %+v, want other_ips [10.0.0.66] only", s)
+	}
+}
+
+// TestClaimantsIndex: the claimants of each IP are indexed once, from the
+// conflicts and the hosts' primary IPs, whatever the case of the MAC.
+func TestClaimantsIndex(t *testing.T) {
+	c := claimants(
+		[]model.Host{{IP: "10.0.0.2", MAC: "AA:01"}, {IP: "10.0.0.3", MAC: "aa:03"}},
+		[]store.IPConflict{{IP: "10.0.0.2", MACs: []string{"aa:01", "aa:02"}}},
+	)
+	if len(c) != 2 || len(c["10.0.0.2"]) != 2 {
+		t.Fatalf("claimants = %v", c)
+	}
+	for _, tc := range []struct {
+		ip, mac string
+		want    bool
+	}{{"10.0.0.2", "aa:01", true}, {"10.0.0.3", "AA:03", false}, {"10.0.0.3", "aa:01", true}, {"10.0.0.4", "aa:01", false}} {
+		if got := claimedByOther(c, tc.ip, tc.mac); got != tc.want {
+			t.Errorf("claimedByOther(%s, %s) = %v, want %v", tc.ip, tc.mac, got, tc.want)
+		}
+	}
+}

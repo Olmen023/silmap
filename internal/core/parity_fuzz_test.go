@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ var (
 	parityNames  = []string{"FILESRV", "wpad", "printer", "DC01", "laptop"}
 	parityHints  = []string{"MSFT 5.0", "android-dhcp-11", "dhcpcd-9.4.1", "udhcp 1.36"}
 	parityTTLs   = []uint8{0, 64, 128, 255}
-	paritySvcs   = []string{"airplay", "afp", "20", "1c"} // as the mDNS/NBT-NS parsers emit them
+	paritySvcs   = []string{"device-info", "afp", "20", "1c"} // as the mDNS/NBT-NS parsers emit them
 	parityDevice = []string{"Macmini8,1", "iPhone14,2", "WS-C2960"}
 	parityDomain = []string{"", "CORP", "LAB"}
 	parityRole   = []string{"", "server", "dc"}
@@ -74,7 +75,13 @@ func parityEvent(b []byte) model.Event {
 	e.TTL = parityTTLs[int(flags>>3)%len(parityTTLs)]
 	if flags&0x20 != 0 {
 		e.Query = pick(parityNames)
-		e.WantedIP = parityIPs[1+v%(len(parityIPs)-1)]
+		// As the parsers emit it: only an ARP request, whose sender is always
+		// known, wants an IPv4 address (reopening a database relies on it, see
+		// backfillARPRequests); any other wanted address is IPv6, from NDP.
+		e.WantedIP = "2001:db8::" + strconv.Itoa(1+v%5)
+		if e.Protocol == model.ProtoARP && e.SrcMAC+e.SrcIP != "" {
+			e.WantedIP = parityIPs[1+v%(len(parityIPs)-1)]
+		}
 	}
 	if flags&0x40 != 0 {
 		// A gateway: for HSRP/VRRP this is the advertised virtual IP.
@@ -128,8 +135,9 @@ func paritySnapshot(t *testing.T, s store.Store) string {
 		Names     []string
 		Queriers  map[string][]string
 		WantedIPs []string
+		ARP       []store.ARPRequest
 		Truncated map[string]int
-	}{s.Hosts(), s.Conflicts(), s.NetFacts(), s.WantedNames(), s.WantedQueriers(), s.WantedIPs(), s.Truncated()}
+	}{s.Hosts(), s.Conflicts(), s.NetFacts(), s.WantedNames(), s.WantedQueriers(), s.WantedIPs(), s.ARPRequests(), s.Truncated()}
 	// An empty list may come back nil from one backend and empty from the
 	// other; the report treats both alike, so compare them as equal.
 	if len(snap.Hosts) == 0 {
@@ -154,6 +162,9 @@ func paritySnapshot(t *testing.T, s store.Store) string {
 	}
 	if len(snap.WantedIPs) == 0 {
 		snap.WantedIPs = nil
+	}
+	if len(snap.ARP) == 0 {
+		snap.ARP = nil
 	}
 	if len(snap.Truncated) == 0 {
 		snap.Truncated = nil

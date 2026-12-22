@@ -91,9 +91,10 @@ type cancelOnStartAuditor struct {
 	cancel context.CancelFunc
 }
 
-func (a *cancelOnStartAuditor) SweepStart(e string, targets int) {
-	a.fakeAuditor.SweepStart(e, targets)
+func (a *cancelOnStartAuditor) SweepStart(e string, targets int) error {
+	err := a.fakeAuditor.SweepStart(e, targets)
 	a.cancel()
+	return err
 }
 
 type sweepResult struct {
@@ -475,7 +476,7 @@ func TestSweepSendErrorNilAuditor(t *testing.T) {
 
 // TestSweepAuditMatchesFramesSent checks the audit trail accounts for every
 // probe: the recorded sent count equals the frames handed to the sender, and
-// the announced target count equals the in-scope targets.
+// the announced target count equals them, the sensor itself left out.
 func TestSweepAuditMatchesFramesSent(t *testing.T) {
 	r := roeForCIDRs(t, "10.0.0.0/28", "10.0.1.0/30") // 14 + 2 usable
 	s := &countingSender{}
@@ -485,8 +486,8 @@ func TestSweepAuditMatchesFramesSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if au.startTargets != 16 {
-		t.Errorf("announced %d targets, want 16", au.startTargets)
+	if au.startTargets != 15 {
+		t.Errorf("announced %d targets, want 15", au.startTargets)
 	}
 	if sent != 15 || len(s.frames) != sent || au.stopSent != len(s.frames) {
 		t.Errorf("sent=%d frames=%d audited=%d, want 15 (16 minus self) everywhere",
@@ -638,20 +639,7 @@ func TestSweepNonPositiveDelayUsesDefault(t *testing.T) {
 	}
 }
 
-// --- Enumeration bound and interfaces ----------------------------------------
-
-// TestInScopeHostsEnumerationBound checks an implausibly large scope stops at
-// maxEnumerate instead of materializing every address. It allocates ~1M
-// addresses, so it is skipped in -short mode.
-func TestInScopeHostsEnumerationBound(t *testing.T) {
-	if testing.Short() {
-		t.Skip("allocates ~1M addresses; skipped in -short mode")
-	}
-	r := &roe.ROE{InScopeCIDRs: []string{"10.0.0.0/11"}} // ~2M addresses
-	if got := inScopeHosts(r); len(got) != maxEnumerate {
-		t.Errorf("inScopeHosts = %d addresses, want the maxEnumerate bound %d", len(got), maxEnumerate)
-	}
-}
+// --- Interfaces -------------------------------------------------------------
 
 // TestLocalIfaceNoIPv4 covers the "no IPv4 address" error using a host
 // interface that only lists addresses (nothing is opened). It skips when every

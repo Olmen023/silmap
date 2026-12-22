@@ -1,6 +1,6 @@
 {
   "engagement": "ACME-INTERNAL-2026-11",
-  "operator": "hugo",
+  "operator": "analyst",
   "interfaces": ["eth0"],
   "in_scope_cidrs": ["10.0.0.0/24", "10.0.1.0/24"],
   "max_capture_minutes": 30,

@@ -3,7 +3,7 @@ package sensor
 import (
 	"net"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"silmap/internal/model"
@@ -19,6 +19,12 @@ type ReportData struct {
 	WantedIPs []string
 	Facts     []store.NetFact
 	Conflicts []store.IPConflict
+	// ARPRequests is who ARP-requested whom, and when first.
+	ARPRequests []store.ARPRequest
+	// LegacyHostIPs marks hosts read from a database written by a silmap that
+	// merged the data of an event whose address a full host refused (see
+	// store.LegacyHostIPs). Input only; not set in the filtered output.
+	LegacyHostIPs bool
 }
 
 // FilterReport is the report-time ROE filter. The sensor filters at ingest,
@@ -42,19 +48,28 @@ type ReportData struct {
 //	              querier out of scope: its events would not have been kept)
 //	querier       an out-of-scope host removed from a wanted name's queriers
 //	wanted-ip     an out-of-scope ARP who-has target
+//	arp-request   an ARP (requester, target) pair, once per pair: dropped for
+//	              its out-of-scope target, or left without its requester, whose
+//	              IP is out of scope or whose host was dropped
 //	gateway, dns, dhcp-server, route, mgmt-ip, vtp-updater
 //	              an address or prefix of a network fact taken out (a mgmt-ip
 //	              fact is dropped whole, as its event is at ingest)
+//	prefix        an out-of-scope NDP prefix ("ipv6-prefix" fact) taken out,
+//	              under the key the capture-time filter counts it
 //	net-domain, vtp-domain, stp-root, fact
 //	              a text fact redacted or dropped ("fact": any other kind)
 //	conflict      an IP conflict dropped for its out-of-scope IP
 //
-// A host seen at any out-of-scope IP, or whose IP list is at the store's cap
-// (it may have dropped one unseen), is dropped whole, not trimmed: the store
+// A host seen at any out-of-scope IP is dropped whole, not trimmed: the store
 // merges a host by MAC, so its names, services, sources, OS and signals,
-// domain, role and device accumulate whatever each event carried, whatever
-// the address, and the in-scope part cannot be told from what was learnt at
-// the out-of-scope one.
+// domain, role and device accumulate whatever each event carried, and the
+// in-scope part cannot be told from what was learnt at the out-of-scope one.
+// A host whose IP list is full keeps its data: the store refuses a new address
+// of a full host together with everything its event carried (store.ErrHostIPsFull),
+// so every piece of a host's data comes from an address it records, and the
+// scope check of those addresses covers it. Only for in.LegacyHostIPs, a
+// database written before that rule, is a full host still dropped whole (it
+// may hold data learnt at a dropped, possibly out-of-scope, address).
 // (Keeping the host with its in-scope IPs, MAC and vendor, and only the
 // attributes cleared, was weighed: it needs a per-host note in the model and in
 // every renderer, so that an empty host is not read as a quiet one; dropping
@@ -73,15 +88,19 @@ type ReportData struct {
 // target from an out-of-scope sender, a text fact, and the VRRP-derived
 // Expected/Sequential marks of a conflict stay when they hold no out-of-scope
 // address. Closing that needs a sender per fact (a schema change, pending the
-// owner's decision). A fact kind this version does not know goes through the
-// text scrub.
+// owner's decision). An ARP request pair does keep its requester, so both its
+// addresses are checked, and its interface through the requester's host. A fact kind this version does not
+// know goes through the text scrub.
 func FilterReport(r *roe.ROE, in ReportData) (ReportData, map[string]uint64) {
-	s := &Sensor{roe: r}
+	s := &Sensor{roe: r, legacyHostIPs: in.LegacyHostIPs}
 	var out ReportData
 
+	dropped := map[string]bool{} // MACs of the hosts dropped whole
 	for _, h := range in.Hosts {
 		if h, ok := s.filterHost(h); ok {
 			out.Hosts = append(out.Hosts, h)
+		} else if h.MAC != "" {
+			dropped[h.MAC] = true
 		}
 	}
 
@@ -91,6 +110,21 @@ func FilterReport(r *roe.ROE, in ReportData) (ReportData, map[string]uint64) {
 		} else {
 			s.countRemoved("wanted-ip", 1)
 		}
+	}
+
+	for _, a := range in.ARPRequests {
+		if s.scoped(a.Target) == "" {
+			s.countRemoved("arp-request", 1)
+			continue
+		}
+		// A requester known by MAC only is judged by its target. One that may
+		// not be shown is taken out, but that somebody asked stays: otherwise
+		// a sweep could pass for the only requester of the target.
+		if a.IP != "" && s.scoped(a.IP) == "" || dropped[a.MAC] {
+			s.countRemoved("arp-request", 1)
+			a.MAC, a.IP = "", ""
+		}
+		out.ARPRequests = append(out.ARPRequests, a)
 	}
 
 	if in.Queriers != nil {
@@ -114,7 +148,12 @@ func FilterReport(r *roe.ROE, in ReportData) (ReportData, map[string]uint64) {
 			}
 			continue
 		}
-		out.Queriers[clean] = mergeSorted(out.Queriers[clean], kept)
+		out.Queriers[clean] = append(out.Queriers[clean], kept...)
+	}
+	// Once per name: many stored names may have been redacted to one.
+	for name, qs := range out.Queriers {
+		slices.Sort(qs)
+		out.Queriers[name] = slices.Compact(qs)
 	}
 
 	seen := map[store.NetFact]bool{}
@@ -169,9 +208,12 @@ func (s *Sensor) filterHost(h model.Host) (model.Host, bool) {
 		s.countRemoved("host", 1)
 		return h, false
 	}
-	// A full IP list may have dropped further addresses, an out-of-scope one
-	// among them, so the rule above cannot be checked: drop it (fail closed).
-	if len(h.IPs) >= store.MaxPerHost {
+	// In a database from before the store refused a full host's new address
+	// whole, a full IP list may have dropped further addresses, an out-of-scope
+	// one among them, whose data the host kept: the rule above cannot be
+	// checked, so drop it (fail closed). With the current store the full host's
+	// data all comes from addresses it records, and is checked above.
+	if s.legacyHostIPs && len(h.IPs) >= store.MaxPerHost {
 		s.countRemoved("host", 1)
 		return h, false
 	}
@@ -200,7 +242,7 @@ func (s *Sensor) filterHost(h model.Host) (model.Host, bool) {
 	// An NBT-NS service repeats the NetBIOS name ("3232235777<20>"): a name
 	// that is, whole, an out-of-scope address goes from every text.
 	for _, svc := range h.Services {
-		for _, m := range nbtLabel.FindAllStringSubmatch(model.CleanText(svc), -1) {
+		for _, m := range nbtLabel.FindAllStringSubmatch(model.CleanText(visible(svc)), -1) {
 			if s.outAtonName(m[1]) {
 				named = append(named, atonWhole(m[1]))
 			}
@@ -218,6 +260,9 @@ func (s *Sensor) filterHost(h model.Host) (model.Host, bool) {
 			continue
 		}
 		s.tally = 0
+		if len(named) > 0 {
+			svc = unpadded(svc) // before the cap, as at ingest
+		}
 		v := s.scrubNamed(s.scrubName(svc), named)
 		s.countRemoved("service", s.tally)
 		add(&h.Services, v)
@@ -226,17 +271,21 @@ func (s *Sensor) filterHost(h model.Host) (model.Host, bool) {
 	signals := h.OSSignals
 	h.OSSignals = nil
 	for _, sig := range signals {
+		// "protocol:hint": the hint alone is scrubbed, as at ingest. Scrubbing
+		// the joined text would cap it, cutting through an address that fit,
+		// and could read a hint starting with ":" as part of an IPv6 address.
+		tag := signalTag.FindString(sig)
+		rest := sig[len(tag):]
 		s.tally = 0
-		if _, rest, ok := strings.Cut(sig, ":"); ok && rest != "" && s.scrubName(rest) == "" {
+		v := s.scrubName(rest)
+		if v == "" && rest != "" {
 			// A hint that was nothing but an out-of-scope address leaves no
 			// signal, as at ingest.
 			s.countRemoved("os-signal", max(s.tally, 1))
 			continue
 		}
-		s.tally = 0
-		v := s.scrubName(sig)
 		s.countRemoved("os-signal", s.tally)
-		add(&h.OSSignals, v)
+		add(&h.OSSignals, tag+v)
 	}
 
 	sources := h.Sources
@@ -246,6 +295,11 @@ func (s *Sensor) filterHost(h model.Host) (model.Host, bool) {
 	}
 	return h, true
 }
+
+// signalTag is the "protocol:" prefix of an OS signal. It needs a letter that
+// is no hex digit and allows no dot, so it never takes the start of an
+// address; a signal without it is scrubbed whole.
+var signalTag = regexp.MustCompile(`^[a-z0-9]*[g-z][a-z0-9]*:`)
 
 // vtpUpdater finds the updater joined into a "vtp-domain" fact value.
 var vtpUpdater = regexp.MustCompile(`, updater ([^)]*)\)$`)
@@ -262,6 +316,13 @@ func (s *Sensor) filterFact(f store.NetFact) (store.NetFact, bool) {
 	case "route":
 		if _, n, err := net.ParseCIDR(f.Value); err != nil || !s.roe.PrefixInScope(n) {
 			s.countRemoved("route", 1)
+			return f, false
+		}
+	case "ipv6-prefix":
+		// An NDP prefix is kept like a route, by the ROE's prefix rule, and
+		// counted under the key the capture-time filter uses for it.
+		if _, n, err := net.ParseCIDR(f.Value); err != nil || !s.roe.PrefixInScope(n) {
+			s.countRemoved("prefix", 1)
 			return f, false
 		}
 	case "mgmt-ip":
@@ -319,14 +380,4 @@ func appendUnique(list []string, v string) []string {
 		}
 	}
 	return append(list, v)
-}
-
-// mergeSorted returns the sorted union of a and b without duplicates.
-func mergeSorted(a, b []string) []string {
-	out := append([]string(nil), a...)
-	for _, v := range b {
-		out = appendUnique(out, v)
-	}
-	sort.Strings(out)
-	return out
 }

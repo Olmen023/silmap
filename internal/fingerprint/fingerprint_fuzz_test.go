@@ -35,6 +35,7 @@ func FuzzOSHints(f *testing.F) {
 	f.Add("")
 	f.Add("\xff\x00\u202e\u0130STANBUL")
 	f.Add("airplay")
+	f.Add("apple-companion")
 
 	closedDevice := map[string]bool{"iOS": true, "iPadOS": true, "watchOS": true, "tvOS": true, "Apple": true}
 

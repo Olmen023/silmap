@@ -55,9 +55,18 @@ func l2HSRP(t *testing.T, src net.HardwareAddr, real, vip net.IP) []byte {
 // l2VRRP builds a VRRPv2 advertisement (VRID 1) from src/real announcing vip.
 func l2VRRP(t *testing.T, src net.HardwareAddr, real, vip net.IP) []byte {
 	t.Helper()
+	return l2VRRPn(t, src, real, vip)
+}
+
+// l2VRRPn is l2VRRP with any number of virtual IPs.
+func l2VRRPn(t *testing.T, src net.HardwareAddr, real net.IP, vips ...net.IP) []byte {
+	t.Helper()
 	eth := &layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x12}, EthernetType: layers.EthernetTypeIPv4}
 	ip := &layers.IPv4{Version: 4, TTL: 255, SrcIP: real, DstIP: net.IP{224, 0, 0, 18}, Protocol: layers.IPProtocol(112)}
-	body := append([]byte{0x21, 0x01, 0x64, 0x01, 0x00, 0x01, 0x00, 0x00}, vip.To4()...)
+	body := []byte{0x21, 0x01, 0x64, byte(len(vips)), 0x00, 0x01, 0x00, 0x00}
+	for _, v := range vips {
+		body = append(body, v.To4()...)
+	}
 	cs := vrrpChecksum(body)
 	body[6] = byte(cs >> 8)
 	body[7] = byte(cs)

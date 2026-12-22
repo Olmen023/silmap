@@ -17,6 +17,11 @@ func TestLLDPMgmtIP(t *testing.T) {
 	if v6 != "fe80::1" {
 		t.Errorf("IPv6 mgmt = %q, want fe80::1", v6)
 	}
+	// An IPv4-mapped IPv6 address would read as the IPv4 host 10.0.0.5.
+	mapped := net.ParseIP("::ffff:10.0.0.5").To16()
+	if got := lldpMgmtIP(layers.LLDPMgmtAddress{Subtype: layers.IANAAddressFamilyIPV6, Address: []byte(mapped)}); got != "" {
+		t.Errorf("IPv4-mapped IPv6 mgmt = %q, want empty", got)
+	}
 	// Wrong length and unknown family yield "".
 	if got := lldpMgmtIP(layers.LLDPMgmtAddress{Subtype: layers.IANAAddressFamilyIPV4, Address: []byte{1, 2}}); got != "" {
 		t.Errorf("malformed IPv4 mgmt = %q, want empty", got)
@@ -41,11 +46,28 @@ func TestMDNSHostnameAndService(t *testing.T) {
 	if got := mdnsService(d); got != "afp" {
 		t.Errorf("mdnsService = %q, want afp (from the question)", got)
 	}
+	// A service-type enumeration question does not shadow the real service after it.
+	enum := &layers.DNS{
+		Questions: []layers.DNSQuestion{{Name: []byte("_services._dns-sd._udp.local")}},
+		Answers:   []layers.DNSResourceRecord{{Name: []byte("_ipp._tcp.local"), Type: layers.DNSTypePTR}},
+	}
+	if got := mdnsService(enum); got != "printer" {
+		t.Errorf("mdnsService past enumeration = %q, want printer", got)
+	}
 
 	// Falls back to the first question name when there is no A/AAAA answer.
 	q := &layers.DNS{Questions: []layers.DNSQuestion{{Name: []byte("host.local")}}}
 	if got := firstHostname(q); got != "host.local" {
 		t.Errorf("firstHostname(question-only) = %q, want host.local", got)
+	}
+	// With no A/AAAA answer and no question, a non-service answer name is the
+	// host; a service-type answer name is skipped.
+	ans := &layers.DNS{Answers: []layers.DNSResourceRecord{
+		{Name: []byte("_ipp._tcp.local"), Type: layers.DNSTypePTR},
+		{Name: []byte("nas.local"), Type: layers.DNSTypeTXT},
+	}}
+	if got := firstHostname(ans); got != "nas.local" {
+		t.Errorf("firstHostname(answers-only) = %q, want nas.local", got)
 	}
 	// No names at all → empty.
 	if got := firstHostname(&layers.DNS{}); got != "" {
@@ -74,6 +96,8 @@ func TestServiceLabel(t *testing.T) {
 		"_rfb._tcp.local":         "vnc",
 		"_http._tcp.local":        "http",
 		"_custom._tcp.local":      "custom", // generic leading token
+		"b._dns-sd._udp.local":    "",       // RFC 6763 domain enumeration
+		"_dns-sd._udp.local":      "",       // leading label (HasPrefix branch)
 		"host.local":              "",       // not a service type
 		"":                        "",
 	}
@@ -94,6 +118,9 @@ func TestLLDPRole(t *testing.T) {
 		{layers.LLDPCapabilities{WLANAP: true}, "wifi-ap"},
 		{layers.LLDPCapabilities{Phone: true}, "phone"},
 		{layers.LLDPCapabilities{StationOnly: true}, "workstation"},
+		{layers.LLDPCapabilities{Bridge: true, Phone: true}, "phone"},
+		{layers.LLDPCapabilities{Bridge: true, WLANAP: true}, "wifi-ap"},
+		{layers.LLDPCapabilities{Router: true, Phone: true}, "network-device"},
 		{layers.LLDPCapabilities{}, ""},
 	}
 	for _, c := range cases {
@@ -117,6 +144,8 @@ func TestCDPRole(t *testing.T) {
 		{layers.CDPCapabilities{TBBridge: true}, "network-device"},
 		{layers.CDPCapabilities{IsPhone: true}, "phone"},
 		{layers.CDPCapabilities{IsHost: true}, "workstation"},
+		{layers.CDPCapabilities{L2Switch: true, IsPhone: true}, "phone"},
+		{layers.CDPCapabilities{L3Router: true, IsPhone: true}, "network-device"},
 		{layers.CDPCapabilities{}, ""},
 	}
 	for _, c := range cases {
@@ -221,11 +250,16 @@ func TestBrowseOSVersionAndRole(t *testing.T) {
 		}
 	}
 	roles := map[uint32]string{
-		0x00000010: "dc",          // domain controller
-		0x00000020: "dc",          // backup domain controller
+		0x00000008: "dc",          // SV_TYPE_DOMAIN_CTRL
+		0x00000010: "dc",          // SV_TYPE_DOMAIN_BAKCTRL
+		0x0000000a: "dc",          // PDC also announces the server bit
+		0x00000020: "",            // SV_TYPE_TIME_SOURCE alone is no role
+		0x00000022: "server",      // time source + server is a plain server
 		0x00000002: "server",      // server
 		0x00000001: "workstation", // workstation
 		0x00000000: "",            // nothing
+		0x00011003: "workstation", // Windows 10 desktop: Server bit too, but no SERVER_NT
+		0x00009003: "server",      // Windows Server: SV_TYPE_SERVER_NT wins over Workstation
 	}
 	for flags, want := range roles {
 		if got := serverTypeRole(flags); got != want {

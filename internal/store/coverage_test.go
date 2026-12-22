@@ -118,6 +118,9 @@ func TestSQLiteWritesFailAfterClose(t *testing.T) {
 		{"AddSource", func() error { return db.AddSource(1, "arp") }},
 		{"AddWantedName", func() error { return db.AddWantedName("10.0.0.70", "BACKUP01") }},
 		{"AddWantedIP", func() error { return db.AddWantedIP("10.0.0.99") }},
+		{"AddARPRequest", func() error {
+			return db.AddARPRequest("02:00:00:00:00:01", "10.0.0.1", "10.0.0.99", time.Unix(1, 0))
+		}},
 		{"AddNetFact", func() error { return db.AddNetFact("gateway", "10.0.0.1") }},
 	}
 	for _, w := range writes {
@@ -140,6 +143,7 @@ func TestSQLiteReadsEmptyAfterClose(t *testing.T) {
 	noErr(t, db.AddNetFact("gateway", "10.0.0.1"))
 	noErr(t, db.AddWantedName("10.0.0.70", "BACKUP01"))
 	noErr(t, db.AddWantedIP("10.0.0.99"))
+	noErr(t, db.AddARPRequest("02:00:00:00:00:01", "10.0.0.1", "10.0.0.99", time.Unix(1, 0)))
 	noErr(t, db.SaveObservation(model.Event{Protocol: model.ProtoARP, SrcIP: "10.0.0.1", SrcMAC: "aa:aa:aa:aa:aa:aa"}))
 	noErr(t, db.SaveObservation(model.Event{Protocol: model.ProtoARP, SrcIP: "10.0.0.1", SrcMAC: "bb:bb:bb:bb:bb:bb"}))
 	if err := db.Close(); err != nil {
@@ -163,6 +167,9 @@ func TestSQLiteReadsEmptyAfterClose(t *testing.T) {
 	}
 	if wi := db.WantedIPs(); len(wi) != 0 {
 		t.Errorf("WantedIPs after Close = %v, want empty", wi)
+	}
+	if ar := db.ARPRequests(); len(ar) != 0 {
+		t.Errorf("ARPRequests after Close = %v, want empty", ar)
 	}
 }
 

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,6 +96,31 @@ func TestWantedIPsCapParity(t *testing.T) {
 	})
 }
 
+// TestARPRequestsCapParity: the cap counts distinct (MAC, IP, target) pairs on
+// both backends. A new pair over it is dropped and counted; a known one still
+// takes an earlier time and is no drop.
+func TestARPRequestsCapParity(t *testing.T) {
+	lowerCap(t, &arpRequestCap, 3)
+	forEachBackend(t, func(t *testing.T, s Store) {
+		const mac, ip = "02:00:00:00:00:07", "10.0.0.7"
+		for i := 1; i <= arpRequestCap; i++ {
+			noErr(t, s.AddARPRequest(mac, ip, fmt.Sprintf("10.0.1.%d", i), time.Unix(100, 0)))
+		}
+		noErr(t, s.AddARPRequest(mac, ip, "10.0.1.1", time.Unix(50, 0))) // known, at the cap
+		noErr(t, s.AddARPRequest(mac, ip, "10.0.1.99", time.Unix(1, 0))) // new, over the cap
+		got := s.ARPRequests()
+		if len(got) != arpRequestCap {
+			t.Fatalf("len(ARPRequests) = %d, want %d (capped)", len(got), arpRequestCap)
+		}
+		if got[0].Target != "10.0.1.1" || !got[0].First.Equal(time.Unix(50, 0)) {
+			t.Errorf("first pair = %+v, want 10.0.1.1 lowered to 50s", got[0])
+		}
+		if n := s.Truncated()[truncARPRequests]; n != 1 {
+			t.Errorf("Truncated[%s] = %d, want 1", truncARPRequests, n)
+		}
+	})
+}
+
 // TestOSFamiliesCapParity guarantees a host keeps at most maxOSFamilies
 // families: a new, even stronger, family over the cap never wins, while a kept
 // family still gains signals.
@@ -171,8 +197,9 @@ func TestPerHostListsArrivalOrderParity(t *testing.T) {
 }
 
 // TestSQLiteDomainRelsBounded guarantees a flood of distinct (domain, role)
-// pairs leaves at most two domain_rels rows per host (the first domain and the
-// first role, as the in-memory store keeps), and the projection still matches.
+// pairs leaves at most three domain_rels rows per host (the first domain, the
+// first role and the single "dc" upgrade row), and the projection still
+// matches the in-memory store: the first domain, role "dc".
 func TestSQLiteDomainRelsBounded(t *testing.T) {
 	db, err := OpenSQLite(filepath.Join(t.TempDir(), "rels.db"))
 	if err != nil {
@@ -181,16 +208,21 @@ func TestSQLiteDomainRelsBounded(t *testing.T) {
 	defer db.Close()
 	id, err := db.UpsertHost("10.0.0.5", "aa:bb:cc:00:00:05", "eth0", time.Now())
 	noErr(t, err)
-	noErr(t, db.AddDomainRel(id, "", "dc"))
+	noErr(t, db.AddDomainRel(id, "D00", ""))
+	noErr(t, db.AddDomainRel(id, "", "server"))
 	for i := 0; i < 50; i++ {
-		noErr(t, db.AddDomainRel(id, fmt.Sprintf("D%02d", i), fmt.Sprintf("r%02d", i)))
+		role := fmt.Sprintf("r%02d", i)
+		if i%2 == 0 {
+			role = "dc"
+		}
+		noErr(t, db.AddDomainRel(id, fmt.Sprintf("D%02d", i), role))
 	}
 	var n int
 	if err := db.db.QueryRow(`SELECT COUNT(*) FROM domain_rels WHERE host_id=?`, id).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 2 {
-		t.Errorf("domain_rels rows = %d, want 2 (first domain, first role)", n)
+	if n != 3 {
+		t.Errorf("domain_rels rows = %d, want 3 (first domain, first role, one dc upgrade)", n)
 	}
 	if h := db.Hosts()[0]; h.Domain != "D00" || h.Role != "dc" {
 		t.Errorf("domain/role = %q/%q, want D00/dc", h.Domain, h.Role)
@@ -304,7 +336,10 @@ func TestHostIPsParity(t *testing.T) {
 		}
 		for i := 0; i < maxPerHost+2; i++ {
 			_, err := s.UpsertHost(fmt.Sprintf("10.0.1.%d", i), mac, "eth0", now)
-			noErr(t, err)
+			// The 3 addresses above leave room for 61 more: the rest are refused.
+			if full := i >= maxPerHost-3; full != errors.Is(err, ErrHostIPsFull) || (!full && err != nil) {
+				t.Fatalf("address %d: err = %v, want ErrHostIPsFull exactly once the list is full", i, err)
+			}
 		}
 		if h := s.Hosts()[0]; len(h.IPs) != maxPerHost || h.IP != "10.0.0.7" {
 			t.Errorf("IPs after a flood = %d (IP %q), want the cap %d", len(h.IPs), h.IP, maxPerHost)

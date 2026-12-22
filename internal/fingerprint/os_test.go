@@ -40,3 +40,28 @@ func TestOS(t *testing.T) {
 		}
 	}
 }
+
+// TestOSDhcpcdOnBSD: dhcpcd runs on the BSDs too; a vendor class that names one
+// is not Linux.
+func TestOSDhcpcdOnBSD(t *testing.T) {
+	for hint, want := range map[string]string{
+		"dhcpcd-10.0.6:FreeBSD-14.0-RELEASE:amd64:amd64": "FreeBSD",
+		"dhcpcd-8.1.9:NetBSD-9.3:amd64:x86_64":           "NetBSD",
+		"dhcpcd-9.4.1:OpenBSD-7.4:amd64":                 "OpenBSD",
+		"dhcpcd-9.4.1:DragonFly-6.4-RELEASE:x86_64":      "DragonFly",
+	} {
+		if family, conf := OS(hint); family != want || conf != 0.7 {
+			t.Errorf("OS(%q) = %q, %v, want %q, 0.7", hint, family, conf, want)
+		}
+	}
+}
+
+// TestOSDragonflyNameIsNotTheBSD: only the dhcpcd form names DragonFly BSD; a
+// product called Dragonfly does not.
+func TestOSDragonflyNameIsNotTheBSD(t *testing.T) {
+	for _, hint := range []string{"Linux/4.9 UPnP/1.0 Dragonfly/1.0", "HP Dragonfly"} {
+		if family, _ := OS(hint); family == "DragonFly" {
+			t.Errorf("OS(%q) = DragonFly", hint)
+		}
+	}
+}

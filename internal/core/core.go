@@ -2,6 +2,7 @@
 package core
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 
@@ -65,6 +66,7 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		e.Service = cleanText(e.Service)
 		e.Device = cleanText(e.Device)
 		e.Domain = cleanText(e.Domain)
+		e.NetDomain = cleanText(e.NetDomain)
 		e.Query = cleanText(e.Query)
 		e.OSHint = cleanText(e.OSHint)
 		e.STPRoot = cleanText(e.STPRoot)
@@ -75,19 +77,29 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		// Segment-level infrastructure (DHCP opt 3/6/15) is network-wide and
 		// recorded even when the event carries no host identity of its own.
 		for _, r := range e.Routers {
-			_ = c.store.AddNetFact("gateway", r)
+			if err := c.store.AddNetFact("gateway", r); err != nil {
+				return err
+			}
 		}
 		for _, r := range e.Resolvers {
-			_ = c.store.AddNetFact("dns", r)
+			if err := c.store.AddNetFact("dns", r); err != nil {
+				return err
+			}
 		}
 		if e.NetDomain != "" {
-			_ = c.store.AddNetFact("domain", e.NetDomain)
+			if err := c.store.AddNetFact("domain", e.NetDomain); err != nil {
+				return err
+			}
 		}
 		if e.DHCPServer != "" {
-			_ = c.store.AddNetFact("dhcp-server", e.DHCPServer)
+			if err := c.store.AddNetFact("dhcp-server", e.DHCPServer); err != nil {
+				return err
+			}
 		}
 		if e.VLAN != 0 {
-			_ = c.store.AddNetFact("vlan", strconv.Itoa(int(e.VLAN)))
+			if err := c.store.AddNetFact("vlan", strconv.Itoa(int(e.VLAN))); err != nil {
+				return err
+			}
 		}
 		// The VLANs of a VTP domain are network-wide too, but kept apart from
 		// the link's native VLAN ("vlan"): VTP is unauthenticated, so a large or
@@ -98,13 +110,19 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 			if i >= store.MaxFactsPerKind {
 				break
 			}
-			_ = c.store.AddNetFact("vtp-vlan", strconv.Itoa(int(v)))
+			if err := c.store.AddNetFact("vtp-vlan", strconv.Itoa(int(v))); err != nil {
+				return err
+			}
 		}
 		if d := vtpFact(e.VTPDomain, e.VTPUpdater); d != "" {
-			_ = c.store.AddNetFact("vtp-domain", d)
+			if err := c.store.AddNetFact("vtp-domain", d); err != nil {
+				return err
+			}
 		}
 		if e.STPRoot != "" {
-			_ = c.store.AddNetFact("stp-root", e.STPRoot)
+			if err := c.store.AddNetFact("stp-root", e.STPRoot); err != nil {
+				return err
+			}
 		}
 		// A CDP/LLDP management address is kept as a fact, never as the
 		// sender's IP: the frame comes from a port MAC while the address lives
@@ -112,26 +130,79 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		// the IP-conflict check. The advertising device's name rides along so
 		// the report can say whose address it is.
 		if v := mgmtFact(e.MgmtIP, e.Hostname); v != "" {
-			_ = c.store.AddNetFact("mgmt-ip", v)
+			if err := c.store.AddNetFact("mgmt-ip", v); err != nil {
+				return err
+			}
 		}
-		// Advertised routes (RIP) are network-wide too: the subnets a router
+		// Advertised routes (RIP, RIPng) are network-wide too: the subnets a router
 		// says are reachable beyond this segment.
 		for _, r := range e.Routes {
-			_ = c.store.AddNetFact("route", cleanText(r))
+			if err := c.store.AddNetFact("route", cleanText(r)); err != nil {
+				return err
+			}
+		}
+		// Advertised IPv6 on-link prefixes (NDP Router Advertisement), likewise
+		// network-wide. The report renders this fact kind in a later commit.
+		for _, p := range e.Prefixes {
+			if err := c.store.AddNetFact("ipv6-prefix", cleanText(p)); err != nil {
+				return err
+			}
 		}
 		if e.SrcIP == "" && e.SrcMAC == "" {
 			continue
 		}
+		// Wanted names and IPs hang on the querier IP and the target, not on a
+		// host record, and the report scopes them on their own: a refused host
+		// address must not let a flood erase them.
+		if e.Query != "" {
+			if err := c.store.AddWantedName(e.SrcIP, e.Query); err != nil {
+				return err
+			}
+		}
+		if e.WantedIP != "" {
+			if err := c.store.AddWantedIP(e.WantedIP); err != nil {
+				return err
+			}
+			// Who asked, and when first: what tells a sweep from the ordinary
+			// neighbour look-ups. ARP only: NDP solicitations also set WantedIP.
+			if e.Protocol == model.ProtoARP {
+				if err := c.store.AddARPRequest(e.SrcMAC, e.SrcIP, e.WantedIP, e.Timestamp); err != nil {
+					return err
+				}
+			}
+		}
 		id, err := c.store.UpsertHost(e.SrcIP, e.SrcMAC, e.Iface, e.Timestamp)
+		if errors.Is(err, store.ErrHostsFull) {
+			// The store already holds store.MaxHosts hosts and this event came
+			// from a new one: all its host data is skipped, like the full-list
+			// case below. The network-wide facts and wanted names above were
+			// already recorded, and the hosts already known keep updating.
+			continue
+		}
+		if errors.Is(err, store.ErrHostIPsFull) {
+			// The host's address list is full and this event came from a new
+			// address: the host data it carries (source, names, services, OS,
+			// device, domain, vendor) was learnt at an address the host does
+			// not record, so none of it is kept. The network-wide facts and
+			// wanted names above were already recorded. Not an error: the
+			// capture goes on.
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		_ = c.store.AddSource(id, string(e.Protocol))
+		if err := c.store.AddSource(id, string(e.Protocol)); err != nil {
+			return err
+		}
 		if e.Hostname != "" {
-			_ = c.store.AddHostname(id, e.Hostname)
+			if err := c.store.AddHostname(id, e.Hostname); err != nil {
+				return err
+			}
 		}
 		if e.Service != "" {
-			_ = c.store.AddService(id, e.Protocol, e.Service)
+			if err := c.store.AddService(id, e.Protocol, e.Service); err != nil {
+				return err
+			}
 		}
 		if fam, conf := fingerprint.OS(e.OSHint); fam != "" {
 			// Keep the raw hint in the signal, like the ttl/mdns/model signals do,
@@ -142,24 +213,42 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 			if e.OSHint != "" {
 				signal += ":" + e.OSHint
 			}
-			_ = c.store.AddOSGuess(id, fam, conf, signal)
+			if err := c.store.AddOSGuess(id, fam, conf, signal); err != nil {
+				return err
+			}
 		}
 		if fam, conf := fingerprint.OSFromTTL(e.TTL); fam != "" {
-			_ = c.store.AddOSGuess(id, fam, conf, "ttl:"+strconv.Itoa(int(e.TTL)))
+			if err := c.store.AddOSGuess(id, fam, conf, "ttl:"+strconv.Itoa(int(e.TTL))); err != nil {
+				return err
+			}
 		}
-		if e.Protocol == model.ProtoMDNS && e.Service != "" {
+		// The mDNS service is a weak Apple hint. It is dropped when the model
+		// says otherwise: a known non-Apple model (Samba's "MacSamba") on any
+		// service, or a model OSFromDevice already judges on a device-info
+		// announcement. An unrecognised model keeps the hint (e.g.
+		// Xserve1,1).
+		if e.Protocol == model.ProtoMDNS && e.Service != "" && !fingerprint.IsNonAppleModel(e.Device) &&
+			!(e.Service == "device-info" && deviceFamily(e.Device) != "") {
 			if fam, conf := fingerprint.OSFromService(e.Service); fam != "" {
-				_ = c.store.AddOSGuess(id, fam, conf, "mdns:"+e.Service)
+				if err := c.store.AddOSGuess(id, fam, conf, "mdns:"+e.Service); err != nil {
+					return err
+				}
 			}
 		}
 		if e.Device != "" {
-			_ = c.store.SetDevice(id, e.Device)
+			if err := c.store.SetDevice(id, e.Device); err != nil {
+				return err
+			}
 			if fam, conf := fingerprint.OSFromDevice(e.Device); fam != "" {
-				_ = c.store.AddOSGuess(id, fam, conf, "model:"+e.Device)
+				if err := c.store.AddOSGuess(id, fam, conf, "model:"+e.Device); err != nil {
+					return err
+				}
 			}
 		}
 		if e.Domain != "" || e.Role != "" {
-			_ = c.store.AddDomainRel(id, e.Domain, e.Role)
+			if err := c.store.AddDomainRel(id, e.Domain, e.Role); err != nil {
+				return err
+			}
 		}
 		// A first-hop redundancy virtual MAC is not a NIC vendor: it is the
 		// well-known address a standby group answers for the virtual gateway
@@ -167,22 +256,28 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		// OUI vendor, which would just read "Cisco" and hide the fact that
 		// this is the *expected* claimant of a gateway address.
 		if label, ok := fingerprint.FHRPVirtual(e.SrcMAC); ok {
-			_ = c.store.SetVendor(id, label)
+			if err := c.store.SetVendor(id, label); err != nil {
+				return err
+			}
 		} else if v := fingerprint.Vendor(e.SrcMAC); v != "" {
-			_ = c.store.SetVendor(id, v)
+			if err := c.store.SetVendor(id, v); err != nil {
+				return err
+			}
 		} else if fingerprint.IsLocallyAdministered(e.SrcMAC) {
 			// No OUI match and the U/L bit is set: the host is using a
 			// locally-administered (typically randomized) MAC, so its real
 			// vendor is hidden. Surface that rather than leaving the vendor
 			// blank, which would read the same as a merely-unknown OUI.
-			_ = c.store.SetVendor(id, fingerprint.LocallyAdministered)
-		}
-		if e.Query != "" {
-			_ = c.store.AddWantedName(e.SrcIP, e.Query)
-		}
-		if e.WantedIP != "" {
-			_ = c.store.AddWantedIP(e.WantedIP)
+			if err := c.store.SetVendor(id, fingerprint.LocallyAdministered); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// deviceFamily returns the OS family OSFromDevice names for a model, or "".
+func deviceFamily(device string) string {
+	fam, _ := fingerprint.OSFromDevice(device)
+	return fam
 }

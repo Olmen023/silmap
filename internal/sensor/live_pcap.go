@@ -37,13 +37,19 @@ func (r *pcapReader) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
 func (r *pcapReader) Close() { r.h.Close() }
 
 // NewLiveSource opens iface for capture, applies the BPF filter and starts
-// reading. Promiscuous mode is deliberately OFF: ARP, mDNS, LLMNR, NBT-NS and
-// DHCP are broadcast/multicast and reach the NIC without it, and staying out
-// of promiscuous mode is quieter and narrower in scope.
+// reading. It refuses an interface whose link type is not Ethernet (see
+// checkLiveLinkType). Promiscuous mode is deliberately OFF: broadcast traffic
+// (ARP, DHCP, NBT-NS, Browser) always reaches the NIC; multicast reaches it
+// only for groups the host has joined (see the README, Status). Staying out of
+// promiscuous mode is quieter and narrower in scope.
 func NewLiveSource(iface, bpf string, snaplen int32) (*LiveSource, error) {
 	h, err := pcap.OpenLive(iface, snaplen, false, liveReadTimeout)
 	if err != nil {
 		return nil, liveOpenError(iface, err)
+	}
+	if err := checkLiveLinkType(iface, h.LinkType()); err != nil {
+		h.Close()
+		return nil, err
 	}
 	if bpf != "" {
 		if err := h.SetBPFFilter(bpf); err != nil {

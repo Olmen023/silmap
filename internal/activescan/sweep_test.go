@@ -223,15 +223,26 @@ type errInUse string
 
 func (e errInUse) Error() string { return string(e) }
 
-// fakeAuditor records the sweep audit callbacks.
+// fakeAuditor records the sweep audit callbacks. startErr and stopErr, when
+// set, make the matching callback fail.
 type fakeAuditor struct {
 	startTargets  int
 	stopSent      int
 	starts, stops int
+	startErr      error
+	stopErr       error
 }
 
-func (a *fakeAuditor) SweepStart(_ string, targets int) { a.starts++; a.startTargets = targets }
-func (a *fakeAuditor) SweepStop(sent int)               { a.stops++; a.stopSent = sent }
+func (a *fakeAuditor) SweepStart(_ string, targets int) error {
+	a.starts++
+	a.startTargets = targets
+	return a.startErr
+}
+func (a *fakeAuditor) SweepStop(sent int) error {
+	a.stops++
+	a.stopSent = sent
+	return a.stopErr
+}
 
 func TestSweepAuditsSuccess(t *testing.T) {
 	r := roeForCIDRs(t, "10.0.0.0/30") // usable .1, .2

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,14 +107,29 @@ func TestVTPAndMgmtFactRendering(t *testing.T) {
 	}
 }
 
+// TestNDPSolicitationIsNoARPRequest: an NDP solicitation names a wanted IP too,
+// but it is not ARP traffic, so it never counts towards an ARP sweep.
+func TestNDPSolicitationIsNoARPRequest(t *testing.T) {
+	st := store.NewMemory()
+	consume(t, st, model.Event{Protocol: model.ProtoNDP, Iface: "eth0", SrcIP: "2001:db8::8", SrcMAC: "02:00:00:00:00:08",
+		Timestamp: time.Unix(1700000000, 0), WantedIP: "2001:db8::99"})
+	if got := st.WantedIPs(); len(got) != 1 {
+		t.Errorf("wanted IPs = %q, want the solicited address", got)
+	}
+	if got := st.ARPRequests(); len(got) != 0 {
+		t.Errorf("ARP requests = %+v, want none", got)
+	}
+}
+
 // What the correlator itself derives for a host: the queried name cleaned
 // of control characters, the device model as an OS signal, and the IPs the
 // host ARP-requested.
 func TestHostProjection(t *testing.T) {
 	st := store.NewMemory()
 	mac := "3c:22:fb:00:00:01"
+	asked := time.Unix(1700000000, 0).UTC()
 	consume(t, st,
-		model.Event{Protocol: model.ProtoARP, Iface: "eth0", SrcIP: "10.0.0.8", SrcMAC: mac, Timestamp: time.Now(), WantedIP: "10.0.0.99"},
+		model.Event{Protocol: model.ProtoARP, Iface: "eth0", SrcIP: "10.0.0.8", SrcMAC: mac, Timestamp: asked, WantedIP: "10.0.0.99"},
 		model.Event{Protocol: model.ProtoMDNS, Iface: "eth0", SrcIP: "10.0.0.8", SrcMAC: mac, Timestamp: time.Now(), Device: "Macmini8,1"},
 		model.Event{Protocol: model.ProtoLLMNR, Iface: "eth0", SrcIP: "10.0.0.8", SrcMAC: mac, Timestamp: time.Now(), Query: "WPAD\r\n"},
 	)
@@ -126,6 +142,9 @@ func TestHostProjection(t *testing.T) {
 	}
 	if got := st.WantedIPs(); !reflect.DeepEqual(got, []string{"10.0.0.99"}) {
 		t.Errorf("wanted IPs = %q", got)
+	}
+	if got := st.ARPRequests(); len(got) != 1 || got[0].MAC != mac || got[0].IP != "10.0.0.8" || got[0].Target != "10.0.0.99" || !got[0].First.Equal(asked) {
+		t.Errorf("ARP requests = %+v, want %s/10.0.0.8 asking 10.0.0.99 at %v", got, mac, asked)
 	}
 	if got := st.WantedNames(); !reflect.DeepEqual(got, []string{"WPAD"}) {
 		t.Errorf("wanted names = %q, want [WPAD] (cleaned)", got)
@@ -147,5 +166,16 @@ func TestServiceOSGuessOnlyForMDNS(t *testing.T) {
 	}
 	if !reflect.DeepEqual(h.Services, []string{"airplay"}) {
 		t.Errorf("services = %q, want the service still recorded", h.Services)
+	}
+}
+
+// NetDomain comes off the wire (DHCP option 15) like Domain/Hostname: control
+// characters must not survive into the "domain" net fact.
+func TestNetDomainIsCleaned(t *testing.T) {
+	st := store.NewMemory()
+	consume(t, st, model.Event{Protocol: model.ProtoDHCP, Timestamp: time.Now(), NetDomain: "corp.local\n# evil\x00"})
+	got := factsOf(st, "domain")
+	if len(got) != 1 || got[0] != model.CleanText("corp.local\n# evil\x00") || strings.ContainsAny(got[0], "\n\x00") {
+		t.Errorf("domain facts = %q, want one value without control characters", got)
 	}
 }

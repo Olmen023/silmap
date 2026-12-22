@@ -21,7 +21,7 @@ func (DHCP) Protocol() model.Protocol { return model.ProtoDHCP }
 
 // Parse implements sensor.Parser.
 func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {
@@ -34,9 +34,24 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 	if tunnelled(pkt) {
 		return nil, false
 	}
+	// DHCPv4 exists only over IPv4 (DHCPv6 is UDP 546/547); its payload fields
+	// would otherwise be attributed to an IPv6 frame.
+	if pkt.Layer(layers.LayerTypeIPv4) == nil {
+		return nil, false
+	}
 
 	var d layers.DHCPv4
 	if !safeDecodeDHCP(&d, u.Payload) {
+		return nil, false
+	}
+
+	// A message with giaddr != 0 sent to port 67 (relay->server, or the server's
+	// reply to the relay) describes a client on another subnet: its chaddr,
+	// hostname and vendor are out of scope, and with no ciaddr/ACK the event has
+	// no SrcIP, so the sensor's scope check would not filter it. The relay's
+	// reply to the client (dst 68, RFC 1542 section 4.1.2) keeps giaddr but
+	// describes a client on the local segment, so it is kept.
+	if len(d.RelayAgentIP) > 0 && !d.RelayAgentIP.IsUnspecified() && u.DstPort == 67 {
 		return nil, false
 	}
 
@@ -56,9 +71,9 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 	// reply (no option 53) has no OFFER phase: it is the assignment itself.
 	ip := ""
 	switch {
-	case !d.ClientIP.IsUnspecified():
+	case dhcpHostAddr(d.ClientIP):
 		ip = d.ClientIP.String()
-	case d.Operation == layers.DHCPOpReply && (msg == "ack" || !dhcpHasMsgType(&d)) && !d.YourClientIP.IsUnspecified():
+	case d.Operation == layers.DHCPOpReply && (msg == "ack" || !dhcpHasMsgType(&d)) && dhcpHostAddr(d.YourClientIP):
 		ip = d.YourClientIP.String()
 	}
 
@@ -105,11 +120,25 @@ func dhcpIPs(d *layers.DHCPv4, t layers.DHCPOpt) []string {
 		}
 		var out []string
 		for i := 0; i+4 <= len(o.Data); i += 4 {
-			out = append(out, net.IP(o.Data[i:i+4]).String())
+			if a := net.IP(o.Data[i : i+4]); dhcpHostAddr(a) {
+				out = append(out, a.String())
+			}
 		}
 		return out
 	}
 	return nil
+}
+
+// dhcpHostAddr reports whether a 4-byte address can be a host's own address:
+// not unspecified (0.0.0.0), limited broadcast, multicast or loopback. A
+// directed broadcast would need the subnet mask and is not detected.
+func dhcpHostAddr(ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	return !ip4.IsUnspecified() && !ip4.IsMulticast() && !ip4.IsLoopback() &&
+		!ip4.Equal(net.IPv4bcast)
 }
 
 // safeDecodeDHCP decodes a DHCPv4 payload, recovering from a panic. gopacket's

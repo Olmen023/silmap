@@ -3,7 +3,9 @@ package report
 import (
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,6 +56,7 @@ func BuildGraph(inv Inventory) Graph {
 		if ip == "" {
 			return
 		}
+		ip = idText(ip)
 		if kindForIP[ip] == nil {
 			kindForIP[ip] = map[string]bool{}
 		}
@@ -81,17 +84,14 @@ func BuildGraph(inv Inventory) Graph {
 			addKind(q, "querier")
 		}
 	}
-	// contested holds every conflict IP (its node is always materialized). A
-	// Sequential one stays "contested": non-overlapping sightings do not rule
-	// out a takeover of a quiet host (the JSON report carries the windows).
-	contested := map[string]bool{}
+	// A "contested" node is always materialized. A Sequential conflict stays
+	// "contested": non-overlapping sightings do not rule out a takeover of a
+	// quiet host (the JSON report carries the windows).
 	for _, c := range inv.Conflicts {
-		contested[c.IP] = true
 		addKind(c.IP, "contested")
 	}
 
-	hostIPs := map[string]bool{}
-	hostByIP := map[string][]string{}
+	hostByIP := map[string][]string{} // idText(IP) → ids of the hosts holding it
 	hostByIPMAC := map[string]bool{}
 	hostByMAC := map[string]string{} // MAC → lowest host id carrying it
 	// owned lists the addresses a host owns: its primary IP, plus each other
@@ -105,7 +105,14 @@ func BuildGraph(inv Inventory) Graph {
 	// A host suspected of ARP-spoofing a gateway (inv.SuspectedARPSpoofing)
 	// owns no gateway IP it claims: the address then materializes as an "ip:"
 	// node carrying the gateway role, and the host is marked "suspect" instead.
+	// Ownership (hostByIP, which the queried edges use) is not affected by
+	// conflicts; only the infrastructure role is: a contested IP gives the
+	// infra role solely to a host whose MAC is Expected in the conflict
+	// (contestedNamer), so no claimant is credited with it.
 	barred := suspectGateways(inv)
+	poisoners := poisonerSet(inv.SuspectedNamePoisoning)
+	sweeper := sweeperMatcher(inv.SuspectedARPSweeps)
+	mayName := contestedNamer(inv.Conflicts)
 	owned := func(h model.Host) []string {
 		var out []string
 		if h.IP != "" && !barred[h.MAC][h.IP] {
@@ -119,7 +126,7 @@ func BuildGraph(inv Inventory) Graph {
 		return out
 	}
 	for _, h := range inv.Hosts {
-		id := "host:" + h.IP + "|" + h.MAC
+		id := "host:" + idText(h.IP+"|"+h.MAC)
 		node := Node{ID: id, Type: "host", Attr: map[string]string{}}
 		set := func(k, v string) {
 			if v != "" {
@@ -128,10 +135,10 @@ func BuildGraph(inv Inventory) Graph {
 		}
 		set("ip", h.IP)
 		if len(h.IPs) > 1 {
-			set("ips", strings.Join(h.IPs, ","))
+			set("ips", graphList(h.IPs))
 		}
 		set("mac", h.MAC)
-		set("hostnames", strings.Join(h.Hostnames, ","))
+		set("hostnames", graphList(h.Hostnames))
 		set("os", h.OS)
 		if h.OSConfidence > 0 {
 			node.Attr["os_confidence"] = strconv.FormatFloat(h.OSConfidence, 'f', -1, 64)
@@ -140,34 +147,47 @@ func BuildGraph(inv Inventory) Graph {
 		set("device", h.Device)
 		set("role", h.Role)
 		set("domain", h.Domain)
-		set("services", strings.Join(h.Services, ","))
-		set("sources", strings.Join(h.Sources, ","))
+		set("services", graphList(h.Services))
+		set("sources", graphList(h.Sources))
 		ips := owned(h)
+		var infraIPs []string
+		for _, ip := range ips {
+			if mayName(h.MAC, ip) {
+				infraIPs = append(infraIPs, ip)
+			}
+		}
 		var infra []string
-		if anyIn(inv.Gateways, ips) {
+		if anyIn(inv.Gateways, infraIPs) {
 			infra = append(infra, "gateway")
 		}
-		if anyIn(inv.DNSServers, ips) {
+		if anyIn(inv.DNSServers, infraIPs) {
 			infra = append(infra, "dns")
 		}
-		if anyIn(inv.DHCPServers, ips) {
+		if anyIn(inv.DHCPServers, infraIPs) {
 			infra = append(infra, "dhcp-server")
 		}
-		for _, ip := range ips {
+		for _, ip := range infraIPs {
 			if mgmtIPs[ip] {
 				infra = append(infra, "mgmt")
 				break
 			}
 		}
 		set("infra", strings.Join(infra, ","))
+		var suspect []string
 		if len(barred[h.MAC]) > 0 {
-			set("suspect", "arp-spoofing")
+			suspect = append(suspect, "arp-spoofing")
 		}
+		if poisoners[[2]string{h.MAC, h.IP}] {
+			suspect = append(suspect, "name-poisoning")
+		}
+		if sweeper(h) {
+			suspect = append(suspect, "arp-sweep")
+		}
+		set("suspect", strings.Join(suspect, ","))
 
 		g.Nodes = append(g.Nodes, node)
 		for _, ip := range ips {
-			hostIPs[ip] = true
-			hostByIP[ip] = append(hostByIP[ip], id)
+			hostByIP[idText(ip)] = append(hostByIP[idText(ip)], id)
 		}
 		hostByIPMAC[keyOf(h.IP, h.MAC)] = true
 		if h.MAC != "" {
@@ -177,15 +197,20 @@ func BuildGraph(inv Inventory) Graph {
 		}
 	}
 
-	// Name nodes: one per queried-but-unseen name. Names that lowercase to the
-	// same id are kept once (the names come sorted by name, so the first wins).
-	seenName := map[string]bool{}
+	// Name nodes: one per queried-but-unseen name. Names with the same id
+	// (lowercased, XML-invalid characters stripped) are kept once (the names
+	// come sorted by name, so the first wins), except that a later high-value
+	// name takes the node over: a junk spelling must not hide the mark.
+	nameNode := map[string]int{} // id → index in g.Nodes
 	for _, u := range inv.QueriedUnseen {
-		id := "name:" + strings.ToLower(u.Name)
-		if seenName[id] {
+		id := nameID(u.Name)
+		if i, ok := nameNode[id]; ok {
+			if a := g.Nodes[i].Attr; u.HighValue != "" && a["high_value"] == "" {
+				a["name"], a["high_value"] = u.Name, u.HighValue
+			}
 			continue
 		}
-		seenName[id] = true
+		nameNode[id] = len(g.Nodes)
 		node := Node{ID: id, Type: "name", Attr: map[string]string{}}
 		if u.Name != "" {
 			node.Attr["name"] = u.Name
@@ -200,8 +225,16 @@ func BuildGraph(inv Inventory) Graph {
 	// (infrastructure, silent or querier). A contested IP is the one exception:
 	// it is always materialized, even when a host owns the address, because the
 	// contested IP is a shared resource the claims edges point at.
+	// A querier address that several hosts hold is materialized too: which of
+	// them asked is not known, and an edge from each would be hosts x names.
+	// First and last are enough: a host adds its ids together, and the store
+	// never yields two hosts with one id.
+	shared := func(ip string) bool {
+		ids := hostByIP[ip]
+		return len(ids) > 1 && ids[0] != ids[len(ids)-1]
+	}
 	for ip, kinds := range kindForIP {
-		if hostIPs[ip] && !contested[ip] {
+		if len(hostByIP[ip]) > 0 && !kinds["contested"] && !(kinds["querier"] && shared(ip)) {
 			continue
 		}
 		node := Node{ID: "ip:" + ip, Type: "ip", Attr: map[string]string{}}
@@ -216,7 +249,7 @@ func BuildGraph(inv Inventory) Graph {
 	// router answering for the virtual gateway — is still one host), else "".
 	claimSource := func(ip, mac string) string {
 		if hostByIPMAC[keyOf(ip, mac)] {
-			return "host:" + ip + "|" + mac
+			return "host:" + idText(ip+"|"+mac)
 		}
 		return hostByMAC[mac]
 	}
@@ -228,7 +261,7 @@ func BuildGraph(inv Inventory) Graph {
 			if mac == "" || claimSource(c.IP, mac) != "" {
 				continue
 			}
-			id := "mac:" + mac
+			id := "mac:" + idText(mac)
 			if seenMac[id] {
 				continue
 			}
@@ -239,16 +272,16 @@ func BuildGraph(inv Inventory) Graph {
 
 	// Edges.
 	var edges []Edge
-	// Queried: every host that asked for a name links to its name node; when no
-	// host owns the querier IP, the querier's own "ip:" node links instead.
+	// Queried: the host that asked for a name links to its name node; when no
+	// host or more than one holds the querier IP, the "ip:" node links instead.
 	for _, u := range inv.QueriedUnseen {
-		target := "name:" + strings.ToLower(u.Name)
+		target := nameID(u.Name)
 		linked := map[string]bool{} // a host asking from two of its IPs links once
 		for _, q := range u.Queriers {
 			if q == "" {
 				continue
 			}
-			if ids := hostByIP[q]; len(ids) > 0 {
+			if ids := hostByIP[idText(q)]; len(ids) > 0 && !shared(idText(q)) {
 				for _, src := range ids {
 					if !linked[src] {
 						linked[src] = true
@@ -256,13 +289,13 @@ func BuildGraph(inv Inventory) Graph {
 					}
 				}
 			} else {
-				edges = append(edges, Edge{Source: "ip:" + q, Target: target, Type: "queried"})
+				edges = append(edges, Edge{Source: "ip:" + idText(q), Target: target, Type: "queried"})
 			}
 		}
 	}
 	// Claims: each MAC that claimed a contested IP links to that IP's node.
 	for _, c := range inv.Conflicts {
-		target := "ip:" + c.IP
+		target := "ip:" + idText(c.IP)
 		gw := containsString(inv.Gateways, c.IP)
 		expected := map[string]bool{}
 		for _, mac := range c.Expected {
@@ -274,7 +307,7 @@ func BuildGraph(inv Inventory) Graph {
 			}
 			src := claimSource(c.IP, mac)
 			if src == "" {
-				src = "mac:" + mac
+				src = "mac:" + idText(mac)
 			}
 			e := Edge{Source: src, Target: target, Type: "claims"}
 			attr := map[string]string{}
@@ -291,7 +324,11 @@ func BuildGraph(inv Inventory) Graph {
 		}
 	}
 
-	sort.Slice(g.Nodes, func(i, j int) bool { return g.Nodes[i].ID < g.Nodes[j].ID })
+	// Hosts with neither IP nor MAC share an id: the attributes order them.
+	sort.Slice(g.Nodes, func(i, j int) bool {
+		a, b := g.Nodes[i], g.Nodes[j]
+		return a.ID < b.ID || a.ID == b.ID && fmt.Sprint(a.Attr) < fmt.Sprint(b.Attr)
+	})
 	sort.Slice(edges, func(i, j int) bool {
 		a, b := edges[i], edges[j]
 		if a.Source != b.Source {
@@ -302,6 +339,10 @@ func BuildGraph(inv Inventory) Graph {
 		}
 		return a.Type < b.Type
 	})
+	// One edge per (source, target, type): two entries may share a node.
+	edges = slices.CompactFunc(edges, func(a, b Edge) bool {
+		return a.Source == b.Source && a.Target == b.Target && a.Type == b.Type
+	})
 	for i := range edges {
 		edges[i].ID = "e" + strconv.Itoa(i)
 	}
@@ -309,6 +350,14 @@ func BuildGraph(inv Inventory) Graph {
 
 	return g
 }
+
+// idText makes untrusted text safe for a node id: what XML cannot carry is
+// removed here, before ids are compared, so the GraphML writer cannot turn two
+// ids into one and both exporters use the same ids.
+func idText(s string) string { return sanitizeXML(strings.ToValidUTF8(s, "\uFFFD")) }
+
+// nameID is the id of a queried name's node.
+func nameID(name string) string { return "name:" + idText(strings.ToLower(name)) }
 
 // keyOf joins an IP and MAC into a single lookup key, unambiguous even for the
 // empty-string edge cases.
@@ -326,6 +375,21 @@ func containsString(list []string, v string) bool {
 // kindOrder is the canonical rendering order for an IP node's "kind" list, so
 // the comma-joined string is stable.
 var kindOrder = []string{"gateway", "dns", "dhcp-server", "mgmt", "silent", "querier", "contested", "reused"}
+
+// graphListEscaper escapes the list separator and its own escape character.
+var graphListEscaper = strings.NewReplacer(`\`, `\\`, `,`, `\,`)
+
+// graphList joins a list attribute with ",", escaping "\" as "\\" and "," as
+// "\," in each element, because a hostname may legitimately contain a comma
+// (DHCP option 12 is free-form). A list without either character is joined
+// exactly as before.
+func graphList(vals []string) string {
+	esc := make([]string, len(vals))
+	for i, v := range vals {
+		esc[i] = graphListEscaper.Replace(v)
+	}
+	return strings.Join(esc, ",")
+}
 
 func joinKinds(kinds map[string]bool) string {
 	var out []string
@@ -426,6 +490,10 @@ func GraphML(w io.Writer, inv Inventory) error {
 			keys = append(keys, graphmlKey{ID: "g_generated_at", For: "graph", AttrName: "generated_at", AttrType: "string"})
 			graph.Data = append(graph.Data, graphmlData{Key: "g_generated_at", Value: m.Generated.UTC().Format(time.RFC3339)})
 		}
+		// Always present with the metadata, true or false: the scope the
+		// graph was produced under.
+		keys = append(keys, graphmlKey{ID: "g_ipv6_link_local", For: "graph", AttrName: "ipv6_link_local", AttrType: "boolean"})
+		graph.Data = append(graph.Data, graphmlData{Key: "g_ipv6_link_local", Value: strconv.FormatBool(m.IPv6LinkLocal)})
 	}
 
 	for _, n := range g.Nodes {
@@ -511,9 +579,10 @@ func GraphJSON(w io.Writer, inv Inventory) error {
 		if !m.Generated.IsZero() {
 			meta["generated_at"] = m.Generated.UTC().Format(time.RFC3339)
 		}
-		if len(meta) > 0 {
-			out["meta"] = meta
-		}
+		// Always written with the metadata, true or false, so meta is never
+		// empty once Meta is set.
+		meta["ipv6_link_local"] = m.IPv6LinkLocal
+		out["meta"] = meta
 	}
 
 	enc := json.NewEncoder(w)

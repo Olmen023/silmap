@@ -4,6 +4,10 @@ package activescan
 
 import "errors"
 
+// Available reports whether this build can transmit the active sweep: false
+// here, true only on linux + cgo.
+const Available = false
+
 // PcapSender is a stub on non-(linux+cgo) builds: active injection needs
 // libpcap and a cgo toolchain. The default Windows/offline build keeps no
 // transmit path at all.

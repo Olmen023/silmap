@@ -5,12 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"silmap/internal/report"
-	"silmap/internal/roe"
 )
 
 // Subprocess harness: with SILMAP_TEST_MAIN set, the test binary runs the real
@@ -50,7 +48,7 @@ func TestMainVersionAndExitStatus(t *testing.T) {
 		t.Errorf("-version: code=%d stdout=%q, want 0 and \"silmap <version>\"", code, out)
 	}
 
-	_, serr, code := runMain(t, "-roe", filepath.Join(t.TempDir(), "absent.json"), "-out", t.TempDir())
+	_, serr, code := runMain(t, "-roe", filepath.Join(t.TempDir(), "absent.json"), "-pcap", "x.pcap", "-out", t.TempDir())
 	if code != 1 || !strings.Contains(serr, "silmap: ") {
 		t.Errorf("missing ROE: code=%d stderr=%q, want exit 1 and a \"silmap:\" message", code, serr)
 	}
@@ -115,26 +113,10 @@ func TestRunSourceOutsideScope(t *testing.T) {
 	}
 }
 
-// TestStartActiveSweepNeverTransmitsWithoutBackend: with an authorised
-// interface but no linux+cgo sender, the sweep must fail instead of starting.
-func TestStartActiveSweepNeverTransmitsWithoutBackend(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip("a linux+cgo build would open the real interface")
-	}
-	r, lerr := roe.Load(writeROE(t))
-	if lerr != nil {
-		t.Fatal(lerr)
-	}
-	wait, err := startActiveSweep(t.Context(), r, options{live: "eth0", activeDelay: 1, activeMax: 1}, nil)
-	if err == nil || wait != nil || !strings.Contains(err.Error(), "requires a linux + cgo build") {
-		t.Fatalf("err=%v wait=%v, want the missing-sender error and no running sweep", err, wait != nil)
-	}
-}
-
 // TestEmitOutOfScopeCounts: only non-zero removal counts reach the report.
 func TestEmitOutOfScopeCounts(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "o.json")
-	err := emit(options{format: "json", outFile: out}, report.Meta{Tool: "t"}, nil, nil, nil, nil, nil, nil,
+	err := emit(options{format: "json", outFile: out}, report.Meta{Tool: "t"}, nil, nil, nil, nil, nil, nil, nil,
 		map[string]uint64{"src_out_of_scope": 4, "iface_not_allowed": 0})
 	if err != nil {
 		t.Fatal(err)
@@ -159,11 +141,11 @@ func TestEmitOutOfScopeCounts(t *testing.T) {
 func TestEmitOutputPathErrors(t *testing.T) {
 	meta := report.Meta{Tool: "t"}
 	dir := t.TempDir()
-	if err := emit(options{format: "json", outFile: dir}, meta, nil, nil, nil, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "is a directory") {
+	if err := emit(options{format: "json", outFile: dir}, meta, nil, nil, nil, nil, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "is a directory") {
 		t.Errorf("directory as -o: err = %v, want \"is a directory\"", err)
 	}
 	missing := filepath.Join(dir, "no", "such", "o.json")
-	if err := emit(options{format: "json", outFile: missing}, meta, nil, nil, nil, nil, nil, nil, nil); err == nil {
+	if err := emit(options{format: "json", outFile: missing}, meta, nil, nil, nil, nil, nil, nil, nil, nil); err == nil {
 		t.Error("missing parent directory should fail")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "no")); err == nil {

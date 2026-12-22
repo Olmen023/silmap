@@ -2,6 +2,7 @@ package store
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -37,6 +38,35 @@ func roundTrip(t *testing.T, s Store) {
 	must(s.AddNetFact("gateway", "10.0.0.1")) // duplicate fact ignored
 	must(s.AddWantedIP("10.0.0.99"))
 	must(s.AddWantedIP("10.0.0.99")) // duplicate IP ignored
+
+	// ARP requests: the earliest time wins in both arrival orders. base and
+	// base+0.5s differ only in the fraction, whose RFC 3339 text sorts the
+	// wrong way round, and zoned is earlier although its text reads later.
+	const reqMAC = "02:00:00:00:00:50"
+	base := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
+	half := base.Add(500 * time.Millisecond)
+	zoned := base.Add(-time.Hour).In(time.FixedZone("east", 2*3600))
+	must(s.AddARPRequest(reqMAC, "10.0.0.50", "10.0.0.2", half))
+	must(s.AddARPRequest(reqMAC, "10.0.0.50", "10.0.0.2", base)) // earlier, arrives last
+	must(s.AddARPRequest(reqMAC, "10.0.0.50", "10.0.0.10", base))
+	must(s.AddARPRequest(reqMAC, "10.0.0.50", "10.0.0.10", half)) // later, ignored
+	must(s.AddARPRequest(reqMAC, "10.0.0.50", "10.0.0.3", base))
+	must(s.AddARPRequest(reqMAC, "10.0.0.50", "10.0.0.3", zoned))
+	must(s.AddARPRequest("", "10.0.0.9", "10.0.0.2", base)) // no MAC: kept
+	must(s.AddARPRequest(reqMAC, "", "10.0.0.2", base))     // no IP: kept
+	must(s.AddARPRequest("", "", "10.0.0.2", base))         // no requester: ignored
+	must(s.AddARPRequest(reqMAC, "10.0.0.50", "", base))    // no target: ignored
+	must(s.AddARPRequest(reqMAC, "10.0.0.50", "10.0.0.4", time.Time{}))
+	wantARP := []ARPRequest{
+		{MAC: "", IP: "10.0.0.9", Target: "10.0.0.2", First: base},
+		{MAC: reqMAC, IP: "", Target: "10.0.0.2", First: base},
+		{MAC: reqMAC, IP: "10.0.0.50", Target: "10.0.0.10", First: base},
+		{MAC: reqMAC, IP: "10.0.0.50", Target: "10.0.0.2", First: base},
+		{MAC: reqMAC, IP: "10.0.0.50", Target: "10.0.0.3", First: zoned.UTC()},
+	}
+	if got := s.ARPRequests(); !reflect.DeepEqual(got, wantARP) {
+		t.Errorf("ARPRequests =\n%+v\nwant\n%+v", got, wantARP)
+	}
 
 	hosts := s.Hosts()
 	if len(hosts) != 1 {

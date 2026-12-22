@@ -1,0 +1,69 @@
+name: Bug report
+description: Something in silmap does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems (a crash from a crafted packet, data outside the ROE in a report, packets sent unexpectedly) go through private vulnerability reporting instead; see [SECURITY.md](https://github.com/Olmen023/silmap/blob/main/SECURITY.md).
+
+        Do not attach real captures or ROE files from an engagement. Remove engagement names, operators, addresses and hostnames, or reproduce with a synthetic pcap.
+  - type: input
+    id: version
+    attributes:
+      label: silmap version
+      description: Output of `silmap -version`.
+      placeholder: silmap v0.2.0
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Binary or platform
+      options:
+        - silmap_<v>_linux_amd64
+        - silmap_<v>_linux_amd64_live
+        - silmap_<v>_linux_arm64
+        - silmap_<v>_linux_arm64_live
+        - silmap_<v>_windows_amd64.exe
+        - silmap_<v>_windows_amd64_npcap.exe
+        - Built from source (say how in the description)
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Capture source
+      options:
+        - Offline pcap (-pcap)
+        - Live capture (-live)
+        - Not related to capture
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command line
+      description: The full command, with paths and names anonymised.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what you expected
+      description: Include silmap's stderr output and the exit code.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: A synthetic pcap or the smallest input that shows the problem helps most.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: The report contains no real engagement data (captures, ROE contents, addresses, hostnames).
+          required: true

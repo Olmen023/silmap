@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"io"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -110,7 +111,7 @@ func TestBuildGraphCountsAndTypes(t *testing.T) {
 // os_confidence as a double, and the graph-level metadata key).
 func TestGraphMLParses(t *testing.T) {
 	inv := testGraphInventory()
-	inv.Meta = &Meta{Engagement: "ACME", Operator: "hugo", Generated: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	inv.Meta = &Meta{Engagement: "ACME", Operator: "analyst", Generated: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
 
 	var b bytes.Buffer
 	if err := GraphML(&b, inv); err != nil {
@@ -166,6 +167,9 @@ func TestGraphMLParses(t *testing.T) {
 	if keys["os_confidence"] != "double" {
 		t.Errorf("os_confidence attr.type = %q, want double", keys["os_confidence"])
 	}
+	if keys["ipv6_link_local"] != "boolean" {
+		t.Errorf("ipv6_link_local attr.type = %q, want boolean", keys["ipv6_link_local"])
+	}
 	if keys["type"] != "string" || keys["gateway"] != "string" {
 		t.Errorf("type/gateway keys should be string: type=%q gateway=%q", keys["type"], keys["gateway"])
 	}
@@ -204,7 +208,7 @@ func TestGraphMLHostileName(t *testing.T) {
 
 func TestGraphJSON(t *testing.T) {
 	inv := testGraphInventory()
-	inv.Meta = &Meta{Engagement: "ACME", Operator: "hugo", Generated: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	inv.Meta = &Meta{Engagement: "ACME", Operator: "analyst", Generated: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
 
 	var b bytes.Buffer
 	if err := GraphJSON(&b, inv); err != nil {
@@ -235,9 +239,10 @@ func TestGraphJSON(t *testing.T) {
 	if len(out.Nodes) != 8 || len(out.Edges) != 4 {
 		t.Errorf("graph json has %d nodes / %d edges, want 8 / 4", len(out.Nodes), len(out.Edges))
 	}
-	if out.Meta.Engagement != "ACME" || out.Meta.Operator != "hugo" {
-		t.Errorf("meta = %+v, want engagement ACME / operator hugo", out.Meta)
+	if out.Meta.Engagement != "ACME" || out.Meta.Operator != "analyst" {
+		t.Errorf("meta = %+v, want engagement ACME / operator analyst", out.Meta)
 	}
+
 	if out.Meta.GeneratedAt != "2026-11-30T12:00:00Z" {
 		t.Errorf("meta.generated_at = %q, want RFC3339", out.Meta.GeneratedAt)
 	}
@@ -392,5 +397,115 @@ func TestGraphClaimsExpectedAttribute(t *testing.T) {
 	}
 	if fhrp != 1 || other != 1 {
 		t.Errorf("claims edges = %d FHRP / %d other, want 1 each", fhrp, other)
+	}
+}
+
+// TestGraphIDsSanitized: two names (or other IDs from untrusted text) that
+// differ only in characters XML cannot carry get one node, not two nodes with
+// the same id in the GraphML, and the edges still match in both formats.
+func TestGraphIDsSanitized(t *testing.T) {
+	inv := Inventory{
+		QueriedUnseen: []UnseenName{
+			{Name: "files", Queriers: []string{"10.0.0.9"}},
+			{Name: "files\uFFFF", Queriers: []string{"10.0.0.9\uFFFF"}},
+			{Name: "a\xff", Queriers: []string{"10.0.0.9"}},
+			{Name: "a\ufffd", Queriers: []string{"10.0.0.9"}},
+		},
+		Hosts:     []model.Host{{IP: "10.0.0.5", MAC: "m\uFFFF"}},
+		Conflicts: []store.IPConflict{{IP: "10.0.0.1\x01", MACs: []string{"m\uFFFF", "n\x02"}}},
+	}
+	var x, j bytes.Buffer
+	if err := GraphML(&x, inv); err != nil {
+		t.Fatal(err)
+	}
+	if err := GraphJSON(&j, inv); err != nil {
+		t.Fatal(err)
+	}
+	var doc graphmlDoc
+	if err := xml.Unmarshal(x.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var js struct {
+		Nodes []struct{ ID string }
+		Edges []struct{ Source, Target string }
+	}
+	if err := json.Unmarshal(j.Bytes(), &js); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, n := range doc.Graph.Nodes {
+		if ids[n.ID] {
+			t.Errorf("duplicate GraphML node id %q", n.ID)
+		}
+		ids[n.ID] = true
+	}
+	if len(js.Nodes) != len(doc.Graph.Nodes) || len(js.Edges) != len(doc.Graph.Edges) {
+		t.Fatalf("JSON and GraphML differ in size")
+	}
+	for i, n := range js.Nodes {
+		if n.ID != doc.Graph.Nodes[i].ID {
+			t.Errorf("node %d: JSON id %q, GraphML id %q", i, n.ID, doc.Graph.Nodes[i].ID)
+		}
+	}
+	for i, e := range js.Edges {
+		g := doc.Graph.Edges[i]
+		if e.Source != g.Source || e.Target != g.Target || !ids[e.Source] || !ids[e.Target] {
+			t.Errorf("edge %d: JSON %q>%q, GraphML %q>%q, or an end has no node", i, e.Source, e.Target, g.Source, g.Target)
+		}
+	}
+}
+
+// TestGraphHighValueSurvivesIDClash: a junk spelling that sorts first and
+// shares wpad's node id does not take the high_value mark off the node.
+func TestGraphHighValueSurvivesIDClash(t *testing.T) {
+	queriers := map[string][]string{"W\uFFFFPAD": {"10.0.0.66"}, "wpad": {"10.0.0.5"}}
+	g := BuildGraph(Inventory{QueriedUnseen: unresolvedNames(nil, queriers)})
+	for _, n := range g.Nodes {
+		if n.ID == "name:wpad" {
+			if n.Attr["high_value"] != highValueReason("wpad") || n.Attr["name"] != "wpad" {
+				t.Errorf("name:wpad = %q, want the wpad name and its high_value", n.Attr)
+			}
+			return
+		}
+	}
+	t.Fatalf("no name:wpad node in %+v", g.Nodes)
+}
+
+// TestGraphQueriedFromSharedIP: with several hosts holding the querier IP,
+// nobody knows which of them asked: one edge from its "ip:" node per name,
+// not one per host and name.
+func TestGraphQueriedFromSharedIP(t *testing.T) {
+	var hosts []model.Host
+	for _, mac := range []string{"aa:00:00:00:00:01", "aa:00:00:00:00:02", "aa:00:00:00:00:03"} {
+		hosts = append(hosts, model.Host{IP: "10.0.0.9", IPs: []string{"10.0.0.9"}, MAC: mac})
+	}
+	queriers := map[string][]string{"a": {"10.0.0.9"}, "b": {"10.0.0.9"}}
+	g := BuildGraph(BuildInventory(hosts, queriers, nil, nil, nil, nil))
+	var edges []string
+	for _, e := range g.Edges {
+		edges = append(edges, e.Source+">"+e.Target)
+	}
+	if got := strings.Join(edges, " "); got != "ip:10.0.0.9>name:a ip:10.0.0.9>name:b" {
+		t.Errorf("edges = %s, want one per name from the ip node", got)
+	}
+	for _, n := range g.Nodes {
+		if n.ID == "ip:10.0.0.9" {
+			if n.Attr["kind"] != "querier" {
+				t.Errorf("ip node kind = %q, want querier", n.Attr["kind"])
+			}
+			return
+		}
+	}
+	t.Error("no ip:10.0.0.9 node")
+}
+
+// TestGraphSameIDHostsOrder: two hosts with neither IP nor MAC share an id;
+// their order in the graph does not depend on the order they arrive in.
+func TestGraphSameIDHostsOrder(t *testing.T) {
+	a, b := model.Host{Hostnames: []string{"a"}}, model.Host{Hostnames: []string{"b"}}
+	ab := BuildGraph(Inventory{Hosts: []model.Host{a, b}})
+	ba := BuildGraph(Inventory{Hosts: []model.Host{b, a}})
+	if !reflect.DeepEqual(ab, ba) {
+		t.Errorf("graph depends on host order:\n%+v\n%+v", ab, ba)
 	}
 }

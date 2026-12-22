@@ -4,7 +4,6 @@ import (
 	"net"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -24,12 +23,15 @@ import (
 // reversed address is the responder's own source IP.
 type LLMNR struct{}
 
+// llmnrTypeANY is QTYPE ANY (255), which gopacket does not name.
+const llmnrTypeANY = layers.DNSType(255)
+
 // Protocol implements sensor.Parser.
 func (LLMNR) Protocol() model.Protocol { return model.ProtoLLMNR }
 
 // Parse implements sensor.Parser.
 func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {
@@ -39,7 +41,7 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 5355 && u.DstPort != 5355 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 
@@ -61,21 +63,44 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 	switch {
 	case dns.QR && len(dns.Answers) > 0 && isReverseResponse(&dns):
 		// Reverse response: only a PTR for the responder's own address names it.
-		ev.Hostname = llmnrPTRHostname(&dns, ip)
+		ev.Hostname = ptrOwnHostname(&dns, ip)
 		ev.Summary = "llmnr reverse response"
 		if ev.Hostname != "" {
 			ev.Summary += " " + ev.Hostname
 		}
 	case dns.QR && len(dns.Answers) > 0:
-		// Response: the answer names the responder (this host).
-		if n := firstHostname(&dns); !isArpaName(n) {
-			ev.Hostname = n
+		// Response: the answer names the responder (this host) — unless its
+		// address records carry another address (a proxy, or Responder -e),
+		// which must not name the sender. The evidence stays in the Summary.
+		// mixed is ignored: LLMNR carries no services or model to split.
+		own, foreign, _ := mdnsAddrOwner(&dns, ip)
+		switch {
+		case foreign:
+			ev.Summary = "llmnr response for another address"
+			if name, addr := firstForeignAddr(&dns, ip); name != "" {
+				ev.Summary += ": " + name + " -> " + addr
+			}
+		case own != "":
+			ev.Hostname = own
+			ev.Summary = "llmnr response " + ev.Hostname
+		default:
+			if n := firstHostname(&dns); !isArpaName(n) {
+				ev.Hostname = n
+			}
+			ev.Summary = "llmnr response " + ev.Hostname
 		}
-		ev.Summary = "llmnr response " + ev.Hostname
 	case !dns.QR && len(dns.Questions) > 0 && isArpaName(string(dns.Questions[0].Name)):
 		// Reverse query: it asks who owns an address. That is no name the host
 		// expects to exist, so it is not a Query (no poisoning candidate).
 		ev.Summary = "llmnr reverse query for " + string(dns.Questions[0].Name)
+	case !dns.QR && len(dns.Questions) > 0 && dns.Questions[0].Type == llmnrTypeANY:
+		// Uniqueness verification (RFC 4795 section 4.1): at start-up, on wake
+		// or on a new address a responder queries its OWN name to check that
+		// nobody else holds it, and implementations send that query with type
+		// ANY. Resolvers look names up with A/AAAA, so this is no lookup:
+		// answering it yields a name conflict, not a connection. It is not a Query (no poisoning candidate). The name is
+		// not taken as the Hostname either: the claim is still tentative.
+		ev.Summary = "llmnr uniqueness probe for " + string(dns.Questions[0].Name)
 	case !dns.QR && len(dns.Questions) > 0:
 		// Query (QR=0): a name the host expects to exist on the segment. The
 		// QR guard matters — a negative/empty response (QR=1, no answer) can echo
@@ -87,6 +112,25 @@ func (LLMNR) Parse(f sensor.Frame) (*model.Event, bool) {
 		ev.Summary = "llmnr"
 	}
 	return ev, true
+}
+
+// firstForeignAddr returns the name and address of the first A/AAAA record of
+// srcIP's family (answers, then additionals) that carries another address.
+func firstForeignAddr(d *layers.DNS, srcIP string) (name, addr string) {
+	src := net.ParseIP(srcIP)
+	if src == nil {
+		return "", ""
+	}
+	want := layers.DNSTypeAAAA
+	if src.To4() != nil {
+		want = layers.DNSTypeA
+	}
+	for _, rr := range append(append([]layers.DNSResourceRecord{}, d.Answers...), d.Additionals...) {
+		if rr.Type == want && !rr.IP.Equal(src) {
+			return string(rr.Name), rr.IP.String()
+		}
+	}
+	return "", ""
 }
 
 // isArpaName reports whether name lies under the reverse-mapping ".arpa"
@@ -113,13 +157,14 @@ func isReverseResponse(d *layers.DNS) bool {
 	return false
 }
 
-// llmnrPTRHostname returns the host name a reverse (PTR) response gives for
-// the responder, or "". It is accepted only when the PTR owner name maps back
-// to the responder's own source IP — the owner of an address answers for it —
-// and the target is a plain host name (not ".arpa", not a service name).
+// ptrOwnHostname (shared with mDNS) returns the host name a reverse (PTR)
+// response gives for the responder, or "". It is accepted only when the PTR
+// owner name maps back to the responder's own source IP — the owner of an
+// address answers for it — and the target is a plain host name (not ".arpa",
+// not a service name).
 // Anything else (a PTR for another address, e.g. answered over the other IP
 // family, or a malformed reverse name) leaves the responder unnamed.
-func llmnrPTRHostname(d *layers.DNS, srcIP string) string {
+func ptrOwnHostname(d *layers.DNS, srcIP string) string {
 	src := net.ParseIP(srcIP)
 	if src == nil {
 		return ""

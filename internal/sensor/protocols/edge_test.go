@@ -323,29 +323,6 @@ func TestEdgeSrcAddrsMissingLayers(t *testing.T) {
 
 // ---------------------------------------------------------------- CDP
 
-func TestEdgeCDPFirstIPv4(t *testing.T) {
-	v6 := net.ParseIP("2001:db8::1")
-	cases := []struct {
-		name string
-		in   []net.IP
-		want string
-	}{
-		{"nil", nil, ""},
-		{"empty", []net.IP{}, ""},
-		{"ipv6 only", []net.IP{v6}, ""},
-		{"nil entry", []net.IP{nil}, ""},
-		{"3-byte garbage", []net.IP{{10, 0, 0}}, ""},
-		{"ipv6 then ipv4", []net.IP{v6, nil, {10, 9, 0, 3}}, "10.9.0.3"},
-		{"16-byte form", []net.IP{net.ParseIP("10.9.0.4")}, "10.9.0.4"},
-		{"first of two", []net.IP{{10, 9, 0, 5}, {10, 9, 0, 6}}, "10.9.0.5"},
-	}
-	for _, c := range cases {
-		if got := firstIPv4(c.in); got != c.want {
-			t.Errorf("%s: firstIPv4 = %q, want %q", c.name, got, c.want)
-		}
-	}
-}
-
 // ---------------------------------------------------------------- Browser
 
 func TestEdgeIndexCI(t *testing.T) {
@@ -402,7 +379,7 @@ func TestEdgeBrowseRole(t *testing.T) {
 		{"host full", cat(slot, edgeBrowseBody(0x01, 6, 1, 0x10)), "dc", "host-announce", "Windows 7 / Server 2008 R2"},
 		{"lowercase mailslot", cat("\\mailslot\\browse\x00", edgeBrowseBody(0x01, 5, 1, 0x02)), "server", "host-announce", "Windows XP"},
 		{"domain announce", cat(slot, edgeBrowseBody(0x0c, 10, 0, 0x01)), "workstation", "domain-announce", "Windows 10/11 / Server 2016+"},
-		{"local master", cat(slot, edgeBrowseBody(0x0f, 5, 2, 0x20)), "dc", "local-master-announce", "Windows Server 2003"},
+		{"local master", cat(slot, edgeBrowseBody(0x0f, 5, 2, 0x08)), "dc", "local-master-announce", "Windows Server 2003"},
 		// Truncated announcements: 23 bytes lack the OS version, 24..27 lack the
 		// ServerType flags. No read past the end.
 		{"cut at 23", cat(slot, edgeBrowseBody(0x01, 6, 1, 0x10)[:23]), "", "host-announce", ""},
@@ -557,6 +534,28 @@ func TestEdgeNBTNSParseBranches(t *testing.T) {
 		}
 		if ev.TTL != 128 || ev.SrcIP != "10.9.0.5" {
 			t.Errorf("%s: TTL/SrcIP = %d/%q, want 128/10.9.0.5", c.name, ev.TTL, ev.SrcIP)
+		}
+	}
+	// A node-status query looks up no name that could be poisoned: it sets no
+	// Query, whichever of the two conditions (wildcard name, NBSTAT question
+	// type) identifies it.
+	for _, c := range []struct {
+		name  string
+		nb    string
+		qtype byte
+	}{
+		{"named host, NBSTAT", "PC9", 0x21},
+		{"wildcard, NB qtype", "*", 0x20},
+	} {
+		p := edgeNBNS(0x0110, c.nb, 0x00)
+		p[47] = c.qtype
+		ev, ok := edgeParse(NBTNS{}, edgeUDP(t, 137, 137, p))
+		if !ok {
+			t.Errorf("%s: not parsed", c.name)
+			continue
+		}
+		if ev.Query != "" || ev.Summary != "nbt-ns node-status query" {
+			t.Errorf("%s: query=%q summary=%q, want no query and the node-status summary", c.name, ev.Query, ev.Summary)
 		}
 	}
 	// Only one side on port 137 is enough.
@@ -925,6 +924,9 @@ func TestEdgeWSDActionFromHeaderOnly(t *testing.T) {
 		{`<wsa:ActionX>u/hello</wsa:ActionX>`, "action", "", false},
 		{`</wsa:Action>`, "action", "", false},
 		{`no tags here`, "action", "", false},
+		// Payload cut inside the start tag: name in the last byte, and no closing ">".
+		{`<d:Types`, "types", "", false},
+		{`<d:Types xmlns:d="urn:x"`, "types", "", true},
 	}
 	for _, c := range elems {
 		if got, found := wsdElement(c.in, c.name); got != c.want || found != c.found {

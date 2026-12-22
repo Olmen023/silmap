@@ -7,6 +7,598 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+### Added
+
+- **`-oui <file.csv>` extends the MAC-vendor lookup.** The operator downloads
+  the IEEE Registration Authority public OUI listing (MA-L, MA-M and MA-S
+  CSVs, one file per run) and silmap names the vendor of hosts whose OUI the
+  built-in table does not know, using the longest matching prefix. Nothing
+  from the IEEE ships with silmap. Curated labels, the virtual-gateway labels
+  and `locally administered` never change. The file is untrusted: 32 MiB and
+  200000 rows at most, names cleaned and cut to 128 characters, bad rows
+  skipped and counted, and rows named like a VM platform or a virtual-gateway
+  label are skipped, as are the split blocks the IEEE lists under its own
+  name. The vendor is set at capture time, so a reused `-db` is not relabeled.
+- **The audit log records the `-oui` file.** With `-oui`, `session_start` also
+  carries `oui_file` (the name without its directory) and `oui_sha256` (of the
+  bytes loaded). Without it the record is unchanged.
+- **ARP-sweep suspects.** A host that ARP-requests 32 or more different
+  addresses within 10 seconds is reported as a possible scanner in every
+  format but CSV (`suspected_arp_sweeps` in the JSON), with the range and the
+  time it took. Addresses nobody else asked for are listed there and no longer
+  fill the silent hosts. `-arp-sweep-ips` and `-arp-sweep-window` change the
+  threshold, and `-arp-sweep-ips 0` turns it off. A lead, not a verdict: a
+  restarted gateway or a monitoring server can look the same. Databases gain
+  one table (`arp_requests`) when opened.
+- **Name-poisoning suspects.** A host holding four or more names that other
+  hosts queried over LLMNR, NBT-NS or mDNS (at most one IPv4 address, unless
+  it is also an ARP-spoofing suspect) is reported as a suspected name
+  poisoner: `suspected_name_poisoning` in the JSON, a summary line and a
+  warning, a Markdown section, a findings item, a priority-target reason and
+  `suspect=name-poisoning` on its graph node. Before, a Responder-style
+  poisoner answering with its own address took every name it answered, so
+  those names, and the WPAD note, left `queried_unseen` exactly when
+  poisoning was happening; when the host is flagged they now stay there
+  with `answered_by`. A server with several aliases looks the same, so it
+  is a suspect, not a verdict.
+- **Opt-in IPv6 link-local scope in the ROE.** The new optional field
+  `"ipv6_link_local": true` authorizes IPv6 link-local addresses
+  (`fe80::/10`) seen through an authorized interface, so what the existing
+  parsers see over IPv6 link-local (mDNS, SSDP, LLDP) is kept instead of
+  dropped. It is off by default, so existing ROE files keep their exact
+  scope; it never covers IPv4 link-local or IPv4-mapped addresses, and it
+  does not replace `in_scope_cidrs`, which still scopes global IPv6. The
+  `session_start` audit record now always includes `ipv6_link_local` (true
+  or false). The README documents every ROE field. With `-live` the field
+  also widens the capture filter to ICMPv6 (directly or behind one
+  Hop-by-Hop header, as MLD has) and UDP 547 or 521 to or from a link-local
+  address or to a multicast group; unicast between two global addresses is
+  not passed live, the filter is unchanged with the field off, and the
+  startup line prints the filter applied. Multicast groups the sensor host
+  has not joined (ff02::1:2, ff02::9, ff02::16, other hosts' solicited-node
+  groups) may still be dropped by the network card.
+- **IPv6 Neighbor Discovery parser (NDP), opt-in.** With `ipv6_link_local`
+  set, silmap decodes Router and Neighbor Solicitations and Advertisements,
+  Duplicate Address Detection and Redirects: the IPv6 default gateway, the
+  DHCPv6 managed/other flags, RDNSS resolvers, the DNSSL domain, and hosts
+  with their link-local, global and privacy addresses, bound to a MAC only
+  when the advertisement carries that evidence. Advertised on-link prefixes
+  are stored as a new network fact (`ipv6-prefix`, listed in the reports by a
+  later entry below) when they lie inside an in-scope network. Messages with a hop
+  limit other than 255, Router Advertisements and Redirects not sent from a
+  link-local address, fragmented ones, and unspecified, multicast, loopback
+  or IPv4-mapped host addresses are dropped; the parser has its own fuzz
+  target (also in `make fuzz`). Without the ROE field nothing changes.
+- **DHCPv6 parser, opt-in.** With `ipv6_link_local` set, silmap decodes
+  DHCPv6: from client messages the host's name (Client FQDN, kept whole as
+  a hostname) and its vendor class as an OS hint; from server
+  Advertise/Reply messages the DNS servers and search domain handed out
+  (never from a client message), and the sender labelled
+  `dhcpv6-server-or-relay` (it may be a relay agent, so it is not listed as
+  a DHCP server). DUIDs are logged in the event summary only,
+  the MAC inside a DUID is never trusted, and assigned addresses are not
+  turned into hosts. Relay messages, mismatched types and ports and
+  non-unicast or IPv4-mapped sources are dropped; fuzz target `FuzzDHCPv6`,
+  also in `make fuzz`.
+- **Report metadata records `ipv6_link_local`.** The JSON report and the JSON
+  graph gain `meta.ipv6_link_local` (always present, true or false), GraphML
+  a boolean `ipv6_link_local` attribute on the `<graph>`, and the Markdown
+  header line ends with "IPv6 link-local in scope: yes/no". The output
+  format is only extended: no field is renamed or removed, so consumers that
+  ignore unknown fields keep working. Text and CSV have no metadata and are unchanged.
+
+- **Security policy and issue templates.** `SECURITY.md` lists the supported
+  versions and asks for vulnerabilities to be reported privately through
+  GitHub's private vulnerability reporting. Bug and feature templates remind
+  reporters to keep engagement data out of public issues; blank issues are
+  disabled and the issue chooser links to the private channel.
+
+- **Advertised IPv6 prefixes in the reports.** The on-link prefixes NDP
+  Router Advertisements announce (kept only inside an in-scope network) are
+  now listed as "Advertised IPv6 prefixes (NDP)" in the summary and Markdown
+  report and as `ipv6_prefixes` in the JSON inventory (a new, omitted-when-
+  empty field). With a reused `-db`, the report filters them again by the
+  current ROE and counts removals under `prefix`.
+- **Synthetic IPv6 sample capture.** `go run ./cmd/gendemo -ipv6 <file>`
+  writes a capture of fixed, synthetic frames with a Router Advertisement, Duplicate
+  Address Detection, a Neighbor Advertisement, an ARP reply and a DHCPv6
+  Solicit/Advertise; a test runs it end to end with IPv6 link-local scope on
+  and off. The end-to-end fuzz test now runs NDP and DHCPv6 too.
+
+- **Opt-in RIPng parser.** With `"ipv6_link_local": true`, silmap reads
+  RIPng responses (UDP 521, from a link-local address with hop limit 255):
+  the IPv6 router and the prefixes it advertises, kept only when wholly
+  inside an in-scope network and listed with the RIP routes. The default
+  route, unreachable and next-hop entries are skipped; requests are ignored.
+  RIPng has no authentication of its own and IPsec-protected packets are not
+  parsed, so the router is flagged `ripng/auth-none` under weak routing
+  authentication (route-injection risk), like RIP without authentication.
+  Advertised routes now sort IPv6 prefixes numerically too.
+
+- **Opt-in MLD parser.** With `"ipv6_link_local": true`, silmap reads
+  Multicast Listener Discovery v1 and v2 (hop limit 1, Router Alert,
+  link-local unicast source): reports reveal IPv6 hosts even when silent,
+  with the well-known link-local groups they joined as one hint per report
+  (`mld-joined-…`, so a host reporting in several messages can carry
+  several); queries reveal the querier (`mld-querier`). MLDv2 source
+  addresses are never read, records are capped at 64 and records of an
+  unknown type are skipped, as RFC 3810 requires.
+
+### Changed
+
+- **Graph and GraphML list attributes escape their elements** (format
+  change). `ips`, `hostnames`, `services` and `sources` were joined with
+  a bare ",", so a hostname containing a comma (DHCP option 12 is
+  free-form) read as two names. Each element now escapes `\` as `\\` and
+  `,` as `\,`, mirroring the CSV list rule; lists without those
+  characters are unchanged, and `kind` and `infra` are not escaped.
+- **A phone's management IP is labelled as such in the priority targets.**
+  Every CDP/LLDP management address was listed as a "management IP"
+  target, phones included. When every host matching the address (by
+  device name or by an IP it may be named after) is a phone, it is now
+  labelled "phone management IP" and listed after the other management
+  IPs. It is never hidden, and a name or IP shared with a non-phone keeps
+  the plain label. The JSON `mgmt_ips` is unchanged.
+- **A run needs a capture source** (behaviour change). With none of `-live`,
+  `-pcap` or `-db`, silmap analysed nothing and wrote an empty report, over
+  `-o` if given; it now exits 2. `-db` alone still re-exports an existing
+  database (with a note on stderr), but a `-db` file that does not exist is
+  refused instead of creating an empty database. `-live` together with
+  `-pcap` is refused with exit 2; before, `-pcap` was silently ignored.
+- **CSV list columns escape their elements** (format change). `hostnames`,
+  `os_signals`, `services`, `sources` and `ips` join their values with `|`,
+  but a value containing `|` (a DHCP hostname accepts any byte) read as two,
+  and the formula guard only looked at the start of the cell, so splitting
+  `pc|=HYPERLINK(...)` gave a cell starting with `=`. Each element now has
+  `\` written as `\\` and `|` as `\|`, and gets the formula guard itself.
+  Split on unescaped `|` only: `docs/output-formats.md` explains how, and why
+  splitting on every `|` is unsafe for untrusted data. Single-valued columns
+  are unchanged.
+- **The ROE loader rejects mis-cased and repeated keys** (behaviour
+  change). `encoding/json` matched keys without regard to case, Unicode folds
+  included (`ſ` for `s`, the Kelvin sign for `k`), and let the last duplicate
+  win, so a reviewer could read `"in_scope_cidrs"` while silmap enforced a
+  later `"IN_SCOPE_CIDRS"`. Such files used to load and now fail with
+  `parse roe: key "INTERFACES" must be written "interfaces"` or `parse roe:
+  duplicate key "interfaces"`; a top level that is not an object fails too.
+- **Each frame is decoded once.** The capture loop now decodes every frame
+  a single time and shares the result with all 23 parsers, which used to
+  decode it again each. On the dispatch benchmark that is about 6.5-7 times
+  less time, 12 times fewer bytes and 9 times fewer allocations per frame.
+  The events produced are unchanged: a differential test checks every seed,
+  corpus frame and 3-byte truncation against the previous decoding.
+- **"Advertised routes (RIP/RIPng)".** The summary line that lists
+  advertised routes was "Advertised routes (RIP)"; it now names RIPng too,
+  since IPv6 routes from RIPng share it. The JSON field is unchanged.
+- **IPv4 is a host's primary address.** A host seen at IPv4 and IPv6
+  addresses is now listed by its first IPv4 address, with its IPv6 addresses
+  after the IPv4 ones in `ips`, even when an IPv6 frame (NDP, DHCPv6, mDNS
+  over link-local) was seen first; before, the first address seen became the
+  primary one. IPv6-only hosts are unchanged. Graph node ids
+  (`host:<ip>|<mac>`) follow the primary address, so a dual-stack host's id
+  now carries its IPv4 address. Applied when the inventory is read, so it
+  also holds for databases written by earlier versions.
+- **A host with a full address list stays in the report (behaviour
+  change).** Each host keeps at most 64 addresses. A full host used to be
+  dropped whole from the report, so a flood of forged ARP replies or IPv6
+  Neighbor Advertisements carrying a victim's MAC could erase the victim.
+  Now a full host takes no new address, and the event that brought the
+  refused address adds nothing else to it (names, services, OS hints,
+  timestamps), so the host is kept and still fully checked against the
+  scope. If the flood comes first, the victim may be listed with forged
+  addresses only, without its real address or name. Refusals are counted
+  under `host-ips` in the truncated line, with no address; network-wide
+  facts and looked-up names of that event are still recorded. Both stores
+  behave the same. A database written, even in part, by an earlier silmap
+  carries no proof of this rule, so a full host read from it is still
+  dropped and counted under `host`; a new `-db` file lifts that.
+- **The audit log fails closed (behaviour change).** A failed write to
+  `silmap-audit.jsonl` (disk full, an I/O error) used to be ignored, and the
+  capture, or the active ARP sweep, went on without a trail. Now silmap stops
+  instead. The session start, with the ROE, is recorded before any frame
+  is processed or any probe is sent (it used to be written after the active
+  sweep had started); if it cannot be written, silmap exits 1 without capturing. If the
+  sweep start cannot be recorded, no probe is sent. A write that fails later
+  stops the capture and the sweep: no event is emitted and no new probe
+  starts after it. The report is still written with what was captured, a warning
+  goes to stderr, and silmap exits 1.
+- **A missing Rules of Engagement file explains itself.** Besides the
+  "file not found" error, silmap now says to check the `-roe` path or to
+  write a file from `configs/roe.example.json` and pass it with
+  `-roe <file>` (the default,
+  `configs/roe.json`, is not in the repository). The exit status is
+  unchanged.
+
+### Fixed
+
+- **A capped active sweep reaches every in-scope network.** Only the first
+  2^20 hosts of the scope were sampled, so with `10.0.0.0/8` listed before
+  `192.168.1.0/24` the /24 got no probe and nothing said so. The cap is now
+  shared equally among the networks, a small one being covered whole. A cap
+  below the number of networks is reported on stderr. A capped dry run and
+  sweep may list different addresses than before.
+- **The active sweep stops with the capture.** `session_stop` could be written
+  while the sweep was still running, and when the capture source ended by
+  itself probes went on while the report was written. However a capture ends,
+  the sweep is now stopped first: `active_sweep_stop` comes before
+  `session_stop` and no probe follows it. The sweep also checks the time-box
+  against the wall clock before every probe, so a suspended machine cannot
+  carry it past the window.
+- **A refused active sweep leaves nothing behind.** A sweep refused for its
+  interface or its sender had already created the database and an audit log
+  with no `session_stop`. It is now refused before either exists.
+- **The sensor's own address is not counted as a sweep target.** It was never
+  probed, so a complete sweep looked cut short in the audit log. The dry run
+  leaves it out when `-live` names the interface.
+- **A large `-active-max` no longer panics on 32-bit builds.**
+- **Wrong labels.** MAC prefix `00:0F:FE` is no longer labeled Intel. An OS
+  hint that names FreeBSD, NetBSD or OpenBSD, or a DragonFly dhcpcd vendor
+  class, is now labeled with that system (dhcpcd ones were labeled Linux).
+- **Forged addresses and names no longer make huge or slow reports.** Many
+  hosts on one address that asked many names drew an edge for each pair: an
+  address several hosts hold now has one `queried` edge per name, from its
+  `ip:` node. `answered_by` lists 16 suspects at most and counts the rest
+  (`answered_by_more`, "and N more"). The ARP-spoofing and name-poisoner checks
+  no longer grow with the square of the hosts or names.
+- **Re-exporting a database filled under a wider ROE is no longer slow** when
+  many stored names are redacted to the same text or a host has many dropped
+  names.
+- **Forged traffic slows the store far less.** Several writes cost more as
+  the tables filled, and a live capture can lose frames while it waits. Measured
+  with full tables: a new LLMNR/NBT-NS name took hundreds of milliseconds, a
+  host seen without a MAC on an address shared by 65,536 MACs tens of
+  milliseconds, the VLANs of one VTP frame or the virtual IPs of one VRRP
+  advertisement over 10 ms, and one ARP-requested address over 0.1 ms. The
+  counts and the stored facts are now kept in memory, and the host lookup has
+  its own index, which an existing `-db` gains when it is opened. A frame full
+  of refused values still costs some work per value: about 1 ms for 121 VLANs
+  and 7 ms for 255 virtual IPs.
+- **A cut audit record no longer swallows the next session.** When a full
+  disk or a power loss left the last line of `silmap-audit.jsonl` unfinished,
+  the next `session_start` was written onto that line and could not be read.
+  silmap now ends the broken line when it opens the log, and changes nothing
+  else in it. If that fails, no session starts.
+- **An invisible character no longer hides an out-of-scope address.** A
+  zero-width joiner, a variation selector or another undrawn character inside
+  an address let it through the scope filter into the database and the
+  reports. Such text is now checked as it reads, at capture and at report
+  time, so a report from an older database is covered too. An address that is
+  not split is redacted and the rest of the text keeps its joiners; an in-scope
+  address split by such a character may be redacted too, failing closed. The
+  deprecated format controls U+206A-U+206F are now removed from names like the
+  other invisible controls.
+- **A pcap cut right after a record header is reported as truncated.** It
+  passed for a complete file (`source_exhausted`); the capture now ends with
+  `source_error`, as for a cut anywhere else in a record.
+- **No frame is processed after the capture window closes.** Frames already
+  queued could still be processed after the time-box or `expires_at`, and on a
+  machine that was suspended the capture could outlast them. Each frame is now
+  checked against the wall clock.
+- **Event counts include only delivered events.** An event dropped because the
+  capture ended was still counted in the summary and in `session_stop`.
+- **The report filter no longer alters OS hints.** A hint near the length limit
+  could be cut into a different address, and one starting with `:` could be
+  redacted by mistake.
+- **One queried name is one poisoning candidate.** A host asking for `wpad` over
+  LLMNR and `WPAD` over NBT-NS was counted as two candidates, with two
+  identical edges in the graph. Spellings that differ only in case, a trailing
+  dot or `.local` are now one entry with every querier, under the spelling that
+  sorts first. Stored data is unchanged.
+- **A crafted name no longer makes the GraphML invalid.** Two names differing
+  only in characters XML cannot carry (`files`, and `files` plus U+FFFF) became
+  two nodes with the same id. Node ids are now cleaned before they are
+  compared, in `graph` and `graphml` alike.
+- **A DHCP vendor class cannot forge summary entries.** An unrecognized one is
+  kept as the OS and was printed unquoted in the text summary, so it could add
+  a second gateway or false OS counts. Such values are now quoted, and in the
+  `OS:` counts so is a value with a space in it.
+- **A host suspected of ARP spoofing is not listed as the gateway.** In the
+  priority targets its role and its other suspicions go under an address that
+  no other host and no gateway, DNS, DHCP or management entry holds and that
+  is in no conflict, or under its MAC when it has none.
+- **`-db` can no longer write over the audit log.** `<audit log>?x`, some
+  `file:` URI spellings (`#`, `%00`, a repeated `mode`) and, on Windows,
+  `/C:/...` passed the same-file check while SQLite opened the audit log. A
+  `-db` value with `?` that is not a `file:` URI is now refused. The check is
+  repeated once the audit log exists, before the database is opened, which
+  refuses Windows device and share paths to it as well.
+- **Forged suspects no longer stall the report.** Thousands of forged hosts
+  claiming the gateway, with a few hundred management addresses, could make the
+  priority targets take minutes.
+- **A failed database commit is reported once.** It was printed twice when the
+  store was closed.
+- **An mDNS name with nothing before `._tcp` or `._udp` records no
+  service.** A name starting with `._tcp` or `._udp` (possible when a label
+  holds a literal dot) was recorded as the service `tcp` or `udp`, or as a
+  service named later in the name. It now records no service, like any
+  other name without a valid service label.
+- **Only an ARP request names a silent host.** Every ARP operation other than
+  a reply was read as a who-has, so an InARP or RARP reply, or an unknown
+  operation, listed its target address as a silent host. Only a request
+  (operation 1) does now; the sender of any operation is still recorded as a
+  host.
+- **A truncated EIGRP authentication TLV is not "no authentication".** An
+  authentication TLV too short to hold its type left the router at
+  `eigrp-as-N/auth-none`, a false route-injection finding under weak routing
+  auth. It is now reported as `auth-unknown`, like any other unrecognised
+  auth type.
+- **The active sweep's own probes no longer make silent hosts.** With
+  `-live -active-arp` the capture also sees the ARP requests silmap sends, so
+  every probed address that did not answer was listed as a silent host.
+  Requests sent from the sweeping interface's MAC and address no longer count
+  as an address being looked for (the sensor host's own ARP lookups during
+  the run included); the sensor is still recorded as a host. A database
+  reused from an earlier sweep keeps the addresses it already recorded.
+- **An LLMNR uniqueness probe is not a poisoning candidate.** A type-ANY
+  query, the way a host verifies its own name before using it (RFC 4795
+  section 4.1), was recorded as a name the host looked for, so it could be
+  listed as a queried-but-unseen name. It now only sets the event summary;
+  A and AAAA lookups are unchanged.
+- **`-live` refuses an interface that is not Ethernet-framed.** On Linux
+  `any`, a tunnel, the Npcap loopback adapter or a monitor-mode Wi-Fi
+  interface no frame matched a parser, so the capture ran its whole time-box
+  and reported an empty segment with exit 0. It now fails before the audit
+  log or the database is opened, as `-pcap` does with such a file.
+- **The README says what a non-promiscuous live capture can miss.** Not only
+  IPv6 groups: the network card may drop layer-2 and IPv4 multicast too (STP,
+  CDP, LLDP, OSPF, HSRP and others), so a live report with no network devices
+  is not proof there are none. It names the `-pcap` and all-multicast
+  workarounds, and Troubleshooting gains a row for the new `-live` error.
+- **Only real HSRP is read as HSRP.** Any IPv4 UDP datagram with 1985 as
+  its source or destination port, a first payload byte of 0 and at least 20
+  bytes was parsed as an HSRPv1 hello: one side of a TFTP transfer, or any
+  flow using 1985 as an ephemeral port, made its sender a network device and
+  payload bytes 16-19 a gateway. HSRP is now read only from datagrams sent to
+  UDP port 1985 of the all-routers group 224.0.0.2 (RFC 2281).
+- **`-live -active-arp` on a build that cannot transmit fails before
+  capture starts.** On a build with live capture but no sweep sender (the
+  Windows `-tags npcap` build), it opened the interface, created the audit
+  log, recorded a `session_start` and only then failed. It now fails (exit 1)
+  before the capture source, the audit log or the database is opened;
+  `-active-dry-run` still previews the sweep on every build.
+- **The README no longer says a reused `-db` file is never modified.** A
+  reused database keeps what it holds and gains what the run captures, and it
+  is opened read-write even for a re-export with no capture source, so its
+  bytes can change; only the ROE filter leaves it alone. The `-db` flag row
+  and the persistence paragraph now say so.
+- **A device announcing address 0.0.0.0 is kept.** A CDP or LLDP
+  management address of 0.0.0.0 (or `::`), or an MNDP announcement sent
+  from 0.0.0.0 with no usable IPv4 TLV (a phone before DHCP, a switch or
+  router without an address), made the scope filter drop the whole event
+  as out of scope, losing the device's name, platform, role and VLAN. An
+  unspecified address now counts as no address: the device is kept by MAC,
+  like other IP-less devices, and is no longer counted as an out-of-scope
+  removal. An MNDP announcement from `::` is still rejected.
+- **A VTP updater of 0.0.0.0 is not counted as out of scope.** A VTP
+  summary whose domain has no recorded updater carries 0.0.0.0; it was
+  reported as the updater and counted under `vtp-updater` and `summary` in
+  the out-of-scope removals on every advert. It is now omitted.
+- **`-active-arp` without `-live` is refused before anything is written.**
+  With `-pcap`, or with a sourceless `-db`, `-active-arp` (without
+  `-active-dry-run`) created the audit log, recorded a `session_start`
+  and only then failed with exit 1. It is now a usage error (exit 2)
+  checked before the audit log or the database is created. The `-out`
+  help and README now say what it is: the directory of the audit log
+  only; `-db` and `-o` paths are used as given.
+- **A network device without an IP is no longer lost.** A switch seen only
+  through STP, DTP, CDP or LLDP has a MAC and no IP: the summary printed an
+  empty entry for it (`Network devices: , 10.0.0.2`), and an IP-less
+  DTP-desirable port never reached the priority targets. It is now listed by
+  its MAC, and the priority targets show it as `` `MAC` (no IP) `` with its
+  role and DTP reasons in one entry.
+- **A Windows desktop is no longer reported as a "server".** Windows 10
+  and 11 announce the Browser Server and Workstation bits together
+  (`0x00011003`) and register `NAME<20>`, and both gave role "server", so
+  every desktop was listed under "Servers:" and as a priority target. A
+  Browser announcement now gives "server" only with `SV_TYPE_SERVER_NT` or
+  the Server bit without the Workstation bit, "workstation" otherwise, and
+  NBT-NS `<20>` sets no role (its service label and hostname are kept). A
+  server that sends no Browser announcements (Computer Browser removed
+  with SMB1) now gets no role rather than a guessed one.
+- **AirPlay, AFP and HomeKit no longer mean Apple.** Every mDNS
+  `_airplay`, `_raop`, `_hap` or `_afpovertcp` announcement added an Apple
+  OS guess (0.6), so smart TVs and speakers, HomeKit accessories and NAS
+  boxes were reported as Apple. Only `_companion-link` and `_device-info`
+  still give that weak hint, and a HomePod model (`AudioAccessory…`) is now
+  recognised as Apple by its model. The demo NAS, which only announces
+  AFP, no longer gets an OS guess.
+- **A Samba server is no longer guessed to be Apple from mDNS.** Samba's
+  vfs_fruit announces `model=MacSamba` on `_device-info._tcp`; the model
+  matched the "mac" prefix (Apple 0.8) and the device-info service added a
+  weak Apple hint (0.6). `MacSamba` now gives no OS guess, and in the same
+  announcement no mDNS service adds an Apple hint either. A device-info
+  announcement whose model is recognised is judged by the model alone; an
+  unrecognised Apple model (e.g. `Xserve1,1`) keeps the weak hint.
+- **DNS-SD enumeration is no longer recorded as a service.** A response
+  answering service-type enumeration (`_services._dns-sd._udp`) or a
+  domain-enumeration query (`b`, `db`, `lb`, `r`, `dr._dns-sd._udp`) gave
+  the host service "dns-sd", hiding a real service later in the same
+  packet. These names are now skipped.
+- **Name matching ignores case and a trailing dot.** The report trimmed
+  `.local` before lower-casing, so a query for `PRINTER.LOCAL` was listed
+  in `queried_unseen` as a poisoning candidate although host "printer" was
+  known, and `WPAD.LOCAL` or `wpad.` was not flagged as high value. Names
+  are now compared lower-cased, without one trailing "." and without
+  `.local`; the list still keeps each name as it was spelled.
+- **An LLMNR answer for another address no longer names the sender.** A
+  forward LLMNR response gave the sender the first answered name even when
+  its address records carried a different address (a proxy, or Responder
+  with `-e`), so the wrong host was named and the name dropped out of
+  `queried_unseen`. LLMNR now uses the same address-owner rule as mDNS: a
+  record with the sender's own address names it, a record of the sender's
+  family with another address names nobody (the event summary keeps
+  `name -> address` as evidence), and an answer with no record of the
+  sender's family keeps the old behaviour. A poisoner answering with its
+  own address is still indistinguishable per packet.
+- **An IP phone is no longer reported as a network device.** LLDP and CDP
+  roles tested the bridge and switch capabilities before the phone and
+  WLAN ones, and an IP phone commonly advertises Bridge+Telephone (its PC
+  port), so it was listed with the network devices and as a network-device
+  priority target. Phone and access point now come before bridge or switch,
+  so it is reported as `phone` (an AP advertising Bridge+WLAN as `wifi-ap`,
+  still listed as infrastructure); a device that advertises Router stays a
+  network device.
+- **A domain controller no longer stays a "server".** A host's role was
+  first-wins, and a domain controller could be given "server" or
+  "workstation" (by a Browser announcement) as well as "dc" (`<1c>` or
+  `<1b>`), so a DC whose other record was captured first kept it and the
+  result depended on capture order. "dc" now replaces "server"
+  or "workstation", in memory and in SQLite, and is never replaced; other
+  roles (a network device, a phone) stay first-wins, so a late forged
+  `<1c>` cannot relabel a router.
+- **Browser reads the domain-controller flags correctly.** The role taken
+  from a Browser announcement's server type used the wrong bits (0x10 and
+  0x20 instead of `SV_TYPE_DOMAIN_CTRL` 0x08 and `SV_TYPE_DOMAIN_BAKCTRL`
+  0x10), so a primary domain controller was reported as a plain server and
+  a host announcing only the time-source bit (0x20) as a domain controller.
+- **Node-status queries are no longer unresolved names.** An NBT-NS
+  node-status query (`nbtstat -A`: name `*` or question type NBSTAT) was
+  recorded as a name lookup, so `*` or the queried host appeared among the
+  unresolved, possibly poisonable names with its queriers. It is now
+  summarised as "nbt-ns node-status query" and looks nothing up.
+- **A Samba host is no longer reported as Windows.** Every NetBIOS Browser
+  announcement gave its sender a Windows OS hint, scored at 0.9, so a Linux
+  NAS running Samba (TTL 64, announcing version 4.9) was listed as Windows,
+  over the TTL's "Unix-like". The hint is now dropped when the IP TTL is
+  1-64 or the announcement sets the Unix-server flag (0x800); hostname,
+  domain and role are still recorded. Windows 95 / NT 3.51 (TTL 32) and a
+  Windows host with DefaultTTL lowered to 64 lose the Browser hint too.
+- **Browser and mDNS no longer misname hosts.** A Browser datagram took its
+  destination NetBIOS name as the sender's domain, so a domain controller's
+  direct reply to `CLIENT7<00>` gave it the domain `CLIENT7`, for good (the
+  first domain wins). The destination is now the domain only when it names a
+  group or domain: suffix `<1b>`, `<1c>`, `<1d>` or `<1e>`, or `<00>` on a
+  group or broadcast datagram. In mDNS a reverse-lookup response recorded the
+  `.arpa` name as the hostname; as in LLMNR, a `.arpa` name is now never a
+  hostname or a lookup, and a reverse PTR names the sender, with its target,
+  only when it maps to the sender's own address.
+- **A pcapng file gets a clear error.** Wireshark and dumpcap write pcapng
+  by default, which silmap does not read; the error now says so and names
+  the conversion (`editcap -F pcap in.pcapng out.pcap`) instead of "Unknown
+  magic".
+- **A pcap cut short by the ROE deadline is reported as partial.** When the
+  time-box or the expiry ends an offline analysis before the end of the
+  file, silmap prints a warning that the report is partial; the exit status
+  stays 0.
+- **Every store write failure stops the capture.** The correlator ignored
+  the error of every write but the observation log and the host upsert, so
+  with `-db` a briefly locked file or an I/O error on a hostname, network fact,
+  service, OS guess, device, domain, vendor, source or wanted name/IP left
+  that data out and the run still exited 0, and a failed write (disk full, a
+  locked file) left the sensor blocked until the ROE time-box or Ctrl-C ended
+  it, recording nothing more. The 0.1.0 entry announced a stop on a store
+  failure, but no release shipped it. Any store write error now stops the
+  capture and any active sweep as soon as it happens, the audit trail ends
+  with `session_stop` reason `store_error`, and silmap exits 1 with the store
+  error and no report. A refused, capped or duplicate value (`ErrHostsFull`,
+  `ErrHostIPsFull`) is still not an error.
+- **A dual-stack gateway is no longer flagged as suspected ARP spoofing.**
+  With IPv6 in scope (and more often with the opt-in parsers), a router that
+  is the IPv4 gateway and is also seen from its fe80:: or global IPv6
+  address (MLD, NS, mDNS) was listed as a suspect, and the gateway line
+  stopped naming it. The heuristic now counts
+  IPv4 addresses, plus an IPv6 address only when it is itself a known gateway
+  and an IPv4 gateway is known too, so a station sending rogue Router
+  Advertisements next to its own IPv4 address is still flagged and never
+  named as the gateway. `other_ips` lists only the counted addresses.
+- **Output paths can no longer overwrite the audit log, the ROE or the
+  capture.** `-o` naming the audit log (`<-out>/silmap-audit.jsonl`), the ROE
+  or the pcap replaced it with the report at the end of the run, and `-db`
+  naming the audit log made SQLite initialise a database in the file the audit
+  trail appends to. silmap now exits 1 at startup, before creating or opening
+  any file, when two of `-o`, the audit log, `-db`, `-roe` and `-pcap` name the
+  same file and at least one of them is written. Symlinks (dangling ones too),
+  hard links, relative versus absolute spellings, SQLite `file:` URIs and, on
+  Windows and macOS, letter case are taken into account; an in-memory `-db`
+  and a device `-o` are exempt.
+- **An IP in a conflict is no longer named after a claimant.** A spoofer
+  whose first frame claimed the DNS server's address was printed as that
+  server ("DNS servers: 10.0.0.53 (attacker, Linux)"). A contested IP is now
+  shown bare in the DNS, DHCP and gateway lists and in the Markdown priority
+  targets, and gives no infrastructure role to a claimant's graph node; the
+  conflict line still lists the claimants. A MAC expected there (an FHRP
+  virtual MAC or a VRRP node) still names it. The JSON and the graph's edges
+  are unchanged.
+- **Live capture on an interface outside the ROE is refused at startup.**
+  `-live <iface>` on an interface that is not in the ROE's authorized
+  interfaces now exits with status 1 and the same wording as the `-active-arp`
+  check, before the interface is opened or any file (report, audit log,
+  database) is written; the `-active-dry-run` preview is refused too.
+  Previously the capture ran and dropped every frame, so the report came out
+  empty with exit status 0 and only the stderr drop count hinted at why. With
+  `-active-arp` as well, the refusal now names `-live` and comes before the
+  audit log's `session_start` event. Offline `-pcap` runs are unchanged:
+  `-iface` is only a label for the file's frames there.
+- **DHCPv4 no longer records clients from other subnets.** A message with a
+  relay address (`giaddr` other than 0.0.0.0) sent to UDP port 67, from a relay
+  to the server or from the server back to the relay, describes a client on
+  another subnet. It carried no source IP to check, so its MAC, hostname and
+  vendor reached the inventory without the ROE scope check. Such messages are
+  now dropped. The relay's reply to a client on the local segment (port 68,
+  `giaddr` kept as RFC 1542 §4.1.2 requires) is still parsed, as are the
+  client's own requests (`giaddr` 0.0.0.0).
+- **DHCPv4 drops addresses that cannot be a host.** Gateways, DNS servers and
+  the DHCP server no longer include 0.0.0.0, 255.255.255.255, multicast or
+  loopback addresses, and such a `ciaddr` or `yiaddr` is not used as the
+  client's IP. The network domain (option 15) now goes through the same
+  control-character cleaning as the other names.
+- **Global caps against memory exhaustion by flooded frames.** A flood of
+  DHCP or ARP frames with random MACs or IPs could grow the host inventory
+  and the conflict tracking without limit. There are now at most 65,536 hosts
+  (`store.MaxHosts`), 65,536 distinct IPs tracked for conflicts
+  (`store.MaxConflictIPs`) and 16 MACs recorded per IP
+  (`store.MaxMACsPerIP`). Past a cap the first entries are kept and new ones
+  are refused and counted: a new host returns `store.ErrHostsFull` (known
+  hosts keep updating, and the network facts, wanted names and wanted IPs of
+  the refused event are still recorded); a new IP or MAC is not recorded for
+  conflict detection. The refusals appear in the report's "Truncated" line as
+  `hosts`, `conflict-ips` and `ip-macs`; under the caps the output is
+  unchanged. While `ip-macs` or `conflict-ips` is non-zero no conflict is
+  labelled sequential, since the MAC windows may be incomplete. In SQLite the
+  bindings used for conflicts move to a new `ip_macs` table, and a watermark
+  in `meta` records how much of the observation log it reflects: on every
+  open the observations above it are folded in under the same caps, so a
+  database written by an older silmap, or by both versions in turn, keeps its
+  conflicts. Excess bindings found that way are counted per distinct (IP,
+  MAC) pair, while live refusals are counted per frame. The SQLite
+  observation log is capped too (see the next entry).
+
+- **The SQLite observation log is capped at 2,000,000 rows.** With `-db` a
+  flood or a very long capture could grow the database until the disk filled
+  and the fail-closed audit log ended the capture. The log now keeps its first
+  2,000,000 rows (`store.MaxObservations`); later events are not appended and
+  are counted under the `observations` truncation key. Hosts, names, facts,
+  IP/MAC bindings and VRRP pairs keep updating, so a MAC that first claims an
+  IP after the cap still produces a conflict. The sighting windows come from
+  the log, so once the cap has been hit no conflict is labelled sequential
+  and `seen` is omitted. The in-memory store keeps no log and is unchanged.
+
+- **IPv6 frames can no longer pass as IPv4 hosts.** A frame whose IPv6
+  source is `::ffff:a.b.c.d` (forbidden on the wire by RFC 4291 and
+  RFC 5156) was rendered as the plain IPv4 address `a.b.c.d` by the mDNS,
+  LLMNR, SSDP, WS-Discovery, MNDP, NBT-NS and Browser parsers, so it passed
+  the IPv4 scope check even with `ipv6_link_local` off and was attributed to
+  that IPv4 host; these parsers now drop such frames, as the IPv6 parsers
+  already did. RIP v1/v2, HSRP and DHCPv4 only exist over IPv4 (IPv6 has
+  RIPng, HSRP on UDP 2029 and DHCPv6), so they now require an IPv4 header:
+  before, an IPv6 frame to their port could be attributed to an IPv4 address
+  taken from the payload (HSRP's virtual IP, DHCP's client address). LLDP and
+  CDP ignore a management address that is an IPv6 IPv4-mapped one, which
+  they used to report as an IPv4 management IP.
+- **An idle SQLite batch no longer waits indefinitely for its commit.**
+  With `-db`, writes are grouped in batches committed after 1,000 writes, by
+  the first write once the batch is a second old, before a read and on exit.
+  On a live segment that went quiet, the last batch stayed uncommitted until
+  the next write, however long that took, and a crash in that time lost it.
+  A timer now commits an idle batch about a second after it opened, so a
+  crash of silmap loses at most about the last second of writes (a power cut
+  can still also lose the last commits not yet synced to disk).
+- **A failed close of the inventory store or the audit log is no longer
+  ignored.** If closing the SQLite database (`-db`) or the audit log failed,
+  silmap still exited 0. The report is still written, but the run now fails
+  (exit 1) with the close error, so the exit status shows that the database
+  or the audit trail may not have been saved cleanly.
+
 ## [0.2.0] - 2026-12-16
 
 Adds Linux arm64 binaries and signed build provenance for every released

@@ -14,9 +14,14 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
 	"silmap/internal/roe"
@@ -24,10 +29,67 @@ import (
 
 // Frame is a raw link-layer frame handed to parsers. The sensor only ever
 // receives frames; it never constructs or sends them.
+//
+// Data belongs to the frame: a PacketSource must hand out a fresh buffer per
+// frame and never reuse or modify it afterwards, and parsers must only read it.
+// The parsers decode it with gopacket's NoCopy option, so they rely on this.
+// Both sources comply: LiveSource reads with pcap.Handle.ReadPacketData and
+// PcapFileSource with pcapgo.Reader.ReadPacketData, which allocate a new slice
+// per packet (unlike their ZeroCopyReadPacketData variants, which reuse one
+// and must not be used here).
+//
+// Packet is the frame decoded once by Run before the parsers see it, so they
+// share one decode instead of each decoding Data again. It is nil in a Frame a
+// source hands out and in unit tests that call Parse directly; Decoded then
+// decodes Data on demand with the same options. The decode is NoCopy: the
+// packet's layers alias Data, so the read-only and no-retain rules above cover
+// Packet too.
 type Frame struct {
-	Iface string
-	Data  []byte
-	Time  time.Time
+	Iface  string
+	Data   []byte
+	Time   time.Time
+	Packet gopacket.Packet
+}
+
+// decodeOpts are the options every frame is decoded with. The decode is eager
+// (not Lazy): every layer is decoded once, here, rather than on first access
+// inside a parser. Measured per parser on an ordinary TCP frame, eager and Lazy
+// cost about the same (roughly 48 vs 51 us for 23 parsers), so the shared decode
+// uses the eager one, which keeps all decoding ahead of the parsers.
+// NoCopy skips the defensive copy of Data (see Frame). That is safe because:
+//   - every Frame producer hands out a buffer of its own, never reused while
+//     the parsers read it;
+//   - no parser writes to Data (nocopy_test.go and FuzzParsers check it);
+//   - nothing outlives Parse holding a sub-slice of Data: model.Event carries
+//     only strings, integers and []uint16 built value by value.
+var decodeOpts = gopacket.DecodeOptions{NoCopy: true}
+
+// DecodeFrame decodes a raw Ethernet frame the way the sensor does for its
+// parsers. It is the only place a frame is decoded.
+func DecodeFrame(data []byte) gopacket.Packet {
+	return gopacket.NewPacket(data, layers.LayerTypeEthernet, decodeOpts)
+}
+
+// Decoded returns the frame's decoded packet: the shared one set by Run, or a
+// fresh decode of Data when none was set.
+func (f Frame) Decoded() gopacket.Packet {
+	if f.Packet != nil {
+		return f.Packet
+	}
+	return DecodeFrame(f.Data)
+}
+
+// safeDecode decodes data once for all the parsers, recovering from a panic
+// and returning nil (the frame is then dropped). With the current options the
+// panic branch is unreachable defense in depth: gopacket already recovers a
+// panicking decoder and records a DecodeFailure layer instead.
+func safeDecode(data []byte) (pkt gopacket.Packet) {
+	defer func() {
+		if recover() != nil {
+			pkt = nil
+		}
+	}()
+	return DecodeFrame(data)
 }
 
 // PacketSource is the seam to a capture backend (libpcap wiring is added in
@@ -59,13 +121,29 @@ type Sensor struct {
 	// the "[out of scope]" labels the scrub of the current text inserts.
 	removed map[string]uint64
 	tally   int
+	// legacyHostIPs is set only by FilterReport (see ReportData.LegacyHostIPs).
+	legacyHostIPs bool
+	// started is set once Start has recorded session_start.
+	started bool
+	// now is the wall clock Run checks the capture window against; tests
+	// replace it.
+	now func() time.Time
+	// BeforeStop, if set, is called once as Run ends, on every exit after
+	// session_start and before session_stop is written: for what must be on
+	// record ahead of it, such as the active sweep's stop.
+	BeforeStop func()
 }
 
 // Stats are the capture counters a run produced, available after Run returns.
 type Stats struct {
-	Frames  uint64 // frames pulled off the source
-	Dropped uint64 // frames dropped (wrong interface or out-of-scope source)
-	Events  uint64 // normalized events emitted
+	// StopReason is why Run ended, as recorded in the audit session_stop:
+	// StopDeadline, "source_exhausted", "source_error", "store_error" or
+	// "interrupted". Empty until Run returns; not meaningful when Run returns
+	// an error from Start or the audit log (no stop was recorded).
+	StopReason string
+	Frames     uint64 // frames pulled off the source
+	Dropped    uint64 // frames dropped (wrong interface or out-of-scope source)
+	Events     uint64 // normalized events emitted
 	// ByProtocol counts the emitted events per protocol — a view of what is
 	// chatty on the segment (e.g. many ARP, some mDNS, a little DHCP).
 	ByProtocol map[model.Protocol]uint64
@@ -89,6 +167,7 @@ func New(r *roe.ROE, src PacketSource, audit *AuditLog, parsers ...Parser) *Sens
 		parsers: parsers,
 		audit:   audit,
 		out:     make(chan model.Event, 256),
+		now:     time.Now,
 	}
 }
 
@@ -110,39 +189,100 @@ func safeParse(p Parser, f Frame) (ev *model.Event, matched bool) {
 	return p.Parse(f)
 }
 
-// stopReason maps the context error that ended a capture to an audit reason:
-// a deadline (the ROE time-box or expiry) versus an operator interrupt.
-func stopReason(err error) string {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "deadline"
+// ErrConsumer is the cancellation cause a caller gives the context (with
+// context.WithCancelCause) when the consumer of the event channel fails and so
+// stops draining it. Run then records the stop as store_error instead of
+// interrupted, and does not wait for the ROE deadline on a full channel.
+var ErrConsumer = errors.New("event consumer failed")
+
+// StopDeadline is the stop reason of a capture ended by the ROE deadline.
+const StopDeadline = "deadline"
+
+// stopReason maps the cancellation cause of the capture context to an audit
+// reason: a deadline (the ROE time-box or expiry), a failed event consumer
+// (store_error) or anything else, an operator interrupt.
+func stopReason(cause error) string {
+	switch {
+	case errors.Is(cause, ErrConsumer):
+		// First: the store's own error may itself wrap a deadline.
+		return "store_error"
+	case errors.Is(cause, context.DeadlineExceeded):
+		return StopDeadline
 	}
 	return "interrupted"
 }
 
+// Start records the session_start audit record, which carries the ROE the
+// capture runs under. Run calls it if the caller has not; a caller that also
+// runs the active sweep calls it first, so no probe can go out before the
+// session and its authorized scope are on record. A failure is sticky in the
+// audit log: the capture must not run.
+func (s *Sensor) Start() error {
+	if s.started {
+		return nil
+	}
+	if err := s.audit.SessionStart(s.roe); err != nil {
+		return fmt.Errorf("capture not started: %w", err)
+	}
+	s.started = true
+	return nil
+}
+
 // Run captures until the context is cancelled or the ROE time-box elapses,
-// whichever comes first, then closes the event channel.
-func (s *Sensor) Run(ctx context.Context) error {
+// whichever comes first, then closes the event channel. A failure to write
+// the audit trail — SessionStart at the outset, or any record while running —
+// ends the capture with an error and no further records: without a trail the
+// sensor must not keep capturing, so no further events are emitted and no
+// session_stop is recorded (a failed log cannot record it).
+func (s *Sensor) Run(ctx context.Context) (err error) {
 	defer close(s.out)
 	defer s.source.Close()
 
 	// Bound the capture by the ROE deadline: the earlier of the time-box and
 	// the engagement expiry, so capture never outlives the authorized window.
-	ctx, cancel := context.WithDeadline(ctx, s.roe.CaptureDeadline(time.Now()))
+	deadline := s.roe.CaptureDeadline(time.Now())
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	// The context timer is monotonic and, on Linux, stands still while the
+	// machine is suspended: each frame is also checked against the wall clock
+	// (Round(0) drops the monotonic reading of the time-box). Frame timestamps
+	// play no part. The check runs when a frame arrives: after a suspend on a
+	// quiet network the capture stays open until the next frame or the timer,
+	// processing nothing.
+	wall := deadline.Round(0)
 
 	var frames, dropped, events uint64
 	byProto := map[model.Protocol]uint64{}
 	reason := "source_exhausted"
-	s.audit.SessionStart(s.roe)
+	// No session_start record means no audit trail: refuse to capture. The
+	// error is sticky, so no SessionStop is attempted.
+	if err := s.Start(); err != nil {
+		return err
+	}
 	defer func() {
-		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events, ByProtocol: byProto, OutOfScope: s.removed}
-		s.audit.SessionStop(frames, dropped, events, reason)
+		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events, ByProtocol: byProto, OutOfScope: s.removed, StopReason: reason}
+		if s.BeforeStop != nil {
+			s.BeforeStop()
+		}
+		// The audit error is sticky: once it is already being returned, the
+		// failed SessionStop repeats it and is not joined a second time.
+		if serr := s.audit.SessionStop(frames, dropped, events, reason); serr != nil && !errors.Is(err, serr) {
+			err = errors.Join(err, serr)
+		}
 	}()
 
 	for {
+		// Fail closed as soon as the trail is lost, even between iterations.
 		select {
+		case <-s.audit.Failed():
+			return fmt.Errorf("capture stopped: %w", s.audit.Err())
+		default:
+		}
+		select {
+		case <-s.audit.Failed():
+			return fmt.Errorf("capture stopped: %w", s.audit.Err())
 		case <-ctx.Done():
-			reason = stopReason(ctx.Err())
+			reason = stopReason(context.Cause(ctx))
 			return nil
 		case f, ok := <-s.source.Frames():
 			if !ok {
@@ -155,9 +295,30 @@ func (s *Sensor) Run(ctx context.Context) error {
 				}
 				return nil
 			}
+			// A frame read after the failure must not produce an event, even
+			// if the select above picked the frame case over Failed.
+			select {
+			case <-s.audit.Failed():
+				return fmt.Errorf("capture stopped: %w", s.audit.Err())
+			default:
+			}
+			// A queued frame can win the select over a closed window.
+			if ctx.Err() != nil {
+				reason = stopReason(context.Cause(ctx))
+				return nil
+			}
+			if s.now().After(wall) {
+				reason = StopDeadline
+				return nil
+			}
 			frames++
 			if !s.roe.InterfaceAllowed(f.Iface) {
 				dropped++
+				continue
+			}
+			// Decode once for every parser. A decode that panics drops the
+			// frame without an event, as a panicking parser does today.
+			if f.Packet = safeDecode(f.Data); f.Packet == nil {
 				continue
 			}
 			for _, p := range s.parsers {
@@ -185,12 +346,22 @@ func (s *Sensor) Run(ctx context.Context) error {
 					}
 				}
 				s.scopeFacts(ev)
-				events++
-				byProto[ev.Protocol]++
+				// The out channel is buffered, so the send below is almost
+				// always ready: a failure during this frame's parse must win
+				// over it, not tie with it in the select.
+				select {
+				case <-s.audit.Failed():
+					return fmt.Errorf("capture stopped: %w", s.audit.Err())
+				default:
+				}
 				select {
 				case s.out <- *ev:
+					events++
+					byProto[ev.Protocol]++
+				case <-s.audit.Failed():
+					return fmt.Errorf("capture stopped: %w", s.audit.Err())
 				case <-ctx.Done():
-					reason = stopReason(ctx.Err())
+					reason = stopReason(context.Cause(ctx))
 					return nil
 				}
 			}
@@ -200,10 +371,11 @@ func (s *Sensor) Run(ctx context.Context) error {
 
 // scopeFacts removes from an event's network facts every address outside the
 // ROE scope, or that does not parse (fail closed): the ARP who-has target, the
-// DHCP server, the gateways, the DNS resolvers, the VTP updater and the RIP
-// routes (a prefix stays only when it lies wholly inside an in-scope network,
-// and the RIP summary's route count is recomputed; the RIP parser does not
-// read next hops, so none can leak). Unlike
+// DHCP server, the gateways, the DNS resolvers, the VTP updater, the RIP and
+// RIPng routes and the NDP prefixes (a prefix stays only when it lies wholly
+// inside an in-scope network; the RIP summary's route count is recomputed and
+// the RIPng summary has none; neither parser reads next hops, so none can
+// leak). Unlike
 // SrcIP and MgmtIP, which describe the sender and drop the whole event, these
 // name other machines, so only the offending address goes and the rest of the
 // event (and the in-scope addresses of a list) is kept. In the free-text
@@ -225,6 +397,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	ev.VTPUpdater = s.scoped(ev.VTPUpdater)
 	ev.Routers = s.scopedList(ev.Routers)
 	ev.Resolvers = s.scopedList(ev.Resolvers)
+	ev.Prefixes = s.scopedPrefixes(ev.Prefixes)
 	if n := len(ev.Routes); n > 0 {
 		ev.Routes = s.scopedRoutes(ev.Routes)
 		// The per-event count of routes, out-of-scope ones included, would
@@ -274,7 +447,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	// read as an address of its own.
 	nbtRemoved := 0
 	if ev.Protocol == model.ProtoNBTNS {
-		text := model.CleanText(ev.Summary)
+		text := model.CleanText(visible(ev.Summary))
 		var b strings.Builder
 		last := 0
 		for _, m := range nbtLabel.FindAllStringSubmatchIndex(text, -1) {
@@ -296,7 +469,13 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	// address, into its summary ("area 0.0.0.0") and its Service
 	// ("ospf-area-0.0.0.0/auth-none"): both keep it, and every other
 	// parser's Service is scrubbed like the rest.
-	summary, area := model.CleanText(ev.Summary), ""
+	// With a dropped name to find, the padding goes before the 255-rune cap:
+	// counted in it, it could cut the name short of being recognised.
+	sum, service := ev.Summary, ev.Service
+	if len(named) > 0 {
+		sum, service = unpadded(sum), unpadded(service)
+	}
+	summary, area := model.CleanText(sum), ""
 	if ev.Protocol == model.ProtoOSPF {
 		if m := ospfArea.FindStringSubmatchIndex(summary); m != nil {
 			area = summary[m[2]:m[3]]
@@ -312,7 +491,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	s.countRemoved("summary", s.tally+nbtRemoved)
 	if ev.Protocol != model.ProtoOSPF {
 		s.tally = 0
-		ev.Service = s.scrubNamed(s.scrubName(ev.Service), named)
+		ev.Service = s.scrubNamed(s.scrubName(service), named)
 		s.countRemoved("service", s.tally)
 	}
 }
@@ -323,7 +502,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 // returns the value (possibly "") and, for a name dropped by the inet_aton
 // rule, that name, for scrubNamed to remove from the texts that repeat it.
 func (s *Sensor) scrubNameField(field, v string) (out, named string) {
-	whole := atonWhole(model.CleanText(v))
+	whole := atonWhole(model.CleanText(visible(v)))
 	s.tally = 0
 	out = s.scrubName(v)
 	if ip := atonAddr(whole); ip != nil && !s.roe.InScope(ip) {
@@ -388,6 +567,7 @@ func (s *Sensor) countScope(before, after *model.Event) {
 	s.countRemoved("gateway", len(before.Routers)-len(after.Routers))
 	s.countRemoved("dns", len(before.Resolvers)-len(after.Resolvers))
 	s.countRemoved("route", len(before.Routes)-len(after.Routes))
+	s.countRemoved("prefix", len(before.Prefixes)-len(after.Prefixes))
 }
 
 // scrubName cleans an untrusted name the way the correlator will
@@ -411,7 +591,7 @@ func onlyOutOfScope(v string) bool {
 	if !strings.Contains(v, outOfScope) {
 		return false
 	}
-	rest := strings.ReplaceAll(v, outOfScope, "")
+	rest := strings.ReplaceAll(visible(v), outOfScope, "")
 	for _, p := range strings.Split(rest, ".") {
 		switch strings.ToLower(strings.TrimSpace(p)) {
 		case "", "local", "arpa":
@@ -427,7 +607,7 @@ func onlyOutOfScope(v string) bool {
 // text still changing after a few rounds is dropped (fail closed).
 func (s *Sensor) scrubStable(v string) string {
 	for range 8 {
-		next := s.scrubText(v)
+		next := s.scrubVisible(v)
 		if next == v {
 			return v
 		}
@@ -439,6 +619,40 @@ func (s *Sensor) scrubStable(v string) string {
 	}
 	s.tally++
 	return outOfScope
+}
+
+// scrubVisible is scrubText for what a reader sees too.
+func (s *Sensor) scrubVisible(v string) string { return asRead(v, s.scrubText) }
+
+// asRead applies scrub to v as written, which keeps the joiners emoji and some
+// scripts need. When v without its undrawn characters holds something to
+// redact and the first result, read the same way, is not that redaction (an
+// invisible character split an address), the redacted bare text replaces v.
+func asRead(v string, scrub func(string) string) string {
+	out := scrub(v)
+	bare := visible(v)
+	if bare == v {
+		return out
+	}
+	if seen := scrub(bare); seen != bare && seen != visible(out) {
+		return seen
+	}
+	return out
+}
+
+// visible is v without the characters that are not drawn or are drawn blank:
+// format controls, variation selectors, the rest of Unicode's
+// default-ignorable code points (the combining grapheme joiner, Hangul
+// fillers, reserved ones) and four blank characters of other categories.
+func visible(v string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point),
+			r == 0x2800, r == 0x1d159, r == 0x16fe4, r == 0x13440:
+			return -1
+		}
+		return r
+	}, v)
 }
 
 // outOfScope replaces an out-of-scope address in free text.
@@ -689,6 +903,9 @@ func scrubHexDotted(m string, out func(net.IP) bool) string {
 	return redactSpans(m, bad, good)
 }
 
+// unpadded is v without undrawn characters and with each run of spaces as one.
+func unpadded(v string) string { return strings.Join(strings.Fields(visible(v)), " ") }
+
 // scrubNamed is the package scrubNamed, counting its replacements.
 func (s *Sensor) scrubNamed(txt string, named []string) string {
 	out := scrubNamed(txt, named)
@@ -704,14 +921,24 @@ func scrubNamed(txt string, named []string) string {
 	if len(named) == 0 {
 		return txt
 	}
+	addrs := map[string]bool{} // decoded once, not once for every run
+	for _, n := range named {
+		if ip := atonAddr(n); ip != nil {
+			addrs[string(ip.To16())] = true
+		}
+	}
+	return asRead(txt, func(t string) string { return replaceNamed(t, named, addrs) })
+}
+
+// replaceNamed is scrubNamed on the text as written; addrs holds the addresses
+// the names read as.
+func replaceNamed(txt string, named []string, addrs map[string]bool) string {
 	return atonRun.ReplaceAllStringFunc(txt, func(m string) string {
 		w := strings.TrimSuffix(m, ".")
 		ip := atonAddr(w)
-		for _, n := range named {
-			cut := len(w) >= 16 && strings.HasPrefix(n, w)
-			if cut || ip != nil && ip.Equal(atonAddr(n)) {
-				return outOfScope
-			}
+		if ip != nil && addrs[string(ip.To16())] ||
+			len(w) >= 16 && slices.ContainsFunc(named, func(n string) bool { return strings.HasPrefix(n, w) }) {
+			return outOfScope
 		}
 		return m
 	})
@@ -838,6 +1065,20 @@ func (s *Sensor) scopedRoutes(routes []string) []string {
 	for _, r := range routes {
 		if _, n, err := net.ParseCIDR(r); err == nil && s.roe.PrefixInScope(n) {
 			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// scopedPrefixes keeps the advertised IPv6 prefixes ("2001:db8:1::/64") that
+// lie wholly inside an in-scope network, in order: a supernet of the scope, or
+// one that does not parse, goes (fail closed). The same prefix rule as
+// scopedRoutes, applied to the NDP Router Advertisement Prefixes field.
+func (s *Sensor) scopedPrefixes(prefixes []string) []string {
+	var out []string
+	for _, p := range prefixes {
+		if _, n, err := net.ParseCIDR(p); err == nil && s.roe.PrefixInScope(n) {
+			out = append(out, p)
 		}
 	}
 	return out

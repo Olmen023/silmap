@@ -3,7 +3,6 @@ package protocols
 import (
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -23,7 +22,7 @@ func (WSD) Protocol() model.Protocol { return model.ProtoWSD }
 
 // Parse implements sensor.Parser.
 func (WSD) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {
@@ -33,7 +32,7 @@ func (WSD) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 3702 && u.DstPort != 3702 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 	payload := string(u.Payload)

@@ -27,7 +27,9 @@ func safeDecodeDNS(d *layers.DNS, data []byte) (ok bool) {
 // Only NBT-NS and Browser, which broadcast with the host's own default TTL,
 // pass it on as a signal; the multicast discovery protocols (mDNS, LLMNR, SSDP,
 // WS-Discovery) transmit at a protocol-fixed TTL that is not an OS signal and
-// discard it (see internal/fingerprint/ttl.go).
+// discard it (see internal/fingerprint/ttl.go). An IPv4-mapped IPv6 source
+// comes out here as a plain IPv4 string, so parsers that take the IP from here
+// reject such frames first with mappedSource.
 func srcAddrs(pkt gopacket.Packet) (mac, ip string, ttl uint8) {
 	if l := pkt.Layer(layers.LayerTypeEthernet); l != nil {
 		mac = l.(*layers.Ethernet).SrcMAC.String()

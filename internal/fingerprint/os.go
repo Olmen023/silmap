@@ -26,6 +26,15 @@ func OS(hint string) (family string, confidence float64) {
 	case strings.Contains(h, "darwin"), strings.Contains(h, "macbook"),
 		strings.Contains(h, "macmini"), strings.Contains(h, "imac"):
 		return "macOS", 0.75
+	// Before the Linux case: dhcpcd runs on the BSDs too, and names the system.
+	case strings.Contains(h, "freebsd"):
+		return "FreeBSD", 0.7
+	case strings.Contains(h, "netbsd"):
+		return "NetBSD", 0.7
+	case strings.Contains(h, "openbsd"):
+		return "OpenBSD", 0.7
+	case strings.Contains(h, ":dragonfly-"):
+		return "DragonFly", 0.7
 	case strings.Contains(h, "dhcpcd"), strings.Contains(h, "udhcp"),
 		strings.Contains(h, "linux"):
 		return "Linux", 0.7

@@ -18,6 +18,7 @@ func TestTruncatedCountsEachCap(t *testing.T) {
 	lowerCap(t, &wantedNameCap, 4)
 	lowerCap(t, &querierCap, 4)
 	lowerCap(t, &wantedIPCap, 4)
+	lowerCap(t, &arpRequestCap, 4)
 	forEachBackend(t, func(t *testing.T, s Store) {
 		if got := s.Truncated(); got != nil {
 			t.Fatalf("fresh store: Truncated() = %v, want nil", got)
@@ -77,6 +78,12 @@ func TestTruncatedCountsEachCap(t *testing.T) {
 		noErr(t, s.AddWantedIP("10.0.2.1")) // duplicate
 		noErr(t, s.AddWantedIP("10.0.2.200"))
 
+		// ARP (requester, target) pairs.
+		for i := 0; i <= arpRequestCap; i++ {
+			noErr(t, s.AddARPRequest("02:00:00:00:00:05", "10.0.0.5", fmt.Sprintf("10.0.4.%d", i+1), time.Unix(1, 0)))
+		}
+		noErr(t, s.AddARPRequest("02:00:00:00:00:05", "10.0.0.5", "10.0.4.1", time.Unix(1, 0))) // duplicate
+
 		// VRRP (VIP, MAC) pairs, bounded in total.
 		vips := make([]string, MaxFactsPerKind)
 		for i := range vips {
@@ -95,6 +102,7 @@ func TestTruncatedCountsEachCap(t *testing.T) {
 			"wanted-names":    1,
 			"wanted-queriers": 1,
 			"wanted-ips":      1,
+			"arp-requests":    1,
 			"vrrp-pairs":      1,
 		}
 		got := s.Truncated()
@@ -158,6 +166,7 @@ func TestSQLiteReadErrClosedDB(t *testing.T) {
 		"WantedNames":    func(s *SQLite) { _ = s.WantedNames() },
 		"WantedQueriers": func(s *SQLite) { _ = s.WantedQueriers() },
 		"WantedIPs":      func(s *SQLite) { _ = s.WantedIPs() },
+		"ARPRequests":    func(s *SQLite) { _ = s.ARPRequests() },
 		"Conflicts":      func(s *SQLite) { _ = s.Conflicts() },
 	}
 	for name, read := range reads {

@@ -16,7 +16,9 @@ func TestOSFromDevice(t *testing.T) {
 		{"AppleTV11,1", "tvOS", 0.8},
 		{"Watch6,1", "watchOS", 0.8},
 		{"iPod9,1", "Apple", 0.8},
-		{"Chromecast", "", 0}, // non-Apple model: no claim
+		{"AudioAccessory5,1", "Apple", 0.8}, // HomePod
+		{"Chromecast", "", 0},               // non-Apple model: no claim
+		{"MacSamba", "", 0},                 // Samba vfs_fruit default, not Apple
 	}
 	for _, c := range cases {
 		fam, conf := OSFromDevice(c.model)

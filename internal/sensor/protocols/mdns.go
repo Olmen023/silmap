@@ -4,7 +4,6 @@ import (
 	"net"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -21,7 +20,7 @@ func (MDNS) Protocol() model.Protocol { return model.ProtoMDNS }
 
 // Parse implements sensor.Parser.
 func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {
@@ -31,7 +30,7 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 5353 && u.DstPort != 5353 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 
@@ -68,6 +67,11 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 			return ev, true
 		}
 		ev.Hostname = own
+		if ev.Hostname == "" {
+			// A reverse PTR names the sender only when it maps back to the
+			// sender's own IP; a ".arpa" name is never a hostname.
+			ev.Hostname = ptrOwnHostname(&dns, ip)
+		}
 		if ev.Hostname == "" {
 			ev.Hostname = firstHostname(&dns)
 		}
@@ -120,7 +124,7 @@ func mdnsAddrOwner(d *layers.DNS, srcIP string) (own string, foreign, mixed bool
 		}
 		if rr.IP.Equal(src) {
 			matched = true
-			if own == "" && len(rr.Name) > 0 {
+			if own == "" && len(rr.Name) > 0 && !isArpaName(string(rr.Name)) {
 				own = string(rr.Name)
 			}
 		} else {
@@ -142,7 +146,7 @@ func mdnsNameQuery(d *layers.DNS) string {
 			continue
 		}
 		name := string(q.Name)
-		if name != "" && !strings.HasPrefix(name, "_") {
+		if name != "" && !strings.HasPrefix(name, "_") && !isArpaName(name) {
 			return name
 		}
 	}
@@ -190,6 +194,13 @@ func mdnsService(d *layers.DNS) string {
 
 func serviceLabel(name string) string {
 	s := strings.ToLower(name)
+	// RFC 6763 §9 service-type enumeration (_services._dns-sd._udp) and §11
+	// domain enumeration (b/db/lb/r/dr._dns-sd._udp) are meta-queries, not a
+	// service the sender offers; "dns-sd" must not be recorded, and mdnsService
+	// moves on to the next name.
+	if strings.HasPrefix(s, "_dns-sd._udp") || strings.Contains(s, "._dns-sd._udp") {
+		return ""
+	}
 	if !strings.Contains(s, "._tcp") && !strings.Contains(s, "._udp") {
 		return ""
 	}
@@ -227,10 +238,13 @@ func serviceLabel(name string) string {
 	// sender, and a free-form one such as "ospf-x/auth-none" would otherwise
 	// pass for a label another parser builds. A valid name cannot contain "/",
 	// so it can never take the "<proto>-…/auth-…" or "dtp-<mode>/<oper>" shape
-	// of the OSPF/EIGRP/RIP/DTP labels the report turns into findings; a name
+	// of the OSPF/EIGRP/RIP/RIPng/DTP labels the report turns into findings; a name
 	// such as "ospf-x" or "dtp-y" is therefore kept as an ordinary service.
+	// The Contains check above guarantees one of the two is present, so the
+	// loop always decides. A name starting with "._tcp" or "._udp" (a label holding a literal
+	// dot) has no label before the protocol, so it names no service.
 	for _, proto := range []string{"._tcp", "._udp"} {
-		if k := strings.Index(s, proto); k > 0 {
+		if k := strings.Index(s, proto); k >= 0 {
 			head := s[:k]
 			if d := strings.LastIndexByte(head, '.'); d >= 0 {
 				head = head[d+1:]
@@ -239,12 +253,6 @@ func serviceLabel(name string) string {
 				return head[1:]
 			}
 			return ""
-		}
-	}
-	if i := strings.Index(s, "_"); i >= 0 {
-		rest := s[i+1:]
-		if j := strings.IndexByte(rest, '.'); j > 0 && validServiceName(rest[:j]) {
-			return rest[:j]
 		}
 	}
 	return ""
@@ -279,17 +287,17 @@ func validServiceName(s string) bool {
 // recording one as a hostname would mislabel the host.
 func firstHostname(d *layers.DNS) string {
 	for _, a := range d.Answers {
-		if (a.Type == layers.DNSTypeA || a.Type == layers.DNSTypeAAAA) && len(a.Name) > 0 {
+		if (a.Type == layers.DNSTypeA || a.Type == layers.DNSTypeAAAA) && len(a.Name) > 0 && !isArpaName(string(a.Name)) {
 			return string(a.Name)
 		}
 	}
 	for _, a := range d.Answers {
-		if n := string(a.Name); n != "" && !isServiceName(n) {
+		if n := string(a.Name); n != "" && !isServiceName(n) && !isArpaName(n) {
 			return n
 		}
 	}
 	for _, q := range d.Questions {
-		if n := string(q.Name); n != "" && !isServiceName(n) {
+		if n := string(q.Name); n != "" && !isServiceName(n) && !isArpaName(n) {
 			return n
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"net"
 	"strings"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 
 	"silmap/internal/model"
@@ -24,7 +23,7 @@ func (NBTNS) Protocol() model.Protocol { return model.ProtoNBTNS }
 
 // Parse implements sensor.Parser.
 func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
-	pkt := gopacket.NewPacket(f.Data, layers.LayerTypeEthernet, gopacket.Lazy)
+	pkt := f.Decoded()
 
 	ul := pkt.Layer(layers.LayerTypeUDP)
 	if ul == nil {
@@ -34,7 +33,7 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 	if u.SrcPort != 137 && u.DstPort != 137 {
 		return nil, false
 	}
-	if tunnelled(pkt) {
+	if tunnelled(pkt) || mappedSource(pkt) {
 		return nil, false
 	}
 	p := u.Payload
@@ -117,17 +116,37 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 			// name is the host's own NetBIOS name.
 			ev.Hostname = name
 			ev.Service = label
-			if suffix == 0x20 { // file server service
-				ev.Role = "server"
-			}
+			// Suffix 0x20 (file server service) sets no role: every Windows
+			// desktop registers it too, so it does not make the host a server.
 			ev.Summary = "nbt-ns announce " + label
 		}
 	default:
 		// Query: the name belongs to the host being looked for, not the source.
+		if name == "*" || nbnsQType(p) == nbnsQTypeNBSTAT {
+			// A node-status query (nbtstat -A): the wildcard "*" asks a host
+			// to list its own names; it looks up no name that could be
+			// poisoned, so it is not an unresolved name.
+			ev.Summary = "nbt-ns node-status query"
+			break
+		}
 		ev.Query = name
 		ev.Summary = "nbt-ns query for " + label
 	}
 	return ev, true
+}
+
+// nbnsQTypeNBSTAT is the NBT-NS question type of a node-status request.
+const nbnsQTypeNBSTAT = 0x21
+
+// nbnsQType returns the question type of the first question of p, which sits
+// after the 12-byte header and the 34-byte encoded name (length byte, 32
+// label bytes, scope terminator). It is 0 when the packet is too short or
+// carries a scope, which this parser does not follow.
+func nbnsQType(p []byte) uint16 {
+	if len(p) < 48 || p[12] != 32 || p[45] != 0 {
+		return 0
+	}
+	return binary.BigEndian.Uint16(p[46:48])
 }
 
 // nbnsOwnerAnswer reports whether the NBT-NS response p was sent by the owner
