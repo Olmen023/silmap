@@ -111,6 +111,18 @@ type SQLite struct {
 	// narp is the number of rows in arp_requests, kept like nobs (rows are
 	// never deleted), so the pair cap (MaxARPRequests) costs no SQL scan.
 	narp int
+	// nvrrp and nwanted are the numbers of rows in vrrp_vips and wanted_ips,
+	// kept like nobs.
+	nvrrp, nwanted int
+	// nnames is the number of distinct names in wanted_names, kept like nobs.
+	nnames int
+	// facts is every row of net_facts and nfacts the number of each kind (no
+	// insert takes one past MaxFactsPerKind, but an opened database may already
+	// hold more), seeded at open and added to with each insert
+	// (under wmu; rows are never deleted), so a repeated or refused fact runs
+	// no SQL beyond the drop count.
+	facts  map[NetFact]bool
+	nfacts map[string]int
 }
 
 var _ Store = (*SQLite)(nil)
@@ -296,12 +308,12 @@ func (s *SQLite) flush() {
 // Truncated returns how many new elements each cap dropped (nil if none). Most
 // caps are enforced inside the INSERT … SELECT … WHERE statements, so a refused
 // element shows as an INSERT that changed no row and was not already stored (a
-// duplicate is not a drop; see insertCapped); "hosts", "ip-macs" and
-// "conflict-ips" are decided before the insert (from the seeded counters and a
-// lookup) and counted with drop. The counts live in the truncated
-// table, not in process memory: a database reused for several captures still
-// reports a cap that an earlier run filled. A read error leaves the counts it
-// could not read out and is reported by ReadErr.
+// duplicate is not a drop; see insertCapped); others, such as "hosts",
+// "ip-macs", "wanted-names" and the net-fact kinds, are decided before the
+// insert (from the seeded counters) and counted with drop. The counts live in
+// the truncated table, not in process memory: a database reused for several
+// captures still reports a cap that an earlier run filled. A read error leaves
+// the counts it could not read out and is reported by ReadErr.
 func (s *SQLite) Truncated() map[string]int {
 	out := map[string]int{}
 	s.each(`SELECT key, n FROM truncated WHERE n > 0`, func(r *sql.Rows) error {
@@ -491,13 +503,36 @@ func OpenSQLite(path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
-	s := &SQLite{maxWrites: batchMaxWrites, maxAge: batchMaxAge, legacyHostIPs: legacy}
-	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts), (SELECT COUNT(DISTINCT ip) FROM ip_macs), (SELECT COUNT(*) FROM observations), (SELECT COUNT(*) FROM arp_requests)`).Scan(&s.nhosts, &s.nips, &s.nobs, &s.narp); err != nil {
+	s := &SQLite{maxWrites: batchMaxWrites, maxAge: batchMaxAge, legacyHostIPs: legacy,
+		facts: map[NetFact]bool{}, nfacts: map[string]int{}}
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts), (SELECT COUNT(DISTINCT ip) FROM ip_macs), (SELECT COUNT(*) FROM observations), (SELECT COUNT(*) FROM arp_requests), (SELECT COUNT(DISTINCT name) FROM wanted_names), (SELECT COUNT(*) FROM vrrp_vips), (SELECT COUNT(*) FROM wanted_ips)`).Scan(&s.nhosts, &s.nips, &s.nobs, &s.narp, &s.nnames, &s.nvrrp, &s.nwanted); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.seedNetFacts(db); err != nil {
 		db.Close()
 		return nil, err
 	}
 	s.db = &sqlDB{DB: db, flush: s.flush}
 	return s, nil
+}
+
+// seedNetFacts fills facts and nfacts from the net_facts table.
+func (s *SQLite) seedNetFacts(db *sql.DB) error {
+	rows, err := db.Query(`SELECT kind,value FROM net_facts`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f NetFact
+		if err := rows.Scan(&f.Kind, &f.Value); err != nil {
+			return err
+		}
+		s.facts[f] = true
+		s.nfacts[f.Kind]++
+	}
+	return rows.Err()
 }
 
 // backfillARPRequests records a pair with no requester for every wanted IPv4
@@ -872,12 +907,21 @@ func (s *SQLite) SaveObservation(e model.Event) error {
 				}
 				continue
 			}
-			if err := s.insertCapped(q, truncVRRPPairs,
-				`INSERT OR IGNORE INTO vrrp_vips(ip,mac)
-				 SELECT ?,? WHERE (SELECT COUNT(*) FROM vrrp_vips) < ?`,
-				[]any{p[0], p[1], MaxFactsPerKind},
-				pairExists, p[0], p[1]); err != nil {
+			var dup bool
+			if err := q.QueryRow(pairExists, p[0], p[1]).Scan(&dup); err != nil {
 				return err
+			}
+			switch {
+			case dup:
+			case s.nvrrp >= MaxFactsPerKind:
+				if err := s.drop(q, truncVRRPPairs); err != nil {
+					return err
+				}
+			default:
+				if _, err := q.Exec(`INSERT OR IGNORE INTO vrrp_vips(ip,mac) VALUES(?,?)`, p[0], p[1]); err != nil {
+					return err
+				}
+				s.nvrrp++
 			}
 		}
 		return nil
@@ -922,7 +966,9 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 	// sighting and a later IP+MAC sighting of the same machine merge.
 	q, arg := `SELECT id,ip,first_seen,last_seen FROM hosts WHERE ip=? AND (mac IS NULL OR mac='')`, ip
 	if mac != "" {
-		q, arg = `SELECT id,ip,first_seen,last_seen FROM hosts WHERE mac=?`, mac
+		// +? keeps SQLite from re-preparing on every bind to see whether the value
+		// allows the partial index hosts_ip_nomac, which doubled an upsert's cost.
+		q, arg = `SELECT id,ip,first_seen,last_seen FROM hosts WHERE mac=+?`, mac
 	}
 	var id int64
 	var full, hostsFull bool
@@ -1164,23 +1210,6 @@ func (s *SQLite) AddWantedName(querier, name string) error {
 		return nil
 	}
 	return s.write(func(q execer) error {
-		res, err := q.Exec(
-			`INSERT OR IGNORE INTO wanted_names(querier,name)
-			 SELECT ?,? WHERE
-			   (EXISTS(SELECT 1 FROM wanted_names WHERE name=?)
-			    OR (SELECT COUNT(DISTINCT name) FROM wanted_names) < ?)
-			   AND (? = '' OR (SELECT COUNT(*) FROM wanted_names WHERE name=? AND querier != '') < ?)`,
-			querier, name,
-			name, wantedNameCap,
-			querier, name, querierCap)
-		if err != nil {
-			return err
-		}
-		if ok, err := changed(res); ok || err != nil {
-			return err
-		}
-		// No row changed: a duplicate (querier, name), a new name refused by the
-		// name cap, or a new querier of a known name refused by the querier cap.
 		var nameKnown, rowKnown bool
 		if err := q.QueryRow(
 			`SELECT EXISTS(SELECT 1 FROM wanted_names WHERE name=?),
@@ -1191,11 +1220,27 @@ func (s *SQLite) AddWantedName(querier, name string) error {
 		switch {
 		case rowKnown:
 			return nil
-		case !nameKnown:
+		case !nameKnown && s.nnames >= wantedNameCap:
 			return s.drop(q, truncWantedNames)
-		default:
-			return s.drop(q, truncWantedQueriers)
 		}
+		res, err := q.Exec(
+			`INSERT OR IGNORE INTO wanted_names(querier,name)
+			 SELECT ?,? WHERE ? = '' OR (SELECT COUNT(*) FROM wanted_names WHERE name=? AND querier != '') < ?`,
+			querier, name, querier, name, querierCap)
+		if err != nil {
+			return err
+		}
+		ok, err := changed(res)
+		switch {
+		case err != nil:
+			return err
+		case !ok:
+			// A new querier of a name that already has its share.
+			return s.drop(q, truncWantedQueriers)
+		case !nameKnown:
+			s.nnames++
+		}
+		return nil
 	})
 }
 
@@ -1206,11 +1251,21 @@ func (s *SQLite) AddWantedIP(ip string) error {
 		return nil
 	}
 	return s.write(func(q execer) error {
-		return s.insertCapped(q, truncWantedIPs,
-			`INSERT OR IGNORE INTO wanted_ips(ip)
-			 SELECT ? WHERE (SELECT COUNT(*) FROM wanted_ips) < ?`,
-			[]any{ip, wantedIPCap},
-			`SELECT EXISTS(SELECT 1 FROM wanted_ips WHERE ip=?)`, ip)
+		var known bool
+		if err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM wanted_ips WHERE ip=?)`, ip).Scan(&known); err != nil {
+			return err
+		}
+		switch {
+		case known:
+			return nil
+		case s.nwanted >= wantedIPCap:
+			return s.drop(q, truncWantedIPs)
+		}
+		if _, err := q.Exec(`INSERT OR IGNORE INTO wanted_ips(ip) VALUES(?)`, ip); err != nil {
+			return err
+		}
+		s.nwanted++
+		return nil
 	})
 }
 
@@ -1289,18 +1344,27 @@ func (s *SQLite) ARPRequests() []ARPRequest {
 // AddNetFact records a segment-level infrastructure fact. Bounded per kind at
 // write time (like the in-memory store): once a kind already holds
 // MaxFactsPerKind distinct values, a NEW value is dropped, so a crafted
-// DHCP/RIP flood cannot grow the DB file without limit. UNIQUE(kind,value)
-// makes OR IGNORE dedupe; the COUNT guard bounds the distinct total.
+// DHCP/RIP flood cannot grow the DB file without limit. One frame can carry
+// over a hundred values, so what is stored is answered from facts and nfacts.
 func (s *SQLite) AddNetFact(kind, value string) error {
 	if kind == "" || value == "" {
 		return nil
 	}
 	return s.write(func(q execer) error {
-		return s.insertCapped(q, truncFactKey(kind),
-			`INSERT OR IGNORE INTO net_facts(kind,value)
-			 SELECT ?,? WHERE (SELECT COUNT(*) FROM net_facts WHERE kind=?) < ?`,
-			[]any{kind, value, kind, MaxFactsPerKind},
-			`SELECT EXISTS(SELECT 1 FROM net_facts WHERE kind=? AND value=?)`, kind, value)
+		f := NetFact{Kind: kind, Value: value}
+		switch {
+		case s.facts[f]:
+			return nil
+		case s.nfacts[kind] >= MaxFactsPerKind:
+			return s.drop(q, truncFactKey(kind))
+		}
+		// OR IGNORE: a row facts does not know was written by another process.
+		if _, err := q.Exec(`INSERT OR IGNORE INTO net_facts(kind,value) VALUES(?,?)`, kind, value); err != nil {
+			return err
+		}
+		s.facts[f] = true
+		s.nfacts[kind]++
+		return nil
 	})
 }
 

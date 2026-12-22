@@ -326,6 +326,7 @@ func TestSQLiteDropNeverFailsCaller(t *testing.T) {
 	brExec(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < `+strconv.Itoa(MaxFactsPerKind)+`)
 		INSERT INTO vrrp_vips SELECT '10.1.'||(i/256)||'.'||(i%256), '00:11:22:33:44:55' FROM n`,
 		`DROP TABLE truncated`)
+	db.nvrrp = MaxFactsPerKind // seeded at open; the rows above bypass it
 	err := db.SaveObservation(model.Event{
 		Protocol: model.ProtoVRRP, SrcMAC: "00:11:22:33:44:66", Timestamp: ctBase,
 		Routers: []string{"10.2.0.1", "10.2.0.2", "10.2.0.3"},

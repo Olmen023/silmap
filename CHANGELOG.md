@@ -243,6 +243,16 @@ version may change flags or report formats.
 - **Re-exporting a database filled under a wider ROE is no longer slow** when
   many stored names are redacted to the same text or a host has many dropped
   names.
+- **Forged traffic slows the store far less.** Several writes cost more as
+  the tables filled, and a live capture can lose frames while it waits. Measured
+  with full tables: a new LLMNR/NBT-NS name took hundreds of milliseconds, a
+  host seen without a MAC on an address shared by 65,536 MACs tens of
+  milliseconds, the VLANs of one VTP frame or the virtual IPs of one VRRP
+  advertisement over 10 ms, and one ARP-requested address over 0.1 ms. The
+  counts and the stored facts are now kept in memory, and the host lookup has
+  its own index, which an existing `-db` gains when it is opened. A frame full
+  of refused values still costs some work per value: about 1 ms for 121 VLANs
+  and 7 ms for 255 virtual IPs.
 - **A cut audit record no longer swallows the next session.** When a full
   disk or a power loss left the last line of `silmap-audit.jsonl` unfinished,
   the next `session_start` was written onto that line and could not be read.

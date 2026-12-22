@@ -149,10 +149,12 @@ CREATE TABLE IF NOT EXISTS truncated (
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY, value TEXT NOT NULL
 );
--- UpsertHost looks a host up by mac, or by ip when the MAC is unknown;
+-- UpsertHost looks a host up by mac, or by ip when the MAC is unknown (only
+-- among the hosts without one: any number of MACs can share an ip);
 -- AddWantedName checks whether a name is already known.
 CREATE INDEX IF NOT EXISTS hosts_mac ON hosts(mac);
 CREATE INDEX IF NOT EXISTS hosts_ip ON hosts(ip);
+CREATE INDEX IF NOT EXISTS hosts_ip_nomac ON hosts(ip) WHERE mac IS NULL OR mac='';
 CREATE INDEX IF NOT EXISTS wanted_names_name ON wanted_names(name);
 -- Conflicts groups the observations by src_ip, counts distinct src_mac, then
 -- reads (src_ip, src_mac, ts) of the IPs with several MACs: this index covers
@@ -483,6 +485,7 @@ type Memory struct {
 	wantedIP map[string]bool            // IPs ARP-requested (who-has targets)
 	arp      map[arpKey]time.Time       // (requester, target) → first request, UTC
 	facts    map[NetFact]bool
+	nfacts   map[string]int // facts held per kind
 	// osg accumulates OS guesses per host: hostID → family → signal → confidence.
 	// The projected OS fields on each Host are recomputed from this on every add.
 	osg map[int64]map[string]map[string]float64
@@ -507,6 +510,7 @@ func NewMemory() *Memory {
 		wantedIP: map[string]bool{},
 		arp:      map[arpKey]time.Time{},
 		facts:    map[NetFact]bool{},
+		nfacts:   map[string]int{},
 		osg:      map[int64]map[string]map[string]float64{},
 		vrrp:     map[string]map[string]bool{},
 		trunc:    map[string]int{},
@@ -693,23 +697,13 @@ func (m *Memory) AddNetFact(kind, value string) error {
 	if m.facts[nf] {
 		return nil // already present (dedupe)
 	}
-	if m.countKind(kind) >= MaxFactsPerKind {
+	if m.nfacts[kind] >= MaxFactsPerKind {
 		m.trunc[truncFactKey(kind)]++
 		return nil // at the cap: a new value is dropped
 	}
 	m.facts[nf] = true
+	m.nfacts[kind]++
 	return nil
-}
-
-// countKind returns how many distinct values of kind are already stored.
-func (m *Memory) countKind(kind string) int {
-	n := 0
-	for f := range m.facts {
-		if f.Kind == kind {
-			n++
-		}
-	}
-	return n
 }
 
 // NetFacts returns the infrastructure facts, sorted by kind then value.
