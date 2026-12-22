@@ -41,7 +41,10 @@ func Vendor(mac string) string {
 	if len(mac) < 8 {
 		return ""
 	}
-	return ouiVendors[strings.ToUpper(mac[:8])]
+	if v, ok := ouiVendors[strings.ToUpper(mac[:8])]; ok {
+		return v // a curated label always wins over the optional OUI file
+	}
+	return extendedVendor(mac)
 }
 
 // LocallyAdministered is the vendor label recorded for a host whose MAC has no

@@ -23,6 +23,7 @@ import (
 
 	"silmap/internal/activescan"
 	"silmap/internal/core"
+	"silmap/internal/fingerprint"
 	"silmap/internal/model"
 	"silmap/internal/report"
 	"silmap/internal/roe"
@@ -37,6 +38,7 @@ var version = "0.1.0-dev"
 type options struct {
 	roePath, outDir, live, pcapPath, iface string
 	dbPath, format, outFile                string
+	ouiPath                                string
 	summary                                bool
 	activeARP                              bool
 	activeDryRun                           bool
@@ -51,6 +53,7 @@ func main() {
 	flag.StringVar(&o.live, "live", "", "interface to capture live (linux + cgo build, or a Windows -tags npcap build with Npcap)")
 	flag.StringVar(&o.pcapPath, "pcap", "", "pcap file to analyze offline")
 	flag.StringVar(&o.iface, "iface", "eth0", "interface label for offline frames (must match an ROE interface)")
+	flag.StringVar(&o.ouiPath, "oui", "", "IEEE OUI listing (CSV you download yourself) that extends the MAC-vendor lookup; curated labels win")
 	flag.StringVar(&o.dbPath, "db", "", "SQLite file to persist the inventory (default: in-memory)")
 	flag.StringVar(&o.format, "format", "text", "output format: text, json, md, csv, graph or graphml")
 	flag.StringVar(&o.outFile, "o", "", "write the report to this file instead of stdout")
@@ -203,6 +206,9 @@ func run(o options) (err error) {
 	// of the report format, so an operator can preview the active scope on any
 	// build before committing.
 	if o.activeARP && o.activeDryRun {
+		if o.ouiPath != "" {
+			fmt.Fprintln(os.Stderr, "silmap: -oui has no effect with -active-dry-run")
+		}
 		return activeDryRun(r, o)
 	}
 	// -active-dry-run previews the active sweep, so it only means something with
@@ -238,6 +244,15 @@ func run(o options) (err error) {
 	// after it, when the inventory would only live in memory.
 	if err := checkOutWritable(o.outFile); err != nil {
 		return err
+	}
+
+	// Optional IEEE OUI listing: load it before any frame is correlated, so
+	// every host is labelled from it as it is captured. A file that does not
+	// load stops the run here, before the source, audit log or database exist.
+	if o.ouiPath != "" {
+		if err := loadOUIFile(o.ouiPath, o.live != "" || o.pcapPath != ""); err != nil {
+			return err
+		}
 	}
 
 	src, err := buildSource(o.live, o.pcapPath, o.iface, r.IPv6LinkLocal)
@@ -799,6 +814,27 @@ func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][
 	// is open in another program or read-only), keep it and say where.
 	if err := os.Rename(tmp, o.outFile); err != nil {
 		return fmt.Errorf("report complete but not moved to %s (kept at %s): %w", o.outFile, tmp, err)
+	}
+	return nil
+}
+
+// loadOUIFile loads the IEEE OUI listing named by -oui into the vendor lookup
+// and reports what it took. Any failure names the file. Without a capture
+// source (a database re-export) the table is loaded, to validate the file, but
+// no host is labelled from it, and the report says so.
+func loadOUIFile(path string, capturing bool) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("-oui: %w", err)
+	}
+	defer f.Close()
+	n, skipped, err := fingerprint.LoadOUI(f)
+	if err != nil {
+		return fmt.Errorf("-oui %s: %w", path, err)
+	}
+	fmt.Fprintf(os.Stderr, "silmap: loaded %d OUI vendor entries from %s (%d rows skipped)\n", n, path, skipped)
+	if !capturing {
+		fmt.Fprintln(os.Stderr, "silmap: -oui has no effect without -pcap or -live (vendors are set at capture time)")
 	}
 	return nil
 }

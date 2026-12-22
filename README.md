@@ -731,6 +731,7 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-live` | | Capture live on an interface (linux + cgo build, or a Windows `-tags npcap` build with Npcap); not together with `-pcap` |
 | `-list-ifaces` | | List the local capture interfaces and exit (no ROE or audit); takes no other flag |
 | `-iface` | `eth0` | Interface label for offline frames (must match an ROE interface) |
+| `-oui` | | IEEE OUI listing (CSV you download yourself) that extends the MAC-vendor lookup; curated labels win, see below |
 | `-db` | | SQLite file to persist the inventory (default: in-memory). A reused file keeps what it holds and gains what this run captures. The report is re-filtered by the current ROE (CIDRs and interfaces); that filter changes the output only and deletes nothing from the file. The file is opened read-write by default, also for a re-export with no capture source (journal mode, schema and index upkeep on open and close), so its bytes and modification time can change: work on a copy if its hash is evidence |
 | `-out` | `.` | Directory for the audit log (`silmap-audit.jsonl`). `-db` and `-o` paths are used as given, not placed in it |
 | `-format` | `text` | Output format: `text`, `json`, `md` (alias `markdown`), `csv`, `graph` or `graphml` |
@@ -748,10 +749,59 @@ Boolean flags (`-summary`, `-json`, `-active-arp`, `-active-dry-run` and
 `-active-arp=true` / `-active-arp=false`, never `-active-arp true` (the stray
 `true` is a usage error, exit 2).
 
-`-o`, `-db`, `-roe`, `-pcap` and the audit log in `-out` must be different
+`-o`, `-db`, `-roe`, `-oui`, `-pcap` and the audit log in `-out` must be different
 files: silmap exits 1 before writing anything if two of them that include an
 output resolve to the same file (symlinks, hard links, relative paths and SQLite
 `file:` URIs included).
+
+### Extending the vendor lookup (`-oui`)
+
+silmap ships a small curated OUI table (virtualization vendors and common
+device makers). `-oui <file.csv>` adds the IEEE Registration Authority public
+listing on top of it. The lists are not shipped with silmap, because the IEEE
+states no redistribution terms for them: download the ones you want yourself,
+from the registry page <https://standards.ieee.org/products-programs/regauth/>.
+The CSV files are `https://standards-oui.ieee.org/oui/oui.csv` (MA-L),
+`https://standards-oui.ieee.org/oui28/mam.csv` (MA-M) and
+`https://standards-oui.ieee.org/oui36/oui36.csv` (MA-S); if a link has moved,
+use the registry page. Pass one file per run. The three lists share a header,
+so to use all three, concatenate them into one file (each file must end with a
+newline first). A repeated header line is not an error: it is just counted as a
+skipped row. The longest matching prefix (36, then 28, then 24 bits) wins.
+
+- **Curated labels win.** An OUI in the built-in table (VMware, VirtualBox,
+  Hyper-V, QEMU/KVM, Raspberry Pi, Cisco, ...) keeps its label whatever the
+  file says. The HSRP/VRRP/GLBP virtual-gateway labels and `locally
+  administered` are unchanged.
+- **The file is untrusted input.** The first line must be the IEEE header
+  (`Registry,Assignment,Organization Name,Organization Address`), or silmap
+  exits 1. The file may be at most 32 MiB and 200000 rows. Each row is read
+  as one line of at most 64 KiB; a longer line, or one that does not parse (an
+  unterminated quote, say), is skipped and counted. Names are cleaned
+  and cut to 128 characters. A bad row (unknown registry, assignment not hex
+  or of the wrong length, empty name, duplicate, or a locally administered or
+  multicast prefix) is skipped and counted. Rows named like silmap's own
+  labels (a virtualization platform, `locally administered`, an `HSRP
+  virtual` style label) are skipped too, so a crafted file cannot flag hosts
+  as VMs or virtual gateways. A file with no valid row is an error.
+- **Split blocks need their own list.** Rows owned by `IEEE Registration
+  Authority` are blocks handed out in smaller pieces, listed in MA-M and
+  MA-S. They name no device maker, so they are skipped and counted; load
+  those two lists to name the hosts inside them.
+- **When it applies.** The vendor is set as each host is captured, so `-oui`
+  affects the hosts seen in this run (`-pcap` or `-live`). It does not relabel
+  hosts already stored in a reused `-db`, and re-exporting a database shows
+  the stored vendors unchanged; silmap warns on stderr when there is no
+  capture source. With `-active-dry-run` the file is not even opened, and a
+  warning says so. A host keeps the first vendor label it gets;
+  with `-oui` more hosts get one from their first MAC, so a later virtual-gateway
+  or randomized MAC for the same host no longer replaces it.
+- On success silmap prints `silmap: loaded N OUI vendor entries from <file> (M
+  rows skipped)` on stderr.
+
+Tested with synthetic files only (made-up organizations, a fuzz target on the
+parser, a replayed synthetic capture). The full IEEE lists have not been run
+through silmap in this repository.
 
 ## Troubleshooting
 

@@ -21,7 +21,7 @@ type pathUse struct {
 }
 
 // checkPathClash refuses a command line in which two of -o, the audit log
-// (<-out>/silmap-audit.jsonl), -db, -roe and -pcap name the same file and at
+// (<-out>/silmap-audit.jsonl), -db, -roe, -oui and -pcap name the same file and at
 // least one of the two is written. Without it the report would be renamed over
 // the append-only audit log, the ROE or the capture, or SQLite would
 // initialise a database inside the audit log. It must run before anything is
@@ -42,6 +42,9 @@ func checkPathClash(o options) error {
 		uses = append(uses, pathUse{"-db", p, true})
 	}
 	uses = append(uses, pathUse{"-roe", o.roePath, false})
+	if o.ouiPath != "" {
+		uses = append(uses, pathUse{"-oui", o.ouiPath, false})
+	}
 	if o.pcapPath != "" {
 		uses = append(uses, pathUse{"-pcap", o.pcapPath, false})
 	}

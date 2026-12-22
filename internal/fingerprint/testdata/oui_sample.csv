@@ -1,0 +1,18 @@
+Registry,Assignment,Organization Name,Organization Address
+MA-L,A0B2C3,Example Networks Ltd,1 Example Road Testville
+MA-M,A0B2C3D,Example Sensors GmbH,2 Example Street Testburg
+MA-S,A0B2C3D4E,Example Micro Devices SA,3 Example Avenue Testgrad
+MA-L,A0B2C4,"Example Controls, Inc.","4 Example Lane, Testland"
+MA-L,000C29,Curated Wins Corp,5 Example Plaza
+MA-L,A0B2C3,Duplicate Loses Ltd,6 Example Way
+MA-L,a0b2c5,Lowercase Example Co,7 Example Row
+CID,A0B2C6,Wrong Registry Ltd,8 Example Close
+MA-L,A0B2C,Short Assignment Ltd,9 Example Mews
+MA-M,A0B2C6,Wrong Length For MA-M,10 Example Gate
+MA-S,A0B2C6D7EG,Not Hex Ltd,11 Example Hill
+MA-L,A0B2C7,,12 Example Park
+MA-L,A0B2C8
+MA-L,02AABB,Locally Administered Prefix Ltd,13 Example Dock
+MA-L,A0B2C9,VMware,14 Example Quay
+MA-L,A0B2CA,HSRP virtual router,15 Example Pier
+MA-L,01B2C3,Multicast Prefix Ltd,16 Example Rd
