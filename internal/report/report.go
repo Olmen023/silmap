@@ -303,7 +303,7 @@ func Summary(w io.Writer, inv Inventory) {
 			line += " (asked by " + strings.Join(u.Queriers, ", ") + ")"
 		}
 		if len(u.AnsweredBy) > 0 {
-			line += " (answered by name-poisoning suspect " + strings.Join(listValues(u.AnsweredBy), ", ") + ")"
+			line += " (answered by name-poisoning suspect " + strings.Join(listValues(u.AnsweredBy), ", ") + andMore(u.AnsweredByMore) + ")"
 		}
 		fmt.Fprintf(w, "  Poisoning candidate (queried, unseen): %s\n", line)
 	}
@@ -409,6 +409,21 @@ type UnseenName struct {
 	// that hold this name as a hostname, by IP (MAC when they have none): the
 	// name is kept here because such a host's answer does not make it known.
 	AnsweredBy []string `json:"answered_by,omitempty"`
+	// AnsweredByMore counts the addresses left out of AnsweredBy, which lists
+	// at most maxAnsweredBy.
+	AnsweredByMore int `json:"answered_by_more,omitempty"`
+}
+
+// maxAnsweredBy caps each AnsweredBy list: forged suspects times forged names
+// sharing a key would otherwise make a report of gigabytes.
+const maxAnsweredBy = 16
+
+// andMore is the text after a capped list that left n entries out.
+func andMore(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" and %d more", n)
 }
 
 // unresolvedNames returns the queried names that no observed host announced,
@@ -466,6 +481,7 @@ func unresolvedNamesExcluding(hosts []model.Host, queriers map[string][]string, 
 	sort.Strings(names)
 	at := map[string]int{} // normalized name → index in out
 	merged := map[int]bool{}
+	byKey := map[string][]string{} // nameKey → its suspects, sorted once
 	for _, name := range names {
 		qs := queriers[name]
 		n := normalizeName(name)
@@ -483,10 +499,19 @@ func unresolvedNamesExcluding(hosts []model.Host, queriers map[string][]string, 
 		}
 		at[n] = len(out)
 		u := UnseenName{Name: name, Queriers: qs, HighValue: highValueReason(name)}
-		for who := range answers[nameKey(name)] {
-			u.AnsweredBy = append(u.AnsweredBy, who)
+		key := nameKey(name)
+		all, ok := byKey[key]
+		if !ok {
+			for who := range answers[key] {
+				all = append(all, who)
+			}
+			sort.Strings(all)
+			byKey[key] = all
 		}
-		sort.Strings(u.AnsweredBy)
+		u.AnsweredBy = all
+		if len(all) > maxAnsweredBy {
+			u.AnsweredBy, u.AnsweredByMore = all[:maxAnsweredBy:maxAnsweredBy], len(all)-maxAnsweredBy
+		}
 		out = append(out, u)
 	}
 	// Once per entry: sorting at every spelling is quadratic.
@@ -1836,7 +1861,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 				line += " — asked by " + mdJoin(u.Queriers)
 			}
 			if len(u.AnsweredBy) > 0 {
-				line += " — answered by name-poisoning suspect " + mdJoin(u.AnsweredBy)
+				line += " — answered by name-poisoning suspect " + mdJoin(u.AnsweredBy) + andMore(u.AnsweredByMore)
 			}
 			p("- %s\n", line)
 		}

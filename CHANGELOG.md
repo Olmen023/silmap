@@ -234,6 +234,15 @@ version may change flags or report formats.
 - **Wrong labels.** MAC prefix `00:0F:FE` is no longer labeled Intel. An OS
   hint that names FreeBSD, NetBSD or OpenBSD, or a DragonFly dhcpcd vendor
   class, is now labeled with that system (dhcpcd ones were labeled Linux).
+- **Forged addresses and names no longer make huge or slow reports.** Many
+  hosts on one address that asked many names drew an edge for each pair: an
+  address several hosts hold now has one `queried` edge per name, from its
+  `ip:` node. `answered_by` lists 16 suspects at most and counts the rest
+  (`answered_by_more`, "and N more"). The ARP-spoofing and name-poisoner checks
+  no longer grow with the square of the hosts or names.
+- **Re-exporting a database filled under a wider ROE is no longer slow** when
+  many stored names are redacted to the same text or a host has many dropped
+  names.
 - **A cut audit record no longer swallows the next session.** When a full
   disk or a power loss left the last line of `silmap-audit.jsonl` unfinished,
   the next `session_start` was written onto that line and could not be read.

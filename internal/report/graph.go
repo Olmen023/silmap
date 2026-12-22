@@ -3,6 +3,7 @@ package report
 import (
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"slices"
 	"sort"
@@ -90,8 +91,7 @@ func BuildGraph(inv Inventory) Graph {
 		addKind(c.IP, "contested")
 	}
 
-	hostIPs := map[string]bool{}
-	hostByIP := map[string][]string{}
+	hostByIP := map[string][]string{} // idText(IP) → ids of the hosts holding it
 	hostByIPMAC := map[string]bool{}
 	hostByMAC := map[string]string{} // MAC → lowest host id carrying it
 	// owned lists the addresses a host owns: its primary IP, plus each other
@@ -187,8 +187,7 @@ func BuildGraph(inv Inventory) Graph {
 
 		g.Nodes = append(g.Nodes, node)
 		for _, ip := range ips {
-			hostIPs[idText(ip)] = true
-			hostByIP[ip] = append(hostByIP[ip], id)
+			hostByIP[idText(ip)] = append(hostByIP[idText(ip)], id)
 		}
 		hostByIPMAC[keyOf(h.IP, h.MAC)] = true
 		if h.MAC != "" {
@@ -226,8 +225,16 @@ func BuildGraph(inv Inventory) Graph {
 	// (infrastructure, silent or querier). A contested IP is the one exception:
 	// it is always materialized, even when a host owns the address, because the
 	// contested IP is a shared resource the claims edges point at.
+	// A querier address that several hosts hold is materialized too: which of
+	// them asked is not known, and an edge from each would be hosts x names.
+	// First and last are enough: a host adds its ids together, and the store
+	// never yields two hosts with one id.
+	shared := func(ip string) bool {
+		ids := hostByIP[ip]
+		return len(ids) > 1 && ids[0] != ids[len(ids)-1]
+	}
 	for ip, kinds := range kindForIP {
-		if hostIPs[ip] && !kinds["contested"] {
+		if len(hostByIP[ip]) > 0 && !kinds["contested"] && !(kinds["querier"] && shared(ip)) {
 			continue
 		}
 		node := Node{ID: "ip:" + ip, Type: "ip", Attr: map[string]string{}}
@@ -265,8 +272,8 @@ func BuildGraph(inv Inventory) Graph {
 
 	// Edges.
 	var edges []Edge
-	// Queried: every host that asked for a name links to its name node; when no
-	// host owns the querier IP, the querier's own "ip:" node links instead.
+	// Queried: the host that asked for a name links to its name node; when no
+	// host or more than one holds the querier IP, the "ip:" node links instead.
 	for _, u := range inv.QueriedUnseen {
 		target := nameID(u.Name)
 		linked := map[string]bool{} // a host asking from two of its IPs links once
@@ -274,7 +281,7 @@ func BuildGraph(inv Inventory) Graph {
 			if q == "" {
 				continue
 			}
-			if ids := hostByIP[q]; len(ids) > 0 {
+			if ids := hostByIP[idText(q)]; len(ids) > 0 && !shared(idText(q)) {
 				for _, src := range ids {
 					if !linked[src] {
 						linked[src] = true
@@ -317,7 +324,11 @@ func BuildGraph(inv Inventory) Graph {
 		}
 	}
 
-	sort.Slice(g.Nodes, func(i, j int) bool { return g.Nodes[i].ID < g.Nodes[j].ID })
+	// Hosts with neither IP nor MAC share an id: the attributes order them.
+	sort.Slice(g.Nodes, func(i, j int) bool {
+		a, b := g.Nodes[i], g.Nodes[j]
+		return a.ID < b.ID || a.ID == b.ID && fmt.Sprint(a.Attr) < fmt.Sprint(b.Attr)
+	})
 	sort.Slice(edges, func(i, j int) bool {
 		a, b := edges[i], edges[j]
 		if a.Source != b.Source {

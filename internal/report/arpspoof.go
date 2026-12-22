@@ -73,6 +73,7 @@ func suspectARPSpoofing(hosts []model.Host, gateways []string, conflicts []store
 		gw[g] = true
 		v4gw = v4gw || isIPv4(g)
 	}
+	claims := claimants(hosts, conflicts)
 	var out []ARPSuspect
 	for _, h := range hosts {
 		set := map[string]bool{}
@@ -84,7 +85,14 @@ func suspectARPSpoofing(hosts []model.Host, gateways []string, conflicts []store
 				set[ip] = true
 			}
 		}
-		if len(set) < 2 {
+		held := 0 // gateways among them
+		for ip := range set {
+			if gw[ip] {
+				held++
+			}
+		}
+		// A suspect holds a gateway and another address.
+		if held == 0 || held == len(set) {
 			continue
 		}
 		s := ARPSuspect{MAC: h.MAC, IP: h.IP}
@@ -94,12 +102,9 @@ func suspectARPSpoofing(hosts []model.Host, gateways []string, conflicts []store
 			} else {
 				s.OtherIPs = append(s.OtherIPs, ip)
 			}
-			if claimedByOther(ip, h.MAC, hosts, conflicts) {
+			if claimedByOther(claims, ip, h.MAC) {
 				s.ClaimedByOthers = append(s.ClaimedByOthers, ip)
 			}
-		}
-		if len(s.GatewayIPs) == 0 || len(s.OtherIPs) == 0 {
-			continue
 		}
 		s.GatewayIPs = sortIPs(s.GatewayIPs)
 		s.OtherIPs = sortIPs(s.OtherIPs)
@@ -138,25 +143,31 @@ func countsAsEvidence(ip string, gw map[string]bool, hasV4GW bool) bool {
 	return err == nil && a.Is6()
 }
 
-// claimedByOther reports whether a MAC other than mac also claims ip: a
-// conflict on that IP naming another MAC, or another host whose primary IP it is.
-func claimedByOther(ip, mac string, hosts []model.Host, conflicts []store.IPConflict) bool {
-	for _, c := range conflicts {
-		if c.IP != ip {
-			continue
+// claimants indexes the MACs (lower-cased) that claim each IP: those of the
+// conflicts on it and of the hosts whose primary IP it is.
+func claimants(hosts []model.Host, conflicts []store.IPConflict) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	add := func(ip, mac string) {
+		if out[ip] == nil {
+			out[ip] = map[string]bool{}
 		}
+		out[ip][strings.ToLower(mac)] = true
+	}
+	for _, c := range conflicts {
 		for _, m := range c.MACs {
-			if !strings.EqualFold(m, mac) {
-				return true
-			}
+			add(c.IP, m)
 		}
 	}
 	for _, h := range hosts {
-		if h.IP == ip && !strings.EqualFold(h.MAC, mac) {
-			return true
-		}
+		add(h.IP, h.MAC)
 	}
-	return false
+	return out
+}
+
+// claimedByOther reports whether a MAC other than mac also claims ip.
+func claimedByOther(claims map[string]map[string]bool, ip, mac string) bool {
+	macs := claims[ip]
+	return len(macs) > 1 || len(macs) == 1 && !macs[strings.ToLower(mac)]
 }
 
 // suspectGateways maps each suspect MAC to the gateway IPs it must not be

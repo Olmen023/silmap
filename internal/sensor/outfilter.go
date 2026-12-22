@@ -3,7 +3,7 @@ package sensor
 import (
 	"net"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"silmap/internal/model"
@@ -148,7 +148,12 @@ func FilterReport(r *roe.ROE, in ReportData) (ReportData, map[string]uint64) {
 			}
 			continue
 		}
-		out.Queriers[clean] = mergeSorted(out.Queriers[clean], kept)
+		out.Queriers[clean] = append(out.Queriers[clean], kept...)
+	}
+	// Once per name: many stored names may have been redacted to one.
+	for name, qs := range out.Queriers {
+		slices.Sort(qs)
+		out.Queriers[name] = slices.Compact(qs)
 	}
 
 	seen := map[store.NetFact]bool{}
@@ -375,14 +380,4 @@ func appendUnique(list []string, v string) []string {
 		}
 	}
 	return append(list, v)
-}
-
-// mergeSorted returns the sorted union of a and b without duplicates.
-func mergeSorted(a, b []string) []string {
-	out := append([]string(nil), a...)
-	for _, v := range b {
-		out = appendUnique(out, v)
-	}
-	sort.Strings(out)
-	return out
 }

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -920,19 +921,24 @@ func scrubNamed(txt string, named []string) string {
 	if len(named) == 0 {
 		return txt
 	}
-	return asRead(txt, func(t string) string { return replaceNamed(t, named) })
+	addrs := map[string]bool{} // decoded once, not once for every run
+	for _, n := range named {
+		if ip := atonAddr(n); ip != nil {
+			addrs[string(ip.To16())] = true
+		}
+	}
+	return asRead(txt, func(t string) string { return replaceNamed(t, named, addrs) })
 }
 
-// replaceNamed is scrubNamed on the text as written.
-func replaceNamed(txt string, named []string) string {
+// replaceNamed is scrubNamed on the text as written; addrs holds the addresses
+// the names read as.
+func replaceNamed(txt string, named []string, addrs map[string]bool) string {
 	return atonRun.ReplaceAllStringFunc(txt, func(m string) string {
 		w := strings.TrimSuffix(m, ".")
 		ip := atonAddr(w)
-		for _, n := range named {
-			cut := len(w) >= 16 && strings.HasPrefix(n, w)
-			if cut || ip != nil && ip.Equal(atonAddr(n)) {
-				return outOfScope
-			}
+		if ip != nil && addrs[string(ip.To16())] ||
+			len(w) >= 16 && slices.ContainsFunc(named, func(n string) bool { return strings.HasPrefix(n, w) }) {
+			return outOfScope
 		}
 		return m
 	})

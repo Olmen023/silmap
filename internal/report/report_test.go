@@ -1914,3 +1914,35 @@ func TestQueriedNameManySpellings(t *testing.T) {
 		}
 	}
 }
+
+// TestAnsweredByIsCapped: many suspects holding one name are listed up to the
+// cap, with the rest counted, in JSON, text and Markdown.
+func TestAnsweredByIsCapped(t *testing.T) {
+	var hosts []model.Host
+	var suspects []NamePoisoner
+	for i := 10; i < 30; i++ {
+		h := model.Host{IP: fmt.Sprintf("10.0.0.%d", i), MAC: fmt.Sprintf("aa:00:00:00:00:%d", i), Hostnames: []string{"files"}}
+		hosts = append(hosts, h)
+		suspects = append(suspects, NamePoisoner{MAC: h.MAC, IP: h.IP})
+	}
+	queriers := map[string][]string{"files": {"10.0.0.5"}, "files.corp.example": {"10.0.0.5"}}
+	inv := Inventory{Hosts: hosts, QueriedUnseen: unresolvedNamesExcluding(hosts, queriers, suspects)}
+	for _, u := range inv.QueriedUnseen {
+		if len(u.AnsweredBy) != 16 || u.AnsweredBy[0] != "10.0.0.10" || u.AnsweredBy[15] != "10.0.0.25" {
+			t.Fatalf("%s: answered_by = %v, want the first 16 suspects", u.Name, u.AnsweredBy)
+		}
+	}
+	for format, want := range map[string]string{
+		"json": `"answered_by_more": 4`,
+		"text": "10.0.0.25 and 4 more)",
+		"md":   "10.0.0.25 and 4 more",
+	} {
+		var b bytes.Buffer
+		if err := Render(&b, format, inv, hosts, true); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(b.String(), want) != 2 {
+			t.Errorf("%s lacks %q for both names:\n%s", format, want, b.String())
+		}
+	}
+}

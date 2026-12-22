@@ -340,3 +340,23 @@ func TestARPSpoofMixedFamilyStillSuspect(t *testing.T) {
 		t.Errorf("suspect = %+v, want other_ips [10.0.0.66] only", s)
 	}
 }
+
+// TestClaimantsIndex: the claimants of each IP are indexed once, from the
+// conflicts and the hosts' primary IPs, whatever the case of the MAC.
+func TestClaimantsIndex(t *testing.T) {
+	c := claimants(
+		[]model.Host{{IP: "10.0.0.2", MAC: "AA:01"}, {IP: "10.0.0.3", MAC: "aa:03"}},
+		[]store.IPConflict{{IP: "10.0.0.2", MACs: []string{"aa:01", "aa:02"}}},
+	)
+	if len(c) != 2 || len(c["10.0.0.2"]) != 2 {
+		t.Fatalf("claimants = %v", c)
+	}
+	for _, tc := range []struct {
+		ip, mac string
+		want    bool
+	}{{"10.0.0.2", "aa:01", true}, {"10.0.0.3", "AA:03", false}, {"10.0.0.3", "aa:01", true}, {"10.0.0.4", "aa:01", false}} {
+		if got := claimedByOther(c, tc.ip, tc.mac); got != tc.want {
+			t.Errorf("claimedByOther(%s, %s) = %v, want %v", tc.ip, tc.mac, got, tc.want)
+		}
+	}
+}

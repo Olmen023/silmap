@@ -243,3 +243,16 @@ func TestNamePoisonerAnsweredByUsesKey(t *testing.T) {
 		}
 	}
 }
+
+// TestQueriersByKeyDeduplicated: spellings sharing a key pool their queriers
+// once each; the caller's slices stay as they are.
+func TestQueriersByKeyDeduplicated(t *testing.T) {
+	queriers := map[string][]string{"fs": {"10.0.0.9", "10.0.0.8"}, "FS.corp.example": {"10.0.0.9", "10.0.0.8"}, "fs.local": {"10.0.0.9"}}
+	got := queriersByKey(queriers)
+	if want := map[string][]string{"fs": {"10.0.0.8", "10.0.0.9"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("queriersByKey = %v, want %v", got, want)
+	}
+	if queriers["fs"][0] != "10.0.0.9" {
+		t.Errorf("caller's slice was reordered: %v", queriers["fs"])
+	}
+}

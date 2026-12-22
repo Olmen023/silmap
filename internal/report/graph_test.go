@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"io"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -468,4 +469,43 @@ func TestGraphHighValueSurvivesIDClash(t *testing.T) {
 		}
 	}
 	t.Fatalf("no name:wpad node in %+v", g.Nodes)
+}
+
+// TestGraphQueriedFromSharedIP: with several hosts holding the querier IP,
+// nobody knows which of them asked: one edge from its "ip:" node per name,
+// not one per host and name.
+func TestGraphQueriedFromSharedIP(t *testing.T) {
+	var hosts []model.Host
+	for _, mac := range []string{"aa:00:00:00:00:01", "aa:00:00:00:00:02", "aa:00:00:00:00:03"} {
+		hosts = append(hosts, model.Host{IP: "10.0.0.9", IPs: []string{"10.0.0.9"}, MAC: mac})
+	}
+	queriers := map[string][]string{"a": {"10.0.0.9"}, "b": {"10.0.0.9"}}
+	g := BuildGraph(BuildInventory(hosts, queriers, nil, nil, nil, nil))
+	var edges []string
+	for _, e := range g.Edges {
+		edges = append(edges, e.Source+">"+e.Target)
+	}
+	if got := strings.Join(edges, " "); got != "ip:10.0.0.9>name:a ip:10.0.0.9>name:b" {
+		t.Errorf("edges = %s, want one per name from the ip node", got)
+	}
+	for _, n := range g.Nodes {
+		if n.ID == "ip:10.0.0.9" {
+			if n.Attr["kind"] != "querier" {
+				t.Errorf("ip node kind = %q, want querier", n.Attr["kind"])
+			}
+			return
+		}
+	}
+	t.Error("no ip:10.0.0.9 node")
+}
+
+// TestGraphSameIDHostsOrder: two hosts with neither IP nor MAC share an id;
+// their order in the graph does not depend on the order they arrive in.
+func TestGraphSameIDHostsOrder(t *testing.T) {
+	a, b := model.Host{Hostnames: []string{"a"}}, model.Host{Hostnames: []string{"b"}}
+	ab := BuildGraph(Inventory{Hosts: []model.Host{a, b}})
+	ba := BuildGraph(Inventory{Hosts: []model.Host{b, a}})
+	if !reflect.DeepEqual(ab, ba) {
+		t.Errorf("graph depends on host order:\n%+v\n%+v", ab, ba)
+	}
 }

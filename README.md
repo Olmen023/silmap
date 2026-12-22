@@ -187,7 +187,9 @@ the crashing inputs it has found kept as regression seeds.
   count once. The host must have at most one IPv4 address (a MAC fronting
   several machines is not judged), unless it is also an ARP-spoofing suspect.
   Its hostnames no longer count as announced, so the names it answered stay
-  in `queried_unseen` with `answered_by` naming it, and the WPAD note is kept.
+  in `queried_unseen` with `answered_by` naming it (the first 16 addresses in
+  text order, the rest counted; every suspect is in
+  `suspected_name_poisoning`), and the WPAD note is kept.
   A server legitimately holding several aliases looks the same: it is a lead,
   not a verdict. LLMNR and NBT-NS answers are unicast to the querier, so a
   sensor without a SPAN port mostly sees mDNS answers: no suspect does not
@@ -700,8 +702,9 @@ list escaping (`|`, see [output formats](docs/output-formats.md#csv)). The
 
 An `ip` node is materialized only for an address that no host owns but still
 plays a role (`kind` = `gateway`, `dns`, `dhcp-server`, `mgmt` — a CDP/LLDP
-management address —, `silent`, `querier`, `contested`), or for a contested IP. A `mac` node is materialized only for a
-conflict MAC no host carries.
+management address —, `silent`, `querier`, `contested`), for a contested IP, or
+for a querier address that several hosts hold. A `mac` node is materialized only
+for a conflict MAC no host carries.
 
 ### Edge types
 
@@ -709,7 +712,7 @@ Edges are directed.
 
 | Type | Direction | Attributes |
 |------|-----------|------------|
-| `queried` | `host` (or `ip:`) → `name:` | _(none)_ |
+| `queried` | `host` → `name:`, or `ip:` → `name:` when no host or more than one holds the querier address | _(none)_ |
 | `claims` | `host` (or `mac:`) → `ip:` | `gateway`, `expected` (each `"true"` when set) |
 
 In GraphML the key ids are scoped (`n_` node, `e_` edge, `g_` graph) so they stay
@@ -728,6 +731,9 @@ G = nx.read_graphml("inventory.graphml")
 wpad = [n for n, d in G.nodes(data=True) if d.get("name", "").lower().removesuffix(".local") == "wpad"]
 print(sorted({u for w in wpad for u, _, d in G.in_edges(w, data=True) if d.get("type") == "queried"}))
 ```
+
+An `ip:` id in the result is an address that no host or several hold: the hosts
+are those with it in their `ip` or `ips` attribute.
 
 ## Verification
 

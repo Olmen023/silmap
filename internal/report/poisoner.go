@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 
@@ -73,6 +74,23 @@ func ipv4Count(h model.Host) int {
 	return len(seen)
 }
 
+// queriersByKey pools the queriers per comparison key, so the FQDN, short and
+// 15-byte forms of a queried name share their askers, each listed once: forged
+// names sharing a key would otherwise be scanned over and over.
+func queriersByKey(queriers map[string][]string) map[string][]string {
+	byKey := map[string][]string{}
+	for name, qs := range queriers {
+		if k := nameKey(name); k != "" {
+			byKey[k] = append(byKey[k], qs...)
+		}
+	}
+	for k, qs := range byKey {
+		slices.Sort(qs)
+		byKey[k] = slices.Compact(qs)
+	}
+	return byKey
+}
+
 // suspectNamePoisoners flags the hosts with at least poisonerMinNames distinct
 // hostname keys queried by a host other than themselves, holding at most one
 // IPv4 address (a MAC fronting several machines, a NAT or proxy, would pool
@@ -85,16 +103,7 @@ func suspectNamePoisoners(hosts []model.Host, queriers map[string][]string, arpM
 	if len(queriers) == 0 {
 		return nil
 	}
-	// Queriers per comparison key, so the FQDN, short and 15-byte forms of a
-	// queried name pool their askers.
-	byKey := map[string][]string{}
-	for name, qs := range queriers {
-		k := nameKey(name)
-		if k == "" {
-			continue
-		}
-		byKey[k] = append(byKey[k], qs...)
-	}
+	byKey := queriersByKey(queriers)
 	var out []NamePoisoner
 	for _, h := range hosts {
 		if len(h.Hostnames) < poisonerMinNames || (ipv4Count(h) > 1 && !arpMACs[h.MAC]) {
