@@ -25,33 +25,37 @@ func TestScrubNamedDecodesNamesOnce(t *testing.T) {
 }
 
 // TestFilterMergesRedactedNamesOnce: many stored names that redact to one have
-// their queriers merged in one go, not copied again for each name.
+// their queriers merged in one go, not copied again for each name. It compares
+// two sizes because the race detector inflates every allocation figure.
 func TestFilterMergesRedactedNamesOnce(t *testing.T) {
-	queriers := map[string][]string{}
-	var want int
-	for i := 0; i < 200; i++ {
-		var qs []string
-		for j := 0; j < 50; j++ {
-			qs = append(qs, fmt.Sprintf("10.0.%d.%d", i, j))
-			want++
-		}
-		queriers[fmt.Sprintf("srv 8.8.%d.%d", i/250, i%250)] = qs
-	}
 	r := loadROEWithCIDRs(t, `["10.0.0.0/8"]`)
-	var a, b runtime.MemStats
-	runtime.ReadMemStats(&a)
-	out, _ := FilterReport(r, ReportData{Queriers: queriers})
-	runtime.ReadMemStats(&b)
-	if len(out.Queriers) != 1 {
-		t.Fatalf("names = %d, want the 200 redacted to one", len(out.Queriers))
-	}
-	for _, qs := range out.Queriers {
-		if len(qs) != want {
-			t.Fatalf("queriers = %d, want %d", len(qs), want)
+	allocated := func(names int) uint64 {
+		queriers := map[string][]string{}
+		for i := 0; i < names; i++ {
+			var qs []string
+			for j := 0; j < 50; j++ {
+				qs = append(qs, fmt.Sprintf("10.0.%d.%d", i, j))
+			}
+			queriers[fmt.Sprintf("srv 8.8.8.%d", i)] = qs
 		}
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		out, _ := FilterReport(r, ReportData{Queriers: queriers})
+		runtime.ReadMemStats(&b)
+		if len(out.Queriers) != 1 {
+			t.Fatalf("names = %d, want the %d redacted to one", len(out.Queriers), names)
+		}
+		for _, qs := range out.Queriers {
+			if len(qs) != 50*names {
+				t.Fatalf("queriers = %d, want %d", len(qs), 50*names)
+			}
+		}
+		return b.TotalAlloc - a.TotalAlloc
 	}
-	// Copying the merged list per name allocates over 15 MB here.
-	if got := b.TotalAlloc - a.TotalAlloc; got > 8<<20 {
-		t.Errorf("FilterReport allocated %d KB", got>>10)
+	// Four times the names cost about 4 times; copying per name, over 10.
+	small, large := allocated(50), allocated(200)
+	t.Logf("%d KB, %d KB", small>>10, large>>10)
+	if large > 7*small {
+		t.Errorf("FilterReport allocated %d KB for 50 names and %d KB for 200", small>>10, large>>10)
 	}
 }
