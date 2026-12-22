@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -215,6 +216,13 @@ func TestPathClashDBFileURI(t *testing.T) {
 		"file://" + slash,
 		"file:///" + strings.TrimPrefix(slash, "/"),
 		"file:" + strings.ReplaceAll(filepath.ToSlash(e.audit), "silmap-audit", "silmap%2Daudit"),
+		// SQLite ends the path at "#", drops what follows "%00" in it, leaves a
+		// malformed escape as is, and lets the last "mode" win.
+		"file:" + filepath.ToSlash(e.audit) + "#x",
+		"file:" + filepath.ToSlash(e.audit) + "#?mode=memory",
+		"file:" + filepath.ToSlash(e.audit) + "%00x",
+		"file:" + filepath.ToSlash(e.outDir) + "/%zz/../silmap%2Daudit.jsonl",
+		"file:" + filepath.ToSlash(e.audit) + "?mode=memory&mode=rwc",
 	} {
 		o := e.options()
 		o.dbPath = db
@@ -272,5 +280,72 @@ func TestPathClashReadOnlyPairAndDeviceAllowed(t *testing.T) {
 	o.pcapPath = os.DevNull
 	if err := checkPathClash(o); err != nil {
 		t.Errorf("device -o refused: %v", err)
+	}
+}
+
+// TestPathClashDBQueryRefused: the driver cuts a plain -db path at "?", so
+// "<audit log>?x" would open the audit log. Any such value is refused before
+// anything is created; a "file:" URI keeps its query.
+func TestPathClashDBQueryRefused(t *testing.T) {
+	e := newClashEnv(t)
+	for _, db := range []string{e.audit + "?x", filepath.Join(e.otherDir, "inv.db?x"), ":memory:?x", "?x"} {
+		before := snapshot(t, e.dirs...)
+		o := e.options()
+		o.dbPath = db
+		err := run(o)
+		if err == nil || !strings.Contains(err.Error(), `contains "?"`) {
+			t.Fatalf("-db %q: error = %v, want the \"?\" refusal", db, err)
+		}
+		if !strings.Contains(err.Error(), `"file:" URI`) {
+			t.Fatalf("-db %q: error = %v, want it to point to the file: form", db, err)
+		}
+		if after := snapshot(t, e.dirs...); !maps.Equal(before, after) {
+			t.Fatalf("-db %q: files changed: %v", db, after)
+		}
+	}
+}
+
+// TestPathClashDBWindowsSpellings: SQLite on Windows reads "/C:/x" as "C:/x",
+// and "x::$DATA" is the file x itself; both are refused before x exists.
+func TestPathClashDBWindowsSpellings(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows path spellings")
+	}
+	e := newClashEnv(t)
+	for _, db := range []string{"/" + filepath.ToSlash(e.audit), e.audit + "::$DATA"} {
+		o := e.options()
+		o.dbPath = db
+		e.refuse(t, o, "the audit log (-out)", "-db")
+	}
+}
+
+// TestPathClashDBWindowsAliases: spellings that only name the audit log once
+// it exists are refused before the store opens it, leaving it empty.
+func TestPathClashDBWindowsAliases(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows path spellings")
+	}
+	for name, spell := range map[string]func(string) string{
+		"device":      func(a string) string { return `\\.\` + a },
+		"long in URI": func(a string) string { return "file:%5C%5C%3F%5C" + a },
+		"admin share": func(a string) string { return `\\localhost\` + strings.Replace(a, ":", "$", 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newClashEnv(t)
+			if name == "admin share" {
+				if _, err := os.Stat(spell(e.outDir)); err != nil {
+					t.Skip("no administrative share:", err)
+				}
+			}
+			o := e.options()
+			o.dbPath = spell(e.audit)
+			err := run(o)
+			if err == nil || !strings.Contains(err.Error(), "the audit log (-out) and -db name the same file") {
+				t.Fatalf("-db %s: error = %v, want the same-file refusal", o.dbPath, err)
+			}
+			if b, rerr := os.ReadFile(e.audit); rerr != nil || len(b) != 0 {
+				t.Fatalf("audit log = %d bytes, %v; want it left empty", len(b), rerr)
+			}
+		})
 	}
 }

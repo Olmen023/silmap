@@ -21,15 +21,6 @@ func TestUnresolvedNamesCaseAndTrailingDot(t *testing.T) {
 	}
 }
 
-// TestUnresolvedNamesKeepsSpellings: distinct spellings are not merged in the
-// output list.
-func TestUnresolvedNamesKeepsSpellings(t *testing.T) {
-	got := unresolvedNames(nil, map[string][]string{"A.LOCAL": {"192.0.2.9"}, "a": {"192.0.2.9"}})
-	if len(got) != 2 || got[0].Name != "A.LOCAL" || got[1].Name != "a" {
-		t.Errorf("unresolvedNames = %+v, want both spellings kept", got)
-	}
-}
-
 func TestHighValueReasonNormalizesName(t *testing.T) {
 	for _, n := range []string{"WPAD.LOCAL", "wpad.", "Wpad.Local.", "wpad", "ISATAP."} {
 		if highValueReason(n) == "" {

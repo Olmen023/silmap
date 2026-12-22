@@ -237,6 +237,34 @@ version may change flags or report formats.
 - **The report filter no longer alters OS hints.** A hint near the length limit
   could be cut into a different address, and one starting with `:` could be
   redacted by mistake.
+- **One queried name is one poisoning candidate.** A host asking for `wpad` over
+  LLMNR and `WPAD` over NBT-NS was counted as two candidates, with two
+  identical edges in the graph. Spellings that differ only in case, a trailing
+  dot or `.local` are now one entry with every querier, under the spelling that
+  sorts first. Stored data is unchanged.
+- **A crafted name no longer makes the GraphML invalid.** Two names differing
+  only in characters XML cannot carry (`files`, and `files` plus U+FFFF) became
+  two nodes with the same id. Node ids are now cleaned before they are
+  compared, in `graph` and `graphml` alike.
+- **A DHCP vendor class cannot forge summary entries.** An unrecognized one is
+  kept as the OS and was printed unquoted in the text summary, so it could add
+  a second gateway or false OS counts. Such values are now quoted, and in the
+  `OS:` counts so is a value with a space in it.
+- **A host suspected of ARP spoofing is not listed as the gateway.** In the
+  priority targets its role and its other suspicions go under an address that
+  no other host and no gateway, DNS, DHCP or management entry holds and that
+  is in no conflict, or under its MAC when it has none.
+- **`-db` can no longer write over the audit log.** `<audit log>?x`, some
+  `file:` URI spellings (`#`, `%00`, a repeated `mode`) and, on Windows,
+  `/C:/...` passed the same-file check while SQLite opened the audit log. A
+  `-db` value with `?` that is not a `file:` URI is now refused. The check is
+  repeated once the audit log exists, before the database is opened, which
+  refuses Windows device and share paths to it as well.
+- **Forged suspects no longer stall the report.** Thousands of forged hosts
+  claiming the gateway, with a few hundred management addresses, could make the
+  priority targets take minutes.
+- **A failed database commit is reported once.** It was printed twice when the
+  store was closed.
 - **An mDNS name with nothing before `._tcp` or `._udp` records no
   service.** A name starting with `._tcp` or `._udp` (possible when a label
   holds a literal dot) was recorded as the service `tcp` or `udp`, or as a

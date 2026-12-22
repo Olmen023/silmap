@@ -41,7 +41,9 @@ func TestMgmtReason(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := mgmtReason(tc.m, tc.inv); got != tc.want {
+			barred, mayName := suspectGateways(tc.inv), contestedNamer(tc.inv.Conflicts)
+			names := func(mac, ip string) bool { return !barred[mac][ip] && mayName(mac, ip) }
+			if got := mgmtReason(tc.m, tc.inv.Hosts, names); got != tc.want {
 				t.Errorf("mgmtReason = %q, want %q", got, tc.want)
 			}
 		})

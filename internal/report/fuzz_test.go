@@ -85,6 +85,7 @@ var reportFuzzSeeds = []string{
 	"line\nbreak\r\n| x |",
 	"*_~#!>",
 	"wpad",
+	"W\uFFFFPAD", // shares the node id of "wpad" once XML-cleaned
 	"ospf-area-0.0.0.0/auth-none",
 	"dtp-desirable/access",
 	fingerprint.LocallyAdministered,
@@ -436,7 +437,7 @@ func FuzzStructuredReports(f *testing.F) {
 				if u.Name != q {
 					continue
 				}
-				n := nodes["name:"+strings.ToLower(q)]
+				n := nodes[nameID(q)]
 				if s, _ := n["name"].(string); s != q {
 					t.Fatalf("value %q: graph JSON name node = %#v, want name %q", v, n, q)
 				}

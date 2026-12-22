@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,6 +55,7 @@ func BuildGraph(inv Inventory) Graph {
 		if ip == "" {
 			return
 		}
+		ip = idText(ip)
 		if kindForIP[ip] == nil {
 			kindForIP[ip] = map[string]bool{}
 		}
@@ -81,12 +83,10 @@ func BuildGraph(inv Inventory) Graph {
 			addKind(q, "querier")
 		}
 	}
-	// contested holds every conflict IP (its node is always materialized). A
-	// Sequential one stays "contested": non-overlapping sightings do not rule
-	// out a takeover of a quiet host (the JSON report carries the windows).
-	contested := map[string]bool{}
+	// A "contested" node is always materialized. A Sequential conflict stays
+	// "contested": non-overlapping sightings do not rule out a takeover of a
+	// quiet host (the JSON report carries the windows).
 	for _, c := range inv.Conflicts {
-		contested[c.IP] = true
 		addKind(c.IP, "contested")
 	}
 
@@ -126,7 +126,7 @@ func BuildGraph(inv Inventory) Graph {
 		return out
 	}
 	for _, h := range inv.Hosts {
-		id := "host:" + h.IP + "|" + h.MAC
+		id := "host:" + idText(h.IP+"|"+h.MAC)
 		node := Node{ID: id, Type: "host", Attr: map[string]string{}}
 		set := func(k, v string) {
 			if v != "" {
@@ -187,7 +187,7 @@ func BuildGraph(inv Inventory) Graph {
 
 		g.Nodes = append(g.Nodes, node)
 		for _, ip := range ips {
-			hostIPs[ip] = true
+			hostIPs[idText(ip)] = true
 			hostByIP[ip] = append(hostByIP[ip], id)
 		}
 		hostByIPMAC[keyOf(h.IP, h.MAC)] = true
@@ -198,15 +198,20 @@ func BuildGraph(inv Inventory) Graph {
 		}
 	}
 
-	// Name nodes: one per queried-but-unseen name. Names that lowercase to the
-	// same id are kept once (the names come sorted by name, so the first wins).
-	seenName := map[string]bool{}
+	// Name nodes: one per queried-but-unseen name. Names with the same id
+	// (lowercased, XML-invalid characters stripped) are kept once (the names
+	// come sorted by name, so the first wins), except that a later high-value
+	// name takes the node over: a junk spelling must not hide the mark.
+	nameNode := map[string]int{} // id → index in g.Nodes
 	for _, u := range inv.QueriedUnseen {
-		id := "name:" + strings.ToLower(u.Name)
-		if seenName[id] {
+		id := nameID(u.Name)
+		if i, ok := nameNode[id]; ok {
+			if a := g.Nodes[i].Attr; u.HighValue != "" && a["high_value"] == "" {
+				a["name"], a["high_value"] = u.Name, u.HighValue
+			}
 			continue
 		}
-		seenName[id] = true
+		nameNode[id] = len(g.Nodes)
 		node := Node{ID: id, Type: "name", Attr: map[string]string{}}
 		if u.Name != "" {
 			node.Attr["name"] = u.Name
@@ -222,7 +227,7 @@ func BuildGraph(inv Inventory) Graph {
 	// it is always materialized, even when a host owns the address, because the
 	// contested IP is a shared resource the claims edges point at.
 	for ip, kinds := range kindForIP {
-		if hostIPs[ip] && !contested[ip] {
+		if hostIPs[ip] && !kinds["contested"] {
 			continue
 		}
 		node := Node{ID: "ip:" + ip, Type: "ip", Attr: map[string]string{}}
@@ -237,7 +242,7 @@ func BuildGraph(inv Inventory) Graph {
 	// router answering for the virtual gateway — is still one host), else "".
 	claimSource := func(ip, mac string) string {
 		if hostByIPMAC[keyOf(ip, mac)] {
-			return "host:" + ip + "|" + mac
+			return "host:" + idText(ip+"|"+mac)
 		}
 		return hostByMAC[mac]
 	}
@@ -249,7 +254,7 @@ func BuildGraph(inv Inventory) Graph {
 			if mac == "" || claimSource(c.IP, mac) != "" {
 				continue
 			}
-			id := "mac:" + mac
+			id := "mac:" + idText(mac)
 			if seenMac[id] {
 				continue
 			}
@@ -263,7 +268,7 @@ func BuildGraph(inv Inventory) Graph {
 	// Queried: every host that asked for a name links to its name node; when no
 	// host owns the querier IP, the querier's own "ip:" node links instead.
 	for _, u := range inv.QueriedUnseen {
-		target := "name:" + strings.ToLower(u.Name)
+		target := nameID(u.Name)
 		linked := map[string]bool{} // a host asking from two of its IPs links once
 		for _, q := range u.Queriers {
 			if q == "" {
@@ -277,13 +282,13 @@ func BuildGraph(inv Inventory) Graph {
 					}
 				}
 			} else {
-				edges = append(edges, Edge{Source: "ip:" + q, Target: target, Type: "queried"})
+				edges = append(edges, Edge{Source: "ip:" + idText(q), Target: target, Type: "queried"})
 			}
 		}
 	}
 	// Claims: each MAC that claimed a contested IP links to that IP's node.
 	for _, c := range inv.Conflicts {
-		target := "ip:" + c.IP
+		target := "ip:" + idText(c.IP)
 		gw := containsString(inv.Gateways, c.IP)
 		expected := map[string]bool{}
 		for _, mac := range c.Expected {
@@ -295,7 +300,7 @@ func BuildGraph(inv Inventory) Graph {
 			}
 			src := claimSource(c.IP, mac)
 			if src == "" {
-				src = "mac:" + mac
+				src = "mac:" + idText(mac)
 			}
 			e := Edge{Source: src, Target: target, Type: "claims"}
 			attr := map[string]string{}
@@ -323,6 +328,10 @@ func BuildGraph(inv Inventory) Graph {
 		}
 		return a.Type < b.Type
 	})
+	// One edge per (source, target, type): two entries may share a node.
+	edges = slices.CompactFunc(edges, func(a, b Edge) bool {
+		return a.Source == b.Source && a.Target == b.Target && a.Type == b.Type
+	})
 	for i := range edges {
 		edges[i].ID = "e" + strconv.Itoa(i)
 	}
@@ -330,6 +339,14 @@ func BuildGraph(inv Inventory) Graph {
 
 	return g
 }
+
+// idText makes untrusted text safe for a node id: what XML cannot carry is
+// removed here, before ids are compared, so the GraphML writer cannot turn two
+// ids into one and both exporters use the same ids.
+func idText(s string) string { return sanitizeXML(strings.ToValidUTF8(s, "\uFFFD")) }
+
+// nameID is the id of a queried name's node.
+func nameID(name string) string { return "name:" + idText(strings.ToLower(name)) }
 
 // keyOf joins an IP and MAC into a single lookup key, unambiguous even for the
 // empty-string edge cases.

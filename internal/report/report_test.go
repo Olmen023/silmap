@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1768,5 +1771,146 @@ func TestSortRoutesMixedIPv4IPv6(t *testing.T) {
 	}
 	if got := sortRoutes(in); !reflect.DeepEqual(got, want) {
 		t.Errorf("sortRoutes = %v, want %v", got, want)
+	}
+}
+
+// TestQueriedNameSpellingsAreOneCandidate: "wpad" over LLMNR and "WPAD" over
+// NBT-NS are one name, listed once with every querier and drawn as one node
+// with one edge per querier.
+func TestQueriedNameSpellingsAreOneCandidate(t *testing.T) {
+	hosts := []model.Host{{IP: "10.0.0.5", IPs: []string{"10.0.0.5", "10.0.0.15"}, MAC: "aa:00:00:00:00:05"}}
+	queriers := map[string][]string{
+		"wpad":        {"10.0.0.5", "10.0.0.9"},
+		"WPAD":        {"10.0.0.5"},
+		"Wpad.local.": {"10.0.0.15", "10.0.0.7"},
+	}
+	want := []UnseenName{{Name: "WPAD", Queriers: []string{"10.0.0.15", "10.0.0.5", "10.0.0.7", "10.0.0.9"}, HighValue: highValueReason("wpad")}}
+	for i := 0; i < 20; i++ { // queriers is a map: the spelling must not vary
+		if got := unresolvedNames(hosts, queriers); !reflect.DeepEqual(got, want) {
+			t.Fatalf("unresolvedNames = %+v, want %+v", got, want)
+		}
+	}
+	// The graph keeps edges unique for "ip:" sources too, even when handed
+	// two entries for one node.
+	inv := Inventory{QueriedUnseen: []UnseenName{
+		{Name: "WPAD", Queriers: []string{"10.0.0.9"}},
+		{Name: "wpad", Queriers: []string{"10.0.0.9"}},
+	}}
+	if g := BuildGraph(inv); len(g.Edges) != 1 || g.Edges[0].ID != "e0" {
+		t.Errorf("edges = %+v, want one", g.Edges)
+	}
+}
+
+// TestSummaryQuotesHostileOS: an unrecognised DHCP vendor class is stored as
+// the OS, so it must not forge a gateway or an OS count in the summary.
+func TestSummaryQuotesHostileOS(t *testing.T) {
+	const gw = "x), 10.0.0.250 (core-rtr, IOS"
+	inv := Inventory{
+		Hosts: []model.Host{
+			{IP: "10.0.0.1", MAC: "aa:00:00:00:00:01", OS: gw},
+			{IP: "10.0.0.2", MAC: "aa:00:00:00:00:02", OS: "FreeBSD=40 Solaris"},
+			{IP: "10.0.0.3", MAC: "aa:00:00:00:00:03", OS: "Windows"},
+			{IP: "10.0.0.4", MAC: "aa:00:00:00:00:04"},
+			{IP: "10.0.0.5", MAC: "aa:00:00:00:00:05", OS: "40 Solaris"},
+		},
+		Gateways: []string{"10.0.0.1"},
+	}
+	var b bytes.Buffer
+	Summary(&b, inv)
+	for _, want := range []string{
+		"  OS: \"40 Solaris\"=1 \"FreeBSD=40 Solaris\"=1 Windows=1 unknown=1 " + strconv.Quote(gw) + "=1\n",
+		"  Gateways: 10.0.0.1 (" + strconv.Quote(gw) + ")\n",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("summary lacks %q:\n%s", want, b.String())
+		}
+	}
+}
+
+// TestPriorityDCSuspectKeptOffGatewayIP: a host that is also an ARP-spoofing
+// suspect has none of its reasons hung on the gateway IP, whether from its role
+// or from another suspicion. They move to an address that can only be its own,
+// or else it is listed by its MAC.
+func TestPriorityDCSuspectKeptOffGatewayIP(t *testing.T) {
+	const mac = "aa:00:00:00:00:09"
+	const more = ", name-poisoning suspect (a server with several aliases looks the same)" +
+		", ARP-sweep suspect (a gateway or monitoring server looks the same)"
+	// .2 and .3 are a printer's, .4 the DNS server, .5 the DHCP server, .6 is
+	// in a conflict and .7 is a management address: none can be blamed on it.
+	shared := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6", "10.0.0.7"}
+	for _, tc := range []struct {
+		role string
+		own  []string
+		want string
+	}{
+		{"dc", []string{"10.0.0.30"}, "10.0.0.30 (dc1) — domain controller"},
+		{"dc", nil, mdCode(mac) + " dc1 — domain controller"},
+		{"server", []string{"10.0.0.30"}, "10.0.0.30 (dc1) — server"},
+		{"network-device", nil, mdCode(mac) + " dc1 — network device"},
+	} {
+		inv := Inventory{
+			Hosts: []model.Host{
+				{IP: "10.0.0.1", IPs: append(append([]string(nil), shared...), tc.own...), MAC: mac, Role: tc.role, Hostnames: []string{"dc1"}},
+				{IP: "10.0.0.2", IPs: []string{"10.0.0.2", "10.0.0.3"}, MAC: "aa:00:00:00:00:02", Hostnames: []string{"printer"}},
+			},
+			Gateways:               []string{"10.0.0.1"},
+			DNSServers:             []string{"10.0.0.4"},
+			DHCPServers:            []string{"10.0.0.5"},
+			Conflicts:              []store.IPConflict{{IP: "10.0.0.6", MACs: []string{mac, "aa:00:00:00:00:66"}}},
+			MgmtIPs:                []MgmtAddr{{IP: "10.0.0.7"}},
+			SuspectedARPSpoofing:   []ARPSuspect{{MAC: mac, IP: "10.0.0.1", GatewayIPs: []string{"10.0.0.1"}}},
+			SuspectedNamePoisoning: []NamePoisoner{{MAC: mac, IP: "10.0.0.1"}},
+			SuspectedARPSweeps:     []ARPSweep{{MAC: mac, IP: "10.0.0.1"}},
+		}
+		got := priorityTargets(inv)
+		all := strings.Join(got, "\n")
+		if !slices.Contains(got, tc.want+more) || strings.Count(all, "suspect (") != 2 || strings.Contains(all, "(no IP)") {
+			t.Errorf("%s, own %v: want the line %q and its reasons nowhere else:\n%s", tc.role, tc.own, tc.want+more, all)
+		}
+	}
+
+	// A suspect whose primary address is its own is listed under it, also for
+	// what it did from the gateway's.
+	got := priorityTargets(Inventory{
+		Hosts:                []model.Host{{IP: "10.0.0.66", IPs: []string{"10.0.0.1", "10.0.0.66"}, MAC: mac, Role: "dc", Hostnames: []string{"dc1"}}},
+		Gateways:             []string{"10.0.0.1"},
+		SuspectedARPSpoofing: []ARPSuspect{{MAC: mac, IP: "10.0.0.66", GatewayIPs: []string{"10.0.0.1"}}},
+		SuspectedARPSweeps:   []ARPSweep{{MAC: mac, IP: "10.0.0.1"}},
+	})
+	if len(got) != 2 || !strings.HasPrefix(got[0], "10.0.0.66 (dc1) — domain controller, ") || !strings.Contains(got[0], "ARP-sweep suspect") {
+		t.Errorf("own primary address: %q", got)
+	}
+}
+
+// TestQueriedNameManySpellings: thousands of spellings of one name give one
+// entry with every querier once, and the store's slices are left alone.
+func TestQueriedNameManySpellings(t *testing.T) {
+	const name = "abcdefghijkl"
+	queriers, before := map[string][]string{}, map[string][]string{}
+	var want []string
+	for i := 0; i < 64; i++ {
+		want = append(want, fmt.Sprintf("10.0.0.%d", i))
+	}
+	sort.Strings(want)
+	for mask := 0; mask < 1<<len(name); mask++ {
+		b := []byte(name)
+		for bit := range b {
+			if mask&(1<<bit) != 0 {
+				b[bit] -= 'a' - 'A'
+			}
+		}
+		// Unsorted, with spare capacity an append could write into.
+		qs := append(make([]string, 0, 8), want[(mask+1)%64], want[mask%64])
+		queriers[string(b)] = qs
+		before[string(b)] = append([]string(nil), qs[:cap(qs)]...)
+	}
+	got := unresolvedNames(nil, queriers)
+	if len(got) != 1 || got[0].Name != strings.ToUpper(name) || !reflect.DeepEqual(got[0].Queriers, want) {
+		t.Fatalf("unresolvedNames = %+v, want %s asked by %v", got, strings.ToUpper(name), want)
+	}
+	for n, qs := range queriers {
+		if !reflect.DeepEqual(qs[:cap(qs)], before[n]) {
+			t.Fatalf("queriers of %s were changed: %q", n, qs[:cap(qs)])
+		}
 	}
 }

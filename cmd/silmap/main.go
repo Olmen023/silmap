@@ -284,6 +284,9 @@ func run(o options) (err error) {
 		audit.SetOUIFile(o.ouiPath, ouiSum)
 	}
 
+	if err := checkDBNotAudit(o); err != nil {
+		return err
+	}
 	st, err := openStore(o.dbPath)
 	if err != nil {
 		return err
@@ -431,10 +434,20 @@ func partialPcapWarning(isPcap bool, stopReason string) string {
 // closeInto closes c and, if that fails, joins the error into *err with
 // what as context, so a deferred close can't drop it. An error *err already
 // carries (the SQLite store returns its sticky commit error from reads and
-// from Close alike) is not added twice.
+// from Close alike) is not added twice, also when Close returns it inside an
+// errors.Join. Other wrappers of several errors are kept whole, text and all.
 func closeInto(err *error, what string, c io.Closer) {
-	if cerr := c.Close(); cerr != nil && !errors.Is(*err, cerr) {
-		*err = errors.Join(*err, fmt.Errorf("closing the %s failed: %w", what, cerr))
+	cerr := c.Close()
+	parts := []error{cerr}
+	if j, ok := cerr.(interface{ Unwrap() []error }); ok {
+		if joined := errors.Join(j.Unwrap()...); joined != nil && joined.Error() == cerr.Error() {
+			parts = j.Unwrap()
+		}
+	}
+	for _, e := range parts {
+		if e != nil && !errors.Is(*err, e) {
+			*err = errors.Join(*err, fmt.Errorf("closing the %s failed: %w", what, e))
+		}
 	}
 }
 

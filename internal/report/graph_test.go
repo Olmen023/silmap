@@ -398,3 +398,74 @@ func TestGraphClaimsExpectedAttribute(t *testing.T) {
 		t.Errorf("claims edges = %d FHRP / %d other, want 1 each", fhrp, other)
 	}
 }
+
+// TestGraphIDsSanitized: two names (or other IDs from untrusted text) that
+// differ only in characters XML cannot carry get one node, not two nodes with
+// the same id in the GraphML, and the edges still match in both formats.
+func TestGraphIDsSanitized(t *testing.T) {
+	inv := Inventory{
+		QueriedUnseen: []UnseenName{
+			{Name: "files", Queriers: []string{"10.0.0.9"}},
+			{Name: "files\uFFFF", Queriers: []string{"10.0.0.9\uFFFF"}},
+			{Name: "a\xff", Queriers: []string{"10.0.0.9"}},
+			{Name: "a\ufffd", Queriers: []string{"10.0.0.9"}},
+		},
+		Hosts:     []model.Host{{IP: "10.0.0.5", MAC: "m\uFFFF"}},
+		Conflicts: []store.IPConflict{{IP: "10.0.0.1\x01", MACs: []string{"m\uFFFF", "n\x02"}}},
+	}
+	var x, j bytes.Buffer
+	if err := GraphML(&x, inv); err != nil {
+		t.Fatal(err)
+	}
+	if err := GraphJSON(&j, inv); err != nil {
+		t.Fatal(err)
+	}
+	var doc graphmlDoc
+	if err := xml.Unmarshal(x.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var js struct {
+		Nodes []struct{ ID string }
+		Edges []struct{ Source, Target string }
+	}
+	if err := json.Unmarshal(j.Bytes(), &js); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, n := range doc.Graph.Nodes {
+		if ids[n.ID] {
+			t.Errorf("duplicate GraphML node id %q", n.ID)
+		}
+		ids[n.ID] = true
+	}
+	if len(js.Nodes) != len(doc.Graph.Nodes) || len(js.Edges) != len(doc.Graph.Edges) {
+		t.Fatalf("JSON and GraphML differ in size")
+	}
+	for i, n := range js.Nodes {
+		if n.ID != doc.Graph.Nodes[i].ID {
+			t.Errorf("node %d: JSON id %q, GraphML id %q", i, n.ID, doc.Graph.Nodes[i].ID)
+		}
+	}
+	for i, e := range js.Edges {
+		g := doc.Graph.Edges[i]
+		if e.Source != g.Source || e.Target != g.Target || !ids[e.Source] || !ids[e.Target] {
+			t.Errorf("edge %d: JSON %q>%q, GraphML %q>%q, or an end has no node", i, e.Source, e.Target, g.Source, g.Target)
+		}
+	}
+}
+
+// TestGraphHighValueSurvivesIDClash: a junk spelling that sorts first and
+// shares wpad's node id does not take the high_value mark off the node.
+func TestGraphHighValueSurvivesIDClash(t *testing.T) {
+	queriers := map[string][]string{"W\uFFFFPAD": {"10.0.0.66"}, "wpad": {"10.0.0.5"}}
+	g := BuildGraph(Inventory{QueriedUnseen: unresolvedNames(nil, queriers)})
+	for _, n := range g.Nodes {
+		if n.ID == "name:wpad" {
+			if n.Attr["high_value"] != highValueReason("wpad") || n.Attr["name"] != "wpad" {
+				t.Errorf("name:wpad = %q, want the wpad name and its high_value", n.Attr)
+			}
+			return
+		}
+	}
+	t.Fatalf("no name:wpad node in %+v", g.Nodes)
+}

@@ -710,7 +710,8 @@ unique across the document, while `attr.name` is the plain attribute name (e.g.
 key id `n_os_confidence`, `attr.name="os_confidence"`). Values taken off the
 wire are XML-escaped and stripped of XML-1.0-invalid characters (control
 characters other than tab/LF/CR), so a crafted hostname cannot corrupt the
-export.
+export. Node ids are stripped of them in both formats, and there is one edge
+per source, target and type.
 
 Hosts that queried WPAD, from the GraphML export:
 
@@ -774,7 +775,11 @@ Boolean flags (`-summary`, `-json`, `-active-arp`, `-active-dry-run` and
 `-o`, `-db`, `-roe`, `-oui`, `-pcap` and the audit log in `-out` must be different
 files: silmap exits 1 before writing anything if two of them that include an
 output resolve to the same file (symlinks, hard links, relative paths and SQLite
-`file:` URIs included).
+`file:` URIs included). A `-db` value with `?` in it is refused unless it is a
+`file:` URI, because SQLite would open the path cut at that point. A `-db` that
+turns out to be the audit log only once the log exists (a Windows device or
+share path) is refused before the database is opened; the log is then left
+behind with no session in it.
 
 ### Extending the vendor lookup (`-oui`)
 

@@ -1,8 +1,8 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,6 +31,11 @@ type pathUse struct {
 // instead of following it, but a name that resolves to an input or to the audit
 // log is almost certainly a mistake, so the check stays conservative.
 func checkPathClash(o options) error {
+	// The driver cuts a plain path at "?", which would open a file other than
+	// the one compared below ("<audit log>?x").
+	if strings.Contains(o.dbPath, "?") && !strings.HasPrefix(o.dbPath, "file:") {
+		return fmt.Errorf(`-db %s contains "?": SQLite would open the path cut there; to pass parameters use a "file:" URI (file:inv.db?...), or rename the file`, o.dbPath)
+	}
 	var uses []pathUse
 	if o.outFile != "" {
 		if direct, _ := outDirect(o.outFile); !direct {
@@ -59,23 +64,40 @@ func checkPathClash(o options) error {
 	return nil
 }
 
+// checkDBNotAudit repeats the -db comparison once the audit log exists and
+// before the store opens: some spellings (on Windows, device and UNC paths)
+// only compare as the same file when there is a file to compare.
+func checkDBNotAudit(o options) error {
+	audit := filepath.Join(o.outDir, auditLogName)
+	if p, ok := dbFilePath(o.dbPath); ok && sameFile(audit, p) {
+		return fmt.Errorf("the audit log (-out) and -db name the same file: %s", p)
+	}
+	return nil
+}
+
 // dbFilePath returns the file -db opens, and false when it is not a file: empty
 // (in memory), ":memory:", or a "file:" URI for an in-memory database. The
 // path goes to SQLite as is, which reads "file:" as a URI, so the path part is
-// extracted the way SQLite does: no "//host", no "?query", percent-decoded.
+// extracted the way SQLite does: no "#fragment", no "?query", no "//host",
+// percent-decoded; the last "mode" parameter wins.
 func dbFilePath(db string) (string, bool) {
 	if db == "" || db == ":memory:" {
 		return "", false
 	}
 	rest, isURI := strings.CutPrefix(db, "file:")
 	if !isURI {
-		return db, true
+		return sqlitePath(db), true
 	}
+	rest, _, _ = strings.Cut(rest, "#")
 	rest, query, _ := strings.Cut(rest, "?")
+	memory := false
 	for _, kv := range strings.Split(query, "&") {
-		if kv == "mode=memory" {
-			return "", false
+		if k, v, _ := strings.Cut(kv, "="); uriDecode(k) == "mode" {
+			memory = uriDecode(v) == "memory"
 		}
+	}
+	if memory {
+		return "", false
 	}
 	if auth, ok := strings.CutPrefix(rest, "//"); ok {
 		i := strings.IndexByte(auth, '/')
@@ -84,17 +106,40 @@ func dbFilePath(db string) (string, bool) {
 		}
 		rest = auth[i:]
 	}
-	if u, err := url.PathUnescape(rest); err == nil {
-		rest = u
-	}
+	rest = uriDecode(rest)
 	if rest == "" || rest == ":memory:" {
 		return "", false
 	}
-	// file:///C:/x names C:/x, not /C:/x.
-	if runtime.GOOS == "windows" && len(rest) > 2 && rest[0] == '/' && rest[2] == ':' {
-		rest = rest[1:]
+	return sqlitePath(rest), true
+}
+
+// uriDecode decodes one part of a URI as SQLite does: a "%" not followed by
+// two hex digits stays as is, and "%00" drops the rest of the part.
+func uriDecode(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if c, err := hex.DecodeString(s[i+1 : i+3]); err == nil {
+				if c[0] == 0 {
+					break
+				}
+				b.WriteByte(c[0])
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
 	}
-	return rest, true
+	return b.String()
+}
+
+// sqlitePath is the file SQLite opens for a path: on Windows it reads "/C:/x"
+// (and so "file:///C:/x") as C:/x.
+func sqlitePath(p string) string {
+	if runtime.GOOS == "windows" && len(p) > 2 && p[0] == '/' && p[2] == ':' {
+		return p[1:]
+	}
+	return p
 }
 
 // sameFile reports whether two paths name the same file: os.SameFile when both
@@ -137,7 +182,9 @@ func normPath(p string) string {
 	}
 	switch runtime.GOOS {
 	case "windows":
-		// Win32 drops trailing dots and spaces from the final element.
+		// Win32 drops trailing dots and spaces from the final element, and
+		// "x::$DATA" is the file x.
+		base = strings.TrimSuffix(strings.ToLower(base), "::$data")
 		base = strings.TrimRight(base, ". ")
 		return strings.ToLower(filepath.Join(dir, base))
 	case "darwin":

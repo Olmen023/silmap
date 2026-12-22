@@ -16,6 +16,12 @@ type fakeCloser struct{ err error }
 
 func (f fakeCloser) Close() error { return f.err }
 
+// emptyMulti unwraps to no errors, yet is one.
+type emptyMulti struct{}
+
+func (emptyMulti) Error() string   { return "close failed with no parts" }
+func (emptyMulti) Unwrap() []error { return nil }
+
 // closeFailStore is a working store whose Close reports a failed close, as a
 // SQLite store does when its final batch commit or close fails.
 type closeFailStore struct {
@@ -56,6 +62,42 @@ func TestCloseInto(t *testing.T) {
 		closeInto(&err, "X", fakeCloser{err: closeErr})
 		if !errors.Is(err, first) || !errors.Is(err, closeErr) {
 			t.Fatalf("err = %v, want both %v and %v", err, first, closeErr)
+		}
+	})
+
+	t.Run("joined close error already reported is not repeated", func(t *testing.T) {
+		// SQLite.Close returns errors.Join(commitErr, dbCloseErr): a new error
+		// value around the commit error that reads already reported.
+		closeErr := errors.New("boom")
+		err := fmt.Errorf("reading failed: %w", closeErr)
+		want := err
+		closeInto(&err, "X", fakeCloser{err: errors.Join(closeErr)})
+		if err != want {
+			t.Fatalf("err = %v, want it unchanged (%v)", err, want)
+		}
+		other := errors.New("close of the file failed")
+		closeInto(&err, "X", fakeCloser{err: errors.Join(closeErr, other)})
+		if !errors.Is(err, other) || strings.Count(err.Error(), "boom") != 1 {
+			t.Fatalf("err = %v, want %v added and %v once", err, other, closeErr)
+		}
+	})
+
+	t.Run("other multi-errors stay whole", func(t *testing.T) {
+		closeErr := errors.New("boom")
+		for _, cerr := range []error{
+			fmt.Errorf("flushing %w, then %w", closeErr, closeErr),
+			errors.Join(), // nil: nothing to report
+			emptyMulti{},
+		} {
+			var err error
+			closeInto(&err, "X", fakeCloser{err: cerr})
+			if cerr == nil {
+				if err != nil {
+					t.Fatalf("err = %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), cerr.Error()) {
+				t.Fatalf("err = %v, want it to keep %q", err, cerr)
+			}
 		}
 	})
 
