@@ -129,3 +129,39 @@ func TestStartActiveSweepCompletes(t *testing.T) {
 		t.Errorf("frames=%d, want 3 probes (the cap)", f.frames)
 	}
 }
+
+// TestActiveSweepSaysNetworksLeftOut: with a cap below the number of in-scope
+// networks, the dry run and the sweep both say how many get no probe.
+func TestActiveSweepSaysNetworksLeftOut(t *testing.T) {
+	seamSweep(t, &fakeSender{}, nil)
+	r, err := roe.Load(writeROEContent(t, `{"engagement":"CMD-TEST","operator":"t","interfaces":["eth0"],`+
+		`"in_scope_cidrs":["10.0.0.0/30","10.0.1.0/30","10.0.2.0/30"],"max_capture_minutes":30,"expires_at":"2099-12-31T23:59:59Z"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := options{live: "eth0", activeDelay: 1, activeMax: 2}
+	audit, err := sensor.NewAuditLog(filepath.Join(t.TempDir(), "a.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Close()
+	dry := captureStderr(t, func() {
+		captureStdout(t, func() {
+			if err := activeDryRun(r, o); err != nil {
+				t.Error(err)
+			}
+		})
+	})
+	live := captureStderr(t, func() {
+		sender, opts, err := prepareActiveSweep(r, o)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		startActiveSweep(t.Context(), r, o, sender, opts, audit)()
+	})
+	const want = "1 in-scope network(s) get no probe"
+	if !strings.Contains(dry, want) || !strings.Contains(live, want) {
+		t.Errorf("dry run:\n%s\nsweep:\n%s", dry, live)
+	}
+}

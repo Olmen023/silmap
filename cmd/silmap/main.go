@@ -543,6 +543,7 @@ func activeDryRun(r *roe.ROE, o options) error {
 	est := time.Duration(len(targets)) * o.activeDelay
 	fmt.Fprintf(os.Stderr, "silmap: active sweep DRY RUN — would probe %d in-scope target(s) (cap %d, delay %s, ~%s total); sending nothing\n",
 		len(targets), o.activeMax, o.activeDelay, est.Round(time.Second))
+	warnUnprobed(r, o.activeMax)
 	// Warn against the actual remaining window — the earlier of the time-box and
 	// the engagement expiry — not just the time-box, so a sweep previewed near
 	// expiry is flagged even when it would fit the time-box.
@@ -561,6 +562,13 @@ func activeDryRun(r *roe.ROE, o options) error {
 		fmt.Fprintln(w, t.String())
 	}
 	return w.Flush()
+}
+
+// warnUnprobed says when the cap is too small to reach every network.
+func warnUnprobed(r *roe.ROE, max int) {
+	if n := activescan.Unprobed(r, max); n > 0 {
+		fmt.Fprintf(os.Stderr, "silmap: warning: -active-max %d is below the number of in-scope networks: %d in-scope network(s) get no probe\n", max, n)
+	}
 }
 
 // checkInterfaceAllowed refuses an interface the ROE does not authorize. flagName
@@ -625,6 +633,7 @@ func prepareActiveSweep(r *roe.ROE, o options) (activescan.Sender, activescan.Op
 func startActiveSweep(ctx context.Context, r *roe.ROE, o options, sender activescan.Sender, opts activescan.Options, audit *sensor.AuditLog) (wait func()) {
 	fmt.Fprintf(os.Stderr, "silmap: ACTIVE ARP sweep on %s (delay %s, up to %d targets) — this transmits\n",
 		o.live, o.activeDelay, o.activeMax)
+	warnUnprobed(r, opts.MaxTargets)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

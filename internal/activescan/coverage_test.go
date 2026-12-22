@@ -639,20 +639,7 @@ func TestSweepNonPositiveDelayUsesDefault(t *testing.T) {
 	}
 }
 
-// --- Enumeration bound and interfaces ----------------------------------------
-
-// TestInScopeHostsEnumerationBound checks an implausibly large scope stops at
-// maxEnumerate instead of materializing every address. It allocates ~1M
-// addresses, so it is skipped in -short mode.
-func TestInScopeHostsEnumerationBound(t *testing.T) {
-	if testing.Short() {
-		t.Skip("allocates ~1M addresses; skipped in -short mode")
-	}
-	r := &roe.ROE{InScopeCIDRs: []string{"10.0.0.0/11"}} // ~2M addresses
-	if got := inScopeHosts(r); len(got) != maxEnumerate {
-		t.Errorf("inScopeHosts = %d addresses, want the maxEnumerate bound %d", len(got), maxEnumerate)
-	}
-}
+// --- Interfaces -------------------------------------------------------------
 
 // TestLocalIfaceNoIPv4 covers the "no IPv4 address" error using a host
 // interface that only lists addresses (nothing is opened). It skips when every

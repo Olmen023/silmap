@@ -458,6 +458,12 @@ randomized order (not a sequential walk of the range), recorded in the audit
 log, and built only on linux + cgo (unlike the passive `-live` capture, which
 also builds on Windows with `-tags npcap`). The elicited ARP replies
 flow back through the normal passive pipeline.
+When the hosts do not fit under the cap, it is shared equally among the
+in-scope networks (a smaller one is covered whole and the rest goes to the
+others), and the sample is spread evenly inside each. An address in nested
+networks counts for the most specific one. With a cap below the number of
+networks only the largest get a probe, and a warning on stderr says how many get
+none.
 
 ```sh
 # preview what the sweep would probe, sending nothing (any build); add
@@ -763,7 +769,7 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-active-arp` | `false` | OPT-IN active ARP sweep of in-scope CIDRs (sends packets; needs `-live` and a linux+cgo build) |
 | `-active-dry-run` | `false` | With `-active-arp`: print the targets the sweep would probe and exit, sending nothing. With `-live <iface>` the sensor's own address is left out |
 | `-active-delay` | `200ms` | Delay between active ARP probes |
-| `-active-max` | `1024` | Max active ARP probes to send |
+| `-active-max` | `1024` | Max active ARP probes to send, shared equally among the in-scope networks (never more than 1048576) |
 | `-arp-sweep-ips` | `32` | Report a possible ARP sweep when one host asks for at least this many different addresses within `-arp-sweep-window`; `0` turns it off. Passive: it only reads captured traffic |
 | `-arp-sweep-window` | `10s` | Time window for `-arp-sweep-ips` |
 | `-version` | | Print version and exit |

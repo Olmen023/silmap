@@ -211,6 +211,12 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **A capped active sweep reaches every in-scope network.** Only the first
+  2^20 hosts of the scope were sampled, so with `10.0.0.0/8` listed before
+  `192.168.1.0/24` the /24 got no probe and nothing said so. The cap is now
+  shared equally among the networks, a small one being covered whole. A cap
+  below the number of networks is reported on stderr. A capped dry run and
+  sweep may list different addresses than before.
 - **The active sweep stops with the capture.** `session_stop` could be written
   while the sweep was still running, and when the capture source ended by
   itself probes went on while the report was written. However a capture ends,
