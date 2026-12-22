@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"os"
@@ -166,4 +168,42 @@ func TestRunOUIWarnings(t *testing.T) {
 			t.Errorf("stderr = %q, want %q", stderr, want)
 		}
 	})
+}
+
+// TestRunOUIAudited: the audit log's session_start identifies the -oui file by
+// base name and by the SHA-256 of the whole file, and a run without -oui has
+// neither field.
+func TestRunOUIAudited(t *testing.T) {
+	t.Cleanup(fingerprint.ResetOUI)
+	b, err := os.ReadFile(ouiSamplePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	for _, c := range []struct{ path, name, sum string }{
+		{"", "", ""},
+		{ouiSamplePath, "oui_sample.csv", hex.EncodeToString(sum[:])},
+	} {
+		outDir := t.TempDir()
+		captureStderr(t, func() {
+			if err := run(options{roePath: writeROE(t), pcapPath: writeDemoPcap(t), iface: "eth0", format: "json",
+				outFile: filepath.Join(t.TempDir(), "out.json"), outDir: outDir, ouiPath: c.path}); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+		})
+		log, err := os.ReadFile(filepath.Join(outDir, auditLogName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, _, _ := strings.Cut(string(log), "\n")
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(first), &rec); err != nil || rec["event"] != "session_start" {
+			t.Fatalf("first record: %v\n%s", err, first)
+		}
+		name, _ := rec["oui_file"].(string)
+		got, _ := rec["oui_sha256"].(string)
+		if _, present := rec["oui_file"]; name != c.name || got != c.sum || present != (c.path != "") {
+			t.Errorf("-oui %q: oui_file = %q, oui_sha256 = %q, want %q, %q", c.path, name, got, c.name, c.sum)
+		}
+	}
 }

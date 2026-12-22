@@ -19,6 +19,9 @@ version may change flags or report formats.
   skipped and counted, and rows named like a VM platform or a virtual-gateway
   label are skipped, as are the split blocks the IEEE lists under its own name. The vendor is set at capture time, so a reused `-db` is
   not relabeled.
+- **The audit log records the `-oui` file.** With `-oui`, `session_start` also
+  carries `oui_file` (the name without its directory) and `oui_sha256` (of the
+  bytes loaded). Without it the record is unchanged.
 - **Name-poisoning suspects.** A host holding four or more names that other
   hosts queried over LLMNR, NBT-NS or mDNS (at most one IPv4 address, unless
   it is also an ARP-spoofing suspect) is reported as a suspected name

@@ -796,6 +796,12 @@ skipped row. The longest matching prefix (36, then 28, then 24 bits) wins.
   warning says so. A host keeps the first vendor label it gets;
   with `-oui` more hosts get one from their first MAC, so a later virtual-gateway
   or randomized MAC for the same host no longer replaces it.
+- **It is audited.** `session_start` in the audit log gets two more fields,
+  `oui_file` (the file name without its directory) and `oui_sha256` (the
+  SHA-256 of the bytes that were loaded), so the vendors set in that run can
+  be traced to one listing. A reused `-db` can also hold vendors from earlier
+  runs, and a re-export records the file although it labeled no host. Without
+  `-oui` the record has neither field.
 - On success silmap prints `silmap: loaded N OUI vendor entries from <file> (M
   rows skipped)` on stderr.
 

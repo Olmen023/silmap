@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"silmap/internal/model"
 	"silmap/internal/roe"
 )
 
@@ -30,6 +32,9 @@ type AuditLog struct {
 	w      io.WriteCloser
 	err    error
 	failed chan struct{}
+
+	// Set by SetOUIFile; ouiSHA256 is empty when no -oui file was loaded.
+	ouiFile, ouiSHA256 string
 }
 
 // NewAuditLog opens (creating if needed) an append-only audit file.
@@ -100,6 +105,19 @@ func (a *AuditLog) fail(cause error) {
 	close(a.failed)
 }
 
+// SetOUIFile makes the next SessionStart name the vendor listing (-oui) the
+// session runs with: the file's base name and the hex SHA-256 of the bytes
+// loaded. The directory is left out, as it can hold a user name; both kinds of
+// separator are cut on every OS. The name is untrusted, so it is cleaned like
+// any other text (JSON encoding already keeps it inside its own string). Call
+// it before SessionStart; without it the record has neither field.
+func (a *AuditLog) SetOUIFile(path, sha256 string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.ouiFile = model.CleanText(path[strings.LastIndexAny(path, `/\`)+1:])
+	a.ouiSHA256 = sha256
+}
+
 // SessionStart records the opening of a capture session together with the full
 // authorization context it ran under: not just the engagement and interfaces
 // but the in-scope networks, the time-box and the expiry. The audit trail is
@@ -121,6 +139,12 @@ func (a *AuditLog) SessionStart(r *roe.ROE) error {
 	if !r.ExpiresAt.IsZero() {
 		rec["expires_at"] = r.ExpiresAt.UTC().Format(time.RFC3339)
 	}
+	a.mu.Lock()
+	if a.ouiSHA256 != "" {
+		rec["oui_file"] = a.ouiFile
+		rec["oui_sha256"] = a.ouiSHA256
+	}
+	a.mu.Unlock()
 	return a.write(rec)
 }
 

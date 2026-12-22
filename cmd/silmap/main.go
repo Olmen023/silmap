@@ -7,6 +7,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -249,8 +251,9 @@ func run(o options) (err error) {
 	// Optional IEEE OUI listing: load it before any frame is correlated, so
 	// every host is labelled from it as it is captured. A file that does not
 	// load stops the run here, before the source, audit log or database exist.
+	var ouiSum string
 	if o.ouiPath != "" {
-		if err := loadOUIFile(o.ouiPath, o.live != "" || o.pcapPath != ""); err != nil {
+		if ouiSum, err = loadOUIFile(o.ouiPath, o.live != "" || o.pcapPath != ""); err != nil {
 			return err
 		}
 	}
@@ -269,6 +272,9 @@ func run(o options) (err error) {
 		return err
 	}
 	defer closeInto(&err, "audit log", audit)
+	if ouiSum != "" {
+		audit.SetOUIFile(o.ouiPath, ouiSum)
+	}
 
 	st, err := openStore(o.dbPath)
 	if err != nil {
@@ -821,20 +827,24 @@ func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][
 // loadOUIFile loads the IEEE OUI listing named by -oui into the vendor lookup
 // and reports what it took. Any failure names the file. Without a capture
 // source (a database re-export) the table is loaded, to validate the file, but
-// no host is labelled from it, and the report says so.
-func loadOUIFile(path string, capturing bool) error {
+// no host is labelled from it, and the report says so. It returns the hex
+// SHA-256 of the bytes loaded, for the audit log.
+func loadOUIFile(path string, capturing bool) (sum string, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("-oui: %w", err)
+		return "", fmt.Errorf("-oui: %w", err)
 	}
 	defer f.Close()
-	n, skipped, err := fingerprint.LoadOUI(f)
+	// Hash what the loader reads, not a second read of a file that may have
+	// changed. LoadOUI only succeeds after reading up to the end of the file.
+	h := sha256.New()
+	n, skipped, err := fingerprint.LoadOUI(io.TeeReader(f, h))
 	if err != nil {
-		return fmt.Errorf("-oui %s: %w", path, err)
+		return "", fmt.Errorf("-oui %s: %w", path, err)
 	}
 	fmt.Fprintf(os.Stderr, "silmap: loaded %d OUI vendor entries from %s (%d rows skipped)\n", n, path, skipped)
 	if !capturing {
 		fmt.Fprintln(os.Stderr, "silmap: -oui has no effect without -pcap or -live (vendors are set at capture time)")
 	}
-	return nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
