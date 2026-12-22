@@ -203,6 +203,11 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **A cut audit record no longer swallows the next session.** When a full
+  disk or a power loss left the last line of `silmap-audit.jsonl` unfinished,
+  the next `session_start` was written onto that line and could not be read.
+  silmap now ends the broken line when it opens the log, and changes nothing
+  else in it. If that fails, no session starts.
 - **An mDNS name with nothing before `._tcp` or `._udp` records no
   service.** A name starting with `._tcp` or `._udp` (possible when a label
   holds a literal dot) was recorded as the service `tcp` or `udp`, or as a

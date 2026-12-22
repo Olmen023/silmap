@@ -37,13 +37,60 @@ type AuditLog struct {
 	ouiFile, ouiSHA256 string
 }
 
-// NewAuditLog opens (creating if needed) an append-only audit file.
+// NewAuditLog opens (creating if needed) an append-only audit file. A last line
+// left unfinished is ended first (see endLine); if that fails the log is not
+// opened, so no session can start on it.
 func NewAuditLog(path string) (*AuditLog, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	return NewAuditLogWriter(f), nil
+	return openAuditLog(f, path)
+}
+
+// openAuditLog ends the unfinished last line of the log at path, open for
+// appending as w, and builds the AuditLog. It closes w if that fails.
+func openAuditLog(w io.WriteCloser, path string) (*AuditLog, error) {
+	if err := endLine(w, path); err != nil {
+		w.Close()
+		return nil, fmt.Errorf("audit log: %w", err)
+	}
+	return NewAuditLogWriter(w), nil
+}
+
+// endLine ends the last line of the log if a write cut short (a full disk, a
+// power loss) left it without its newline: the next session_start would be
+// glued to it and unreadable. It only ever appends that newline. If the ending
+// cannot be read the newline is written anyway, and two processes may both
+// write it: an empty line loses nothing, a glued record does.
+func endLine(w io.Writer, path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() == 0 {
+		return nil
+	}
+	if last, err := lastByte(path, fi.Size()); err == nil && last == '\n' {
+		return nil
+	}
+	n, err := w.Write([]byte{'\n'})
+	if err == nil && n != 1 {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
+// lastByte reads the last byte of a file of the given size.
+func lastByte(path string, size int64) (byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var b [1]byte
+	_, err = f.ReadAt(b[:], size-1)
+	return b[0], err
 }
 
 // NewAuditLogWriter builds an AuditLog over an existing writer, for tests and
