@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 
 	"silmap/internal/activescan"
 	"silmap/internal/roe"
-	"silmap/internal/sensor"
 )
 
 // writeDemoPcap writes a one-frame (ARP reply from 10.0.0.5) capture.
@@ -147,22 +145,17 @@ func TestRunNoSourceEmptyReport(t *testing.T) {
 	}
 }
 
-// TestStartActiveSweepRejectsUnauthorizedInterface checks the fail-closed guard
+// TestPrepareActiveSweepRejectsUnauthorizedInterface checks the fail-closed guard
 // on the transmitting path: the sweep refuses an interface the ROE does not
 // authorize, before any transmit setup. (The authorized path needs linux+cgo.)
-func TestStartActiveSweepRejectsUnauthorizedInterface(t *testing.T) {
+func TestPrepareActiveSweepRejectsUnauthorizedInterface(t *testing.T) {
 	r, err := roe.Load(writeROE(t)) // authorizes only eth0
 	if err != nil {
 		t.Fatal(err)
 	}
-	audit, err := sensor.NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer audit.Close()
 	calls := seamSweep(t, &fakeSender{}, nil)
 
-	_, err = startActiveSweep(context.Background(), r, options{live: "eth99", activeARP: true}, audit)
+	_, _, err = prepareActiveSweep(r, options{live: "eth99", activeARP: true})
 	if err == nil {
 		t.Fatal("sweep on an unauthorized interface should be refused")
 	}

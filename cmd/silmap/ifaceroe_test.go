@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"silmap/internal/activescan"
 	"silmap/internal/roe"
@@ -80,34 +81,33 @@ func TestRunLiveInterfaceOutsideROE(t *testing.T) {
 	}
 }
 
-func TestStartActiveSweepSenderError(t *testing.T) {
+func TestPrepareActiveSweepSenderError(t *testing.T) {
 	injected := errors.New("no handle")
 	seamSweep(t, &fakeSender{}, injected)
-	wait, err := startActiveSweep(t.Context(), loadROE(t), options{live: "eth0", activeDelay: 1, activeMax: 1}, nil)
-	if !errors.Is(err, injected) || wait != nil {
-		t.Fatalf("err=%v wait=%v, want the sender error and no sweep", err, wait != nil)
+	sender, _, err := prepareActiveSweep(loadROE(t), options{live: "eth0"})
+	if !errors.Is(err, injected) || sender != nil {
+		t.Fatalf("err=%v sender=%v, want the sender error and no sender", err, sender)
 	}
 }
 
-// TestStartActiveSweepBadSourceClosesSender: a source address that fails the
-// check refuses the sweep and releases the handle without sending.
-func TestStartActiveSweepBadSourceClosesSender(t *testing.T) {
-	f := &fakeSender{}
-	seamSweep(t, f, nil)
+// TestPrepareActiveSweepBadSource: a source address that fails the check
+// refuses the sweep before a handle is opened.
+func TestPrepareActiveSweepBadSource(t *testing.T) {
+	calls := seamSweep(t, &fakeSender{}, nil)
 	localIface = func(string) (net.HardwareAddr, net.IP, error) {
 		return nil, net.IPv4(10, 0, 0, 250), nil
 	}
-	wait, err := startActiveSweep(t.Context(), loadROE(t), options{live: "eth0", activeDelay: 1, activeMax: 1}, nil)
-	if err == nil || wait != nil || !strings.Contains(err.Error(), "-active-arp refused on") {
-		t.Fatalf("err=%v wait=%v, want the source refusal", err, wait != nil)
+	_, _, err := prepareActiveSweep(loadROE(t), options{live: "eth0"})
+	if err == nil || !strings.Contains(err.Error(), "-active-arp refused on") {
+		t.Fatalf("err=%v, want the source refusal", err)
 	}
-	if f.closed != 1 || f.frames != 0 {
-		t.Errorf("closed=%d frames=%d, want the handle closed once and nothing sent", f.closed, f.frames)
+	if n := calls.Load(); n != 0 {
+		t.Errorf("sender factory called %d time(s), want 0", n)
 	}
 }
 
 // TestStartActiveSweepCompletes: a normal sweep sends one probe per target
-// (capped), then closes the sender; wait returns once it is done.
+// (capped); wait returns once it is done.
 func TestStartActiveSweepCompletes(t *testing.T) {
 	f := &fakeSender{}
 	seamSweep(t, f, nil)
@@ -116,12 +116,16 @@ func TestStartActiveSweepCompletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer audit.Close()
-	wait, err := startActiveSweep(t.Context(), loadROE(t), options{live: "eth0", activeDelay: 1, activeMax: 3}, audit)
+	r, o := loadROE(t), options{live: "eth0", activeDelay: 1, activeMax: 3}
+	sender, opts, err := prepareActiveSweep(r, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wait()
-	if f.frames != 3 || f.closed != 1 {
-		t.Errorf("frames=%d closed=%d, want 3 probes (the cap) and the sender closed once", f.frames, f.closed)
+	if opts.Deadline.IsZero() || opts.Deadline.After(r.CaptureDeadline(time.Now())) {
+		t.Errorf("deadline = %v, want the capture deadline", opts.Deadline)
+	}
+	startActiveSweep(t.Context(), r, o, sender, opts, audit)()
+	if f.frames != 3 {
+		t.Errorf("frames=%d, want 3 probes (the cap)", f.frames)
 	}
 }

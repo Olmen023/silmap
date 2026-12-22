@@ -476,7 +476,7 @@ func TestSweepSendErrorNilAuditor(t *testing.T) {
 
 // TestSweepAuditMatchesFramesSent checks the audit trail accounts for every
 // probe: the recorded sent count equals the frames handed to the sender, and
-// the announced target count equals the in-scope targets.
+// the announced target count equals them, the sensor itself left out.
 func TestSweepAuditMatchesFramesSent(t *testing.T) {
 	r := roeForCIDRs(t, "10.0.0.0/28", "10.0.1.0/30") // 14 + 2 usable
 	s := &countingSender{}
@@ -486,8 +486,8 @@ func TestSweepAuditMatchesFramesSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if au.startTargets != 16 {
-		t.Errorf("announced %d targets, want 16", au.startTargets)
+	if au.startTargets != 15 {
+		t.Errorf("announced %d targets, want 15", au.startTargets)
 	}
 	if sent != 15 || len(s.frames) != sent || au.stopSent != len(s.frames) {
 		t.Errorf("sent=%d frames=%d audited=%d, want 15 (16 minus self) everywhere",

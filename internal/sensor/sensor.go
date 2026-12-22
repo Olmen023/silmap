@@ -127,6 +127,10 @@ type Sensor struct {
 	// now is the wall clock Run checks the capture window against; tests
 	// replace it.
 	now func() time.Time
+	// BeforeStop, if set, is called once as Run ends, on every exit after
+	// session_start and before session_stop is written: for what must be on
+	// record ahead of it, such as the active sweep's stop.
+	BeforeStop func()
 }
 
 // Stats are the capture counters a run produced, available after Run returns.
@@ -256,6 +260,9 @@ func (s *Sensor) Run(ctx context.Context) (err error) {
 	}
 	defer func() {
 		s.stats = Stats{Frames: frames, Dropped: dropped, Events: events, ByProtocol: byProto, OutOfScope: s.removed, StopReason: reason}
+		if s.BeforeStop != nil {
+			s.BeforeStop()
+		}
 		// The audit error is sticky: once it is already being returned, the
 		// failed SessionStop repeats it and is not joined a second time.
 		if serr := s.audit.SessionStop(frames, dropped, events, reason); serr != nil && !errors.Is(err, serr) {

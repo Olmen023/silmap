@@ -54,3 +54,11 @@ func TestIsVirtualVendor(t *testing.T) {
 		}
 	}
 }
+
+// TestVendorNotIntel: 00:0F:FE is G-PRO Computer's block, not Intel's; unlisted,
+// a -oui file can name it.
+func TestVendorNotIntel(t *testing.T) {
+	if got := Vendor("00:0f:fe:00:00:01"); got != "" {
+		t.Errorf("Vendor = %q, want none", got)
+	}
+}

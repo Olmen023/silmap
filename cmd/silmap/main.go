@@ -147,9 +147,8 @@ func checkSources(o options) (note string, err error) {
 	case o.live != "" && o.pcapPath != "":
 		return "", errors.New("-live and -pcap are mutually exclusive: -live captures from an interface, -pcap analyzes a file offline")
 	case o.activeARP && !o.activeDryRun && o.live == "":
-		// The sweep transmits on a live interface. Refused here, before the
-		// audit log or the database is created: run() would otherwise record a
-		// session_start and only then refuse.
+		// The sweep transmits on a live interface. Refused here, ahead of the
+		// generic refusal below and before anything is created.
 		return "", errors.New("-active-arp requires live capture (-live <iface>); add -active-dry-run to preview the sweep without one")
 	case o.live != "" || o.pcapPath != "":
 		return "", nil
@@ -225,10 +224,9 @@ func run(o options) (err error) {
 	}
 
 	// A build with live capture but no sweep sender (the Windows -tags npcap
-	// build) would open the capture, record session_start and only then fail
-	// in startActiveSweep. Refuse here, before the source, the audit log or
-	// the database is opened. Without -live the later "requires live capture"
-	// refusal stays as it is. The dry run has already returned above, so the
+	// build) would open the capture and only then fail for lack of a sender.
+	// Refuse here. Without -live the later "requires live capture" refusal
+	// stays as it is. The dry run has already returned above, so the
 	// preview still works on every build.
 	if o.activeARP && o.live != "" && !sweepAvailable {
 		return errors.New("-active-arp is not available in this build: the active ARP sweep needs a linux + cgo build with libpcap; add -active-dry-run to preview it")
@@ -266,7 +264,7 @@ func run(o options) (err error) {
 		}
 	}
 
-	src, err := buildSource(o.live, o.pcapPath, o.iface, r.IPv6LinkLocal)
+	src, err := newSource(o.live, o.pcapPath, o.iface, r.IPv6LinkLocal)
 	if err != nil {
 		return err
 	}
@@ -274,6 +272,19 @@ func run(o options) (err error) {
 	// active-sweep guard) before s.Run would otherwise close it. Close is
 	// idempotent, so the later explicit close and s.Run's own close are fine.
 	defer src.Close()
+
+	// Whatever can refuse the sweep does so here, before the audit log or the
+	// database exists: nothing after session_start may leave the session open.
+	// After the source, whose own refusals (privileges, "any") say more.
+	var sender activescan.Sender
+	var sweepOpts activescan.Options
+	if o.activeARP {
+		if sender, sweepOpts, err = prepareActiveSweep(r, o); err != nil {
+			return err
+		}
+		// Deferred first, so it runs after the sweep has been waited for.
+		defer sender.Close()
+	}
 
 	audit, err := newAuditLog(filepath.Join(o.outDir, auditLogName))
 	if err != nil {
@@ -296,7 +307,7 @@ func run(o options) (err error) {
 	parsers := sweepParsers(o, protocols.Default(r.IPv6LinkLocal))
 	s := sensor.New(r, src, audit, parsers...)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Bind the ROE capture deadline here so it applies to the active sweep too,
 	// not only to the passive capture loop: the sweep transmits, so it must not
@@ -323,23 +334,22 @@ func run(o options) (err error) {
 		return err
 	}
 
-	// Start the (opt-in) active sweep before the correlator: if the sweep is
-	// refused, run returns without leaving a Consume goroutine blocked on an
-	// event channel that s.Run would never close. The capture handle is already
-	// open, so replies elicited before s.Run starts are buffered, not lost.
+	// Start the (opt-in) active sweep. The capture handle is already open, so
+	// replies elicited before s.Run starts are buffered, not lost.
 	if o.activeARP {
-		wait, err := startActiveSweep(ctx, r, o, audit)
-		if err != nil {
-			return err
-		}
-		// The sweep records its stop in the audit log: cancel it and wait
-		// for it before the deferred audit.Close, or the trail could keep an
-		// active_sweep_start with no active_sweep_stop. Sweep checks ctx
-		// between probes, so this waits at most for one send in flight.
-		defer func() {
-			cancel()
+		sweepCtx, cancelSweep := context.WithCancel(ctx)
+		wait := startActiveSweep(sweepCtx, r, o, sender, sweepOpts, audit)
+		// The sweep records its stop in the audit log: however the capture
+		// ends, it is cancelled and waited for before session_stop, so no probe
+		// follows that record. Sweep checks ctx between probes, so this waits
+		// at most for one send in flight. The deferred call covers a return
+		// before s.Run, ahead of the deferred audit.Close.
+		stopSweep := func() {
+			cancelSweep()
 			wait()
-		}()
+		}
+		s.BeforeStop = stopSweep
+		defer stopSweep()
 	}
 
 	corr := core.New(st)
@@ -466,6 +476,14 @@ func mergeRemoved(a, b map[string]uint64) map[string]uint64 {
 	return out
 }
 
+// notifyContext is how run watches for Ctrl-C; tests replace it to interrupt a
+// run without sending a signal.
+var notifyContext = signal.NotifyContext
+
+// newSource is the source constructor run uses; tests replace it to run a live
+// session without opening an interface.
+var newSource = buildSource
+
 // buildSource selects the capture backend: live (linux+cgo), an offline pcap
 // file, or the stub when neither is requested.
 func buildSource(live, pcapPath, iface string, ipv6LinkLocal bool) (sensor.PacketSource, error) {
@@ -513,6 +531,15 @@ func runListInterfaces() error {
 // cap's effect on any build.
 func activeDryRun(r *roe.ROE, o options) error {
 	targets := activescan.Targets(r, o.activeMax)
+	// The sweep never probes the sensor's own address.
+	const skipped = "silmap: the sensor's own address will be skipped by the sweep, but is unknown to this preview"
+	if o.live == "" {
+		fmt.Fprintln(os.Stderr, skipped+" (give -live <iface> to leave it out)")
+	} else if _, own, err := localIface(o.live); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", skipped, err)
+	} else {
+		targets = activescan.Without(targets, own)
+	}
 	est := time.Duration(len(targets)) * o.activeDelay
 	fmt.Fprintf(os.Stderr, "silmap: active sweep DRY RUN — would probe %d in-scope target(s) (cap %d, delay %s, ~%s total); sending nothing\n",
 		len(targets), o.activeMax, o.activeDelay, est.Round(time.Second))
@@ -546,7 +573,7 @@ func checkInterfaceAllowed(r *roe.ROE, flagName, iface string) error {
 }
 
 // newSender and localIface are the sweep's only contact with the host network
-// stack; tests replace them to drive startActiveSweep without opening a handle
+// stack; tests replace them to drive the sweep without opening a handle
 // or sending anything. The defaults are the real implementations.
 var (
 	newSender = func(iface string) (activescan.Sender, error) {
@@ -562,45 +589,52 @@ var (
 	sweepAvailable = activescan.Available
 )
 
-// startActiveSweep launches the opt-in active ARP sweep in the background so
-// it overlaps passive capture (the elicited ARP replies flow back through the
-// sensor). It requires a live interface; the sweep is the only part of silmap
-// that transmits, and it stays gated by the ROE scope.
-func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.AuditLog) (wait func(), err error) {
+// prepareActiveSweep refuses a sweep that cannot run and opens its sender,
+// which the caller closes. It sends nothing and writes nothing, so run calls it
+// before the audit log and the database exist.
+func prepareActiveSweep(r *roe.ROE, o options) (activescan.Sender, activescan.Options, error) {
+	var opts activescan.Options
 	if o.live == "" {
-		return nil, fmt.Errorf("-active-arp requires live capture (-live <iface>)")
+		return nil, opts, fmt.Errorf("-active-arp requires live capture (-live <iface>)")
 	}
 	// Fail closed: never transmit on an interface the ROE does not authorize,
 	// even though passive capture would silently drop its frames.
 	if err := checkInterfaceAllowed(r, "-active-arp", o.live); err != nil {
-		return nil, err
-	}
-	sender, err := newSender(o.live)
-	if err != nil {
-		return nil, err
+		return nil, opts, err
 	}
 	mac, srcIP, err := localIface(o.live)
 	if err == nil {
 		err = activescan.CheckSource(mac, srcIP)
 	}
 	if err != nil {
-		sender.Close()
-		return nil, fmt.Errorf("-active-arp refused on %q: %w", o.live, err)
+		return nil, opts, fmt.Errorf("-active-arp refused on %q: %w", o.live, err)
 	}
-	opts := activescan.Options{SrcMAC: mac, SrcIP: srcIP, Delay: o.activeDelay, MaxTargets: o.activeMax}
+	sender, err := newSender(o.live)
+	if err != nil {
+		return nil, opts, err
+	}
+	opts = activescan.Options{SrcMAC: mac, SrcIP: srcIP, Delay: o.activeDelay, MaxTargets: o.activeMax,
+		Deadline: r.CaptureDeadline(time.Now())} // never later than run's context deadline
+	return sender, opts, nil
+}
+
+// startActiveSweep launches the opt-in active ARP sweep in the background so
+// it overlaps passive capture (the elicited ARP replies flow back through the
+// sensor). The sweep is the only part of silmap that transmits, and it stays
+// gated by the ROE scope. sender and opts come from prepareActiveSweep.
+func startActiveSweep(ctx context.Context, r *roe.ROE, o options, sender activescan.Sender, opts activescan.Options, audit *sensor.AuditLog) (wait func()) {
 	fmt.Fprintf(os.Stderr, "silmap: ACTIVE ARP sweep on %s (delay %s, up to %d targets) — this transmits\n",
 		o.live, o.activeDelay, o.activeMax)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		defer sender.Close()
 		n, err := activescan.Sweep(ctx, r, sender, opts, audit)
 		if err != nil && (ctx.Err() == nil || errors.Is(err, activescan.ErrROEExpired) || errors.Is(err, sensor.ErrAudit)) {
 			fmt.Fprintln(os.Stderr, "silmap: active sweep:", err)
 		}
 		fmt.Fprintf(os.Stderr, "silmap: active sweep sent %d probe(s)\n", n)
 	}()
-	return func() { <-done }, nil
+	return func() { <-done }
 }
 
 // sweepParsers returns the parsers for the run. With the sweep, the live
@@ -610,7 +644,7 @@ func startActiveSweep(ctx context.Context, r *roe.ROE, o options, audit *sensor.
 // would be listed as a silent host. The ARP parser is wrapped with the
 // sweeping interface's MAC and IPv4 address; without a usable MAC or IPv4
 // address parsers is returned unchanged, and the sweep itself refuses that
-// interface in startActiveSweep.
+// interface in prepareActiveSweep.
 func sweepParsers(o options, parsers []sensor.Parser) []sensor.Parser {
 	if !o.activeARP || o.live == "" {
 		return parsers

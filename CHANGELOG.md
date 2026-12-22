@@ -211,6 +211,23 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **The active sweep stops with the capture.** `session_stop` could be written
+  while the sweep was still running, and when the capture source ended by
+  itself probes went on while the report was written. However a capture ends,
+  the sweep is now stopped first: `active_sweep_stop` comes before
+  `session_stop` and no probe follows it. The sweep also checks the time-box
+  against the wall clock before every probe, so a suspended machine cannot
+  carry it past the window.
+- **A refused active sweep leaves nothing behind.** A sweep refused for its
+  interface or its sender had already created the database and an audit log
+  with no `session_stop`. It is now refused before either exists.
+- **The sensor's own address is not counted as a sweep target.** It was never
+  probed, so a complete sweep looked cut short in the audit log. The dry run
+  leaves it out when `-live` names the interface.
+- **A large `-active-max` no longer panics on 32-bit builds.**
+- **Wrong labels.** MAC prefix `00:0F:FE` is no longer labeled Intel. An OS
+  hint that names FreeBSD, NetBSD or OpenBSD, or a DragonFly dhcpcd vendor
+  class, is now labeled with that system (dhcpcd ones were labeled Linux).
 - **A cut audit record no longer swallows the next session.** When a full
   disk or a power loss left the last line of `silmap-audit.jsonl` unfinished,
   the next `session_start` was written onto that line and could not be read.

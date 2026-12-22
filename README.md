@@ -460,7 +460,8 @@ also builds on Windows with `-tags npcap`). The elicited ARP replies
 flow back through the normal passive pipeline.
 
 ```sh
-# preview exactly what the sweep would probe, sending nothing (any build)
+# preview what the sweep would probe, sending nothing (any build); add
+# -live <iface> to leave out the sensor's own address, which is never probed
 ./silmap -roe configs/roe.json -active-arp -active-dry-run
 
 # passive capture + a gentle active ARP sweep (linux + cgo build)
@@ -760,7 +761,7 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-o` | | Write the report to a file instead of stdout |
 | `-summary` | `false` | Print a grouped targets summary after a text report |
 | `-active-arp` | `false` | OPT-IN active ARP sweep of in-scope CIDRs (sends packets; needs `-live` and a linux+cgo build) |
-| `-active-dry-run` | `false` | With `-active-arp`: print the targets the sweep would probe and exit, sending nothing |
+| `-active-dry-run` | `false` | With `-active-arp`: print the targets the sweep would probe and exit, sending nothing. With `-live <iface>` the sensor's own address is left out |
 | `-active-delay` | `200ms` | Delay between active ARP probes |
 | `-active-max` | `1024` | Max active ARP probes to send |
 | `-arp-sweep-ips` | `32` | Report a possible ARP sweep when one host asks for at least this many different addresses within `-arp-sweep-window`; `0` turns it off. Passive: it only reads captured traffic |

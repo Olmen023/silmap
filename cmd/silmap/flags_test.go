@@ -1,8 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -232,18 +233,13 @@ func TestBuildSource(t *testing.T) {
 	}
 }
 
-// TestStartActiveSweepRequiresLive: -active-arp without -live is refused before any transmit setup.
-func TestStartActiveSweepRequiresLive(t *testing.T) {
+// TestPrepareActiveSweepRequiresLive: -active-arp without -live is refused before any transmit setup.
+func TestPrepareActiveSweepRequiresLive(t *testing.T) {
 	r, err := roe.Load(writeROE(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	audit, err := sensor.NewAuditLog(filepath.Join(t.TempDir(), "a.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer audit.Close()
-	_, err = startActiveSweep(context.Background(), r, options{activeARP: true}, audit)
+	_, _, err = prepareActiveSweep(r, options{activeARP: true})
 	if err == nil || !strings.Contains(err.Error(), "-live") {
 		t.Errorf("err = %v, want one requiring -live", err)
 	}
@@ -324,5 +320,49 @@ func TestEmitToFileAndErrors(t *testing.T) {
 	}
 	if err := emit(options{format: "xml", outFile: filepath.Join(t.TempDir(), "x")}, meta, nil, nil, nil, nil, nil, nil, nil, nil); err == nil {
 		t.Error("emit with an unknown format should error")
+	}
+}
+
+// TestRunDryRunReportsAddressError: a -live interface whose address cannot be
+// read is not answered with "give -live".
+func TestRunDryRunReportsAddressError(t *testing.T) {
+	seamSweep(t, &fakeSender{}, nil)
+	localIface = func(string) (net.HardwareAddr, net.IP, error) { return nil, nil, errors.New("no IPv4 here") }
+	serr := captureStderr(t, func() {
+		captureStdout(t, func() {
+			if err := run(options{roePath: writeROE(t), live: "eth0", activeARP: true, activeDryRun: true}); err != nil {
+				t.Error(err)
+			}
+		})
+	})
+	if !strings.Contains(serr, "own address will be skipped") || !strings.Contains(serr, "no IPv4 here") || strings.Contains(serr, "give -live") {
+		t.Errorf("stderr:\n%s", serr)
+	}
+}
+
+// TestRunDryRunLeavesOwnAddressOut: the preview lists no probe to the sensor's
+// own address when -live names an interface with a known one, and says it will
+// be skipped otherwise, with the lookup's error when -live was given.
+func TestRunDryRunLeavesOwnAddressOut(t *testing.T) {
+	seamSweep(t, &fakeSender{}, nil) // the interface's address is 10.0.0.250
+	for _, tc := range []struct {
+		live  string
+		lines int
+		note  bool
+	}{{"eth0", 253, false}, {"", 254, true}} {
+		var out, serr string
+		serr = captureStderr(t, func() {
+			out = captureStdout(t, func() {
+				if err := run(options{roePath: writeROE(t), live: tc.live, activeARP: true, activeDryRun: true}); err != nil {
+					t.Error(err)
+				}
+			})
+		})
+		if n := len(strings.Fields(out)); n != tc.lines || strings.Contains(out, "10.0.0.250\n") != tc.note {
+			t.Errorf("-live %q: %d targets, want %d", tc.live, n, tc.lines)
+		}
+		if got := strings.Contains(serr, "own address will be skipped"); got != tc.note {
+			t.Errorf("-live %q: note=%v, want %v:\n%s", tc.live, got, tc.note, serr)
+		}
 	}
 }

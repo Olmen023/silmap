@@ -53,6 +53,9 @@ jobs:
           GOOS=windows "$(go env GOPATH)/bin/staticcheck" -tags npcap ./...
       - name: go test
         run: go test -count=1 ./...
+      # Sampling arithmetic that only overflows where int is 32 bits wide.
+      - name: go test (32-bit)
+        run: GOARCH=386 go test -count=1 -run TestTargetsLargeCap ./internal/activescan
 
   race:
     name: race detector and live build (linux + cgo)

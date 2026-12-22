@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/google/gopacket"
@@ -75,12 +76,13 @@ type Auditor interface {
 
 // Options parameterizes a sweep. SrcMAC/SrcIP are the probing interface's own
 // address (used as the ARP sender fields); Delay paces the probes; MaxTargets
-// caps how many are sent.
+// caps how many are sent; no probe goes out from Deadline on (zero: none).
 type Options struct {
 	SrcMAC     net.HardwareAddr
 	SrcIP      net.IP
 	Delay      time.Duration
 	MaxTargets int
+	Deadline   time.Time
 }
 
 // maxEnumerate bounds how many in-scope hosts are materialized before sampling,
@@ -107,9 +109,17 @@ func Targets(r *roe.ROE, max int) []net.IP {
 	}
 	out := make([]net.IP, 0, max)
 	for i := 0; i < max; i++ {
-		out = append(out, all[i*len(all)/max])
+		// int64: the product overflows a 32-bit int with a large cap.
+		out = append(out, all[int64(i)*int64(len(all))/int64(max)])
 	}
 	return out
+}
+
+// Without removes own, the sensor's address, from targets: it is never probed,
+// so it must not be counted. It works on the capped list, so no other address
+// takes its place.
+func Without(targets []net.IP, own net.IP) []net.IP {
+	return slices.DeleteFunc(targets, own.Equal)
 }
 
 // inScopeHosts enumerates every usable IPv4 host address in the ROE's in-scope
@@ -210,7 +220,7 @@ func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit A
 	if opts.MaxTargets <= 0 {
 		opts.MaxTargets = DefaultMaxTargets
 	}
-	targets := Targets(r, opts.MaxTargets)
+	targets := Without(Targets(r, opts.MaxTargets), opts.SrcIP)
 	rand.Shuffle(len(targets), func(i, j int) { targets[i], targets[j] = targets[j], targets[i] })
 	if audit != nil {
 		if err := audit.SweepStart(r.Engagement, len(targets)); err != nil {
@@ -228,7 +238,13 @@ func Sweep(ctx context.Context, r *roe.ROE, sender Sender, opts Options, audit A
 			return sent, auditStop(audit, sent,
 				fmt.Errorf("%w, sweep stopped after %d probe(s)", ErrROEExpired, sent))
 		}
-		if !r.InScope(t) || t.Equal(opts.SrcIP) {
+		// ctx's timer is monotonic and stands still while a Linux machine is
+		// suspended; Round(0) makes this a wall-clock comparison.
+		if !opts.Deadline.IsZero() && !time.Now().Before(opts.Deadline.Round(0)) {
+			return sent, auditStop(audit, sent,
+				fmt.Errorf("capture time-box elapsed, sweep stopped after %d probe(s): %w", sent, context.DeadlineExceeded))
+		}
+		if !r.InScope(t) {
 			continue
 		}
 		frame, err := BuildARPRequest(opts.SrcMAC, opts.SrcIP, t)
