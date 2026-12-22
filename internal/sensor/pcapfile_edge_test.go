@@ -134,6 +134,13 @@ func TestPcapFileSourceEdgeCases(t *testing.T) {
 			},
 		},
 		{
+			// pcapgo reports a body with no bytes at all as a plain io.EOF.
+			name: "cut right after a record header",
+			data: join(globalHeader(le, magicMicro, 65535, linkEthernet), goodRecord(0x10),
+				goodRecord(0x20)[:16]),
+			wantFrames: 1, wantErr: true, errIs: io.ErrUnexpectedEOF,
+		},
+		{
 			name: "record body shorter than incl_len",
 			data: join(globalHeader(le, magicMicro, 65535, linkEthernet), goodRecord(0x10),
 				pcapRecord(le, 1700000001, 0, 60, 60, make([]byte, 20))),
@@ -184,6 +191,12 @@ func TestPcapFileSourceEdgeCases(t *testing.T) {
 					t.Errorf("frame after the empty one corrupted: % x", fr[1].Data)
 				}
 			},
+		},
+		{
+			name: "zero-length record at the end",
+			data: join(globalHeader(le, magicMicro, 65535, linkEthernet),
+				pcapRecord(le, 1700000000, 0, 0, 0, nil)),
+			wantFrames: 1,
 		},
 		{
 			name: "big-endian nanosecond magic",

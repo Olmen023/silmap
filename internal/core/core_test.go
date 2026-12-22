@@ -136,9 +136,10 @@ func TestCleanTextInvisible(t *testing.T) {
 		{"evil" + u(0x202e) + "gnp.exe", "evilgnp.exe"},                                        // RLO
 		{u(0x202a, 0x202b, 0x202c, 0x202d) + "x", "x"},                                         // LRE RLE PDF LRO
 		{u(0x2066, 0x2067, 0x2068) + "y" + u(0x2069), "y"},                                     // LRI RLI FSI PDI
+		{u(0x206a, 0x206b, 0x206c) + "z" + u(0x206d, 0x206e, 0x206f), "z"},                     // deprecated format controls
 		{"tab" + u(0x09) + "here" + u(0x7f), "tabhere"},                                        // C0 and DEL still dropped
 		// Accents and the neighbours of the dropped ranges are kept.
-		{"caf" + u(0xe9, 0xa0, 0x7e, 0xa1, 0x2027, 0x202f, 0x2065, 0x206a, 0x200d), "caf" + u(0xe9, 0xa0, 0x7e, 0xa1, 0x2027, 0x202f, 0x2065, 0x206a, 0x200d)},
+		{"caf" + u(0xe9, 0xa0, 0x7e, 0xa1, 0x2027, 0x202f, 0x2065, 0x2070, 0x200d), "caf" + u(0xe9, 0xa0, 0x7e, 0xa1, 0x2027, 0x202f, 0x2065, 0x2070, 0x200d)},
 	} {
 		if got := cleanText(tc.in); got != tc.want {
 			t.Errorf("cleanText(%+q) = %+q, want %+q", tc.in, got, tc.want)

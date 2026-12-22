@@ -237,7 +237,7 @@ func (s *Sensor) filterHost(h model.Host) (model.Host, bool) {
 	// An NBT-NS service repeats the NetBIOS name ("3232235777<20>"): a name
 	// that is, whole, an out-of-scope address goes from every text.
 	for _, svc := range h.Services {
-		for _, m := range nbtLabel.FindAllStringSubmatch(model.CleanText(svc), -1) {
+		for _, m := range nbtLabel.FindAllStringSubmatch(model.CleanText(visible(svc)), -1) {
 			if s.outAtonName(m[1]) {
 				named = append(named, atonWhole(m[1]))
 			}
@@ -255,6 +255,9 @@ func (s *Sensor) filterHost(h model.Host) (model.Host, bool) {
 			continue
 		}
 		s.tally = 0
+		if len(named) > 0 {
+			svc = unpadded(svc) // before the cap, as at ingest
+		}
 		v := s.scrubNamed(s.scrubName(svc), named)
 		s.countRemoved("service", s.tally)
 		add(&h.Services, v)
@@ -263,17 +266,21 @@ func (s *Sensor) filterHost(h model.Host) (model.Host, bool) {
 	signals := h.OSSignals
 	h.OSSignals = nil
 	for _, sig := range signals {
+		// "protocol:hint": the hint alone is scrubbed, as at ingest. Scrubbing
+		// the joined text would cap it, cutting through an address that fit,
+		// and could read a hint starting with ":" as part of an IPv6 address.
+		tag := signalTag.FindString(sig)
+		rest := sig[len(tag):]
 		s.tally = 0
-		if _, rest, ok := strings.Cut(sig, ":"); ok && rest != "" && s.scrubName(rest) == "" {
+		v := s.scrubName(rest)
+		if v == "" && rest != "" {
 			// A hint that was nothing but an out-of-scope address leaves no
 			// signal, as at ingest.
 			s.countRemoved("os-signal", max(s.tally, 1))
 			continue
 		}
-		s.tally = 0
-		v := s.scrubName(sig)
 		s.countRemoved("os-signal", s.tally)
-		add(&h.OSSignals, v)
+		add(&h.OSSignals, tag+v)
 	}
 
 	sources := h.Sources
@@ -283,6 +290,11 @@ func (s *Sensor) filterHost(h model.Host) (model.Host, bool) {
 	}
 	return h, true
 }
+
+// signalTag is the "protocol:" prefix of an OS signal. It needs a letter that
+// is no hex digit and allows no dot, so it never takes the start of an
+// address; a signal without it is scrubbed whole.
+var signalTag = regexp.MustCompile(`^[a-z0-9]*[g-z][a-z0-9]*:`)
 
 // vtpUpdater finds the updater joined into a "vtp-domain" fact value.
 var vtpUpdater = regexp.MustCompile(`, updater ([^)]*)\)$`)

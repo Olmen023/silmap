@@ -132,14 +132,20 @@ const maxPcapSnaplen = 262144
 
 // readPacket wraps pcapgo's ReadPacketData and turns a panic into an error. On
 // 32-bit platforms pcapgo converts incl_len to a negative int when its top bit
-// is set, which passes its length checks and panics in make.
+// is set, which passes its length checks and panics in make. A file cut right
+// after a record header makes pcapgo return io.EOF, the mark of a complete
+// file, since no byte of the body was read: that is truncation too.
 func readPacket(r *pcapgo.Reader) (data []byte, ci gopacket.CaptureInfo, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			data, err = nil, fmt.Errorf("malformed pcap record: %v", p)
 		}
 	}()
-	return r.ReadPacketData()
+	data, ci, err = r.ReadPacketData()
+	if err == io.EOF && ci.CaptureLength > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	return data, ci, err
 }
 
 // Frames implements PacketSource.

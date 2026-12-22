@@ -40,6 +40,10 @@ func FuzzScrubText(f *testing.F) {
 		"::ffff:10.0.0.58.8.8.8 0300.0250.0001.0001",          // two rounds; octal
 		"0xC0.0xA8.1.1 0xa.0.0.5 10.0.0x5 flags 0x0002",       // inet_aton hex
 		"3232235777", "192.168.257.", "167772165", "0xC0A80101", // whole names
+		"gw 8.8.8\u200d.8 2001:db9:\ufe0f:1 [8.8\u034f.8.8]:80", // invisible splits
+		"3232\u200c235777", "0xC0\U000e0100.0xA8.1.1", "9.9.168.192.in-addr\u3164.arpa",
+		"10.0.0\u206a.58.8\u200d\u200d.8.8 aa:bb 10.0.0.\ufe00\u115f50",
+		"\U0001F468\u200d\U0001F469 \u0645\u06cc\u200c\u062e 1\u200d0.0.0.5",
 	} {
 		f.Add(s)
 	}
@@ -53,15 +57,17 @@ func FuzzScrubText(f *testing.F) {
 			t.Fatalf("scrubbed %q is %d runes, over the cap %d", in, n, maxText)
 		}
 		checkScrubbed(t, s, out, in)
+		checkScrubbed(t, s, visible(out), in) // nor hidden by invisible characters
 		ev := model.Event{Hostname: in, Summary: "llmnr query " + in + " from 10.0.0.9"}
 		s.scopeFacts(&ev)
-		if _, out := refWholeOut(s, ev.Hostname); out {
+		if _, out := refWholeOut(s, visible(ev.Hostname)); out {
 			t.Fatalf("hostname %q kept as an out-of-scope inet_aton address (from %q)", ev.Hostname, in)
 		}
 		checkScrubbed(t, s, ev.Summary, in)
+		checkScrubbed(t, s, visible(ev.Summary), in)
 		// The dropped name may not come back in the summary in any spelling.
-		if n, out := refWholeOut(s, model.CleanText(in)); out {
-			for _, w := range strings.FieldsFunc(ev.Summary, func(r rune) bool {
+		if n, out := refWholeOut(s, visible(model.CleanText(in))); out {
+			for _, w := range strings.FieldsFunc(visible(ev.Summary), func(r rune) bool {
 				return r > 127 || !alnum(byte(r)) && r != '.'
 			}) {
 				if m, ok := refAton(strings.TrimSuffix(w, ".")); ok && m == n {

@@ -216,6 +216,27 @@ version may change flags or report formats.
   the next `session_start` was written onto that line and could not be read.
   silmap now ends the broken line when it opens the log, and changes nothing
   else in it. If that fails, no session starts.
+- **An invisible character no longer hides an out-of-scope address.** A
+  zero-width joiner, a variation selector or another undrawn character inside
+  an address let it through the scope filter into the database and the
+  reports. Such text is now checked as it reads, at capture and at report
+  time, so a report from an older database is covered too. An address that is
+  not split is redacted and the rest of the text keeps its joiners; an in-scope
+  address split by such a character may be redacted too, failing closed. The
+  deprecated format controls U+206A-U+206F are now removed from names like the
+  other invisible controls.
+- **A pcap cut right after a record header is reported as truncated.** It
+  passed for a complete file (`source_exhausted`); the capture now ends with
+  `source_error`, as for a cut anywhere else in a record.
+- **No frame is processed after the capture window closes.** Frames already
+  queued could still be processed after the time-box or `expires_at`, and on a
+  machine that was suspended the capture could outlast them. Each frame is now
+  checked against the wall clock.
+- **Event counts include only delivered events.** An event dropped because the
+  capture ended was still counted in the summary and in `session_stop`.
+- **The report filter no longer alters OS hints.** A hint near the length limit
+  could be cut into a different address, and one starting with `:` could be
+  redacted by mistake.
 - **An mDNS name with nothing before `._tcp` or `._udp` records no
   service.** A name starting with `._tcp` or `._udp` (possible when a label
   holds a literal dot) was recorded as the service `tcp` or `udp`, or as a

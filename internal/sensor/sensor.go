@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
@@ -123,6 +124,9 @@ type Sensor struct {
 	legacyHostIPs bool
 	// started is set once Start has recorded session_start.
 	started bool
+	// now is the wall clock Run checks the capture window against; tests
+	// replace it.
+	now func() time.Time
 }
 
 // Stats are the capture counters a run produced, available after Run returns.
@@ -158,6 +162,7 @@ func New(r *roe.ROE, src PacketSource, audit *AuditLog, parsers ...Parser) *Sens
 		parsers: parsers,
 		audit:   audit,
 		out:     make(chan model.Event, 256),
+		now:     time.Now,
 	}
 }
 
@@ -230,8 +235,16 @@ func (s *Sensor) Run(ctx context.Context) (err error) {
 
 	// Bound the capture by the ROE deadline: the earlier of the time-box and
 	// the engagement expiry, so capture never outlives the authorized window.
-	ctx, cancel := context.WithDeadline(ctx, s.roe.CaptureDeadline(time.Now()))
+	deadline := s.roe.CaptureDeadline(time.Now())
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	// The context timer is monotonic and, on Linux, stands still while the
+	// machine is suspended: each frame is also checked against the wall clock
+	// (Round(0) drops the monotonic reading of the time-box). Frame timestamps
+	// play no part. The check runs when a frame arrives: after a suspend on a
+	// quiet network the capture stays open until the next frame or the timer,
+	// processing nothing.
+	wall := deadline.Round(0)
 
 	var frames, dropped, events uint64
 	byProto := map[model.Protocol]uint64{}
@@ -281,6 +294,15 @@ func (s *Sensor) Run(ctx context.Context) (err error) {
 				return fmt.Errorf("capture stopped: %w", s.audit.Err())
 			default:
 			}
+			// A queued frame can win the select over a closed window.
+			if ctx.Err() != nil {
+				reason = stopReason(context.Cause(ctx))
+				return nil
+			}
+			if s.now().After(wall) {
+				reason = StopDeadline
+				return nil
+			}
 			frames++
 			if !s.roe.InterfaceAllowed(f.Iface) {
 				dropped++
@@ -324,10 +346,10 @@ func (s *Sensor) Run(ctx context.Context) (err error) {
 					return fmt.Errorf("capture stopped: %w", s.audit.Err())
 				default:
 				}
-				events++
-				byProto[ev.Protocol]++
 				select {
 				case s.out <- *ev:
+					events++
+					byProto[ev.Protocol]++
 				case <-s.audit.Failed():
 					return fmt.Errorf("capture stopped: %w", s.audit.Err())
 				case <-ctx.Done():
@@ -417,7 +439,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	// read as an address of its own.
 	nbtRemoved := 0
 	if ev.Protocol == model.ProtoNBTNS {
-		text := model.CleanText(ev.Summary)
+		text := model.CleanText(visible(ev.Summary))
 		var b strings.Builder
 		last := 0
 		for _, m := range nbtLabel.FindAllStringSubmatchIndex(text, -1) {
@@ -439,7 +461,13 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	// address, into its summary ("area 0.0.0.0") and its Service
 	// ("ospf-area-0.0.0.0/auth-none"): both keep it, and every other
 	// parser's Service is scrubbed like the rest.
-	summary, area := model.CleanText(ev.Summary), ""
+	// With a dropped name to find, the padding goes before the 255-rune cap:
+	// counted in it, it could cut the name short of being recognised.
+	sum, service := ev.Summary, ev.Service
+	if len(named) > 0 {
+		sum, service = unpadded(sum), unpadded(service)
+	}
+	summary, area := model.CleanText(sum), ""
 	if ev.Protocol == model.ProtoOSPF {
 		if m := ospfArea.FindStringSubmatchIndex(summary); m != nil {
 			area = summary[m[2]:m[3]]
@@ -455,7 +483,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 	s.countRemoved("summary", s.tally+nbtRemoved)
 	if ev.Protocol != model.ProtoOSPF {
 		s.tally = 0
-		ev.Service = s.scrubNamed(s.scrubName(ev.Service), named)
+		ev.Service = s.scrubNamed(s.scrubName(service), named)
 		s.countRemoved("service", s.tally)
 	}
 }
@@ -466,7 +494,7 @@ func (s *Sensor) scopeFacts(ev *model.Event) {
 // returns the value (possibly "") and, for a name dropped by the inet_aton
 // rule, that name, for scrubNamed to remove from the texts that repeat it.
 func (s *Sensor) scrubNameField(field, v string) (out, named string) {
-	whole := atonWhole(model.CleanText(v))
+	whole := atonWhole(model.CleanText(visible(v)))
 	s.tally = 0
 	out = s.scrubName(v)
 	if ip := atonAddr(whole); ip != nil && !s.roe.InScope(ip) {
@@ -555,7 +583,7 @@ func onlyOutOfScope(v string) bool {
 	if !strings.Contains(v, outOfScope) {
 		return false
 	}
-	rest := strings.ReplaceAll(v, outOfScope, "")
+	rest := strings.ReplaceAll(visible(v), outOfScope, "")
 	for _, p := range strings.Split(rest, ".") {
 		switch strings.ToLower(strings.TrimSpace(p)) {
 		case "", "local", "arpa":
@@ -571,7 +599,7 @@ func onlyOutOfScope(v string) bool {
 // text still changing after a few rounds is dropped (fail closed).
 func (s *Sensor) scrubStable(v string) string {
 	for range 8 {
-		next := s.scrubText(v)
+		next := s.scrubVisible(v)
 		if next == v {
 			return v
 		}
@@ -583,6 +611,40 @@ func (s *Sensor) scrubStable(v string) string {
 	}
 	s.tally++
 	return outOfScope
+}
+
+// scrubVisible is scrubText for what a reader sees too.
+func (s *Sensor) scrubVisible(v string) string { return asRead(v, s.scrubText) }
+
+// asRead applies scrub to v as written, which keeps the joiners emoji and some
+// scripts need. When v without its undrawn characters holds something to
+// redact and the first result, read the same way, is not that redaction (an
+// invisible character split an address), the redacted bare text replaces v.
+func asRead(v string, scrub func(string) string) string {
+	out := scrub(v)
+	bare := visible(v)
+	if bare == v {
+		return out
+	}
+	if seen := scrub(bare); seen != bare && seen != visible(out) {
+		return seen
+	}
+	return out
+}
+
+// visible is v without the characters that are not drawn or are drawn blank:
+// format controls, variation selectors, the rest of Unicode's
+// default-ignorable code points (the combining grapheme joiner, Hangul
+// fillers, reserved ones) and four blank characters of other categories.
+func visible(v string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point),
+			r == 0x2800, r == 0x1d159, r == 0x16fe4, r == 0x13440:
+			return -1
+		}
+		return r
+	}, v)
 }
 
 // outOfScope replaces an out-of-scope address in free text.
@@ -833,6 +895,9 @@ func scrubHexDotted(m string, out func(net.IP) bool) string {
 	return redactSpans(m, bad, good)
 }
 
+// unpadded is v without undrawn characters and with each run of spaces as one.
+func unpadded(v string) string { return strings.Join(strings.Fields(visible(v)), " ") }
+
 // scrubNamed is the package scrubNamed, counting its replacements.
 func (s *Sensor) scrubNamed(txt string, named []string) string {
 	out := scrubNamed(txt, named)
@@ -848,6 +913,11 @@ func scrubNamed(txt string, named []string) string {
 	if len(named) == 0 {
 		return txt
 	}
+	return asRead(txt, func(t string) string { return replaceNamed(t, named) })
+}
+
+// replaceNamed is scrubNamed on the text as written.
+func replaceNamed(txt string, named []string) string {
 	return atonRun.ReplaceAllStringFunc(txt, func(m string) string {
 		w := strings.TrimSuffix(m, ".")
 		ip := atonAddr(w)
