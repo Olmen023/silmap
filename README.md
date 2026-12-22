@@ -77,7 +77,8 @@ the crashing inputs it has found kept as regression seeds.
   missing names.
 - Silent hosts: in-scope IPs the segment ARP-requests (who-has) that never
   announce themselves — silent or down hosts, and candidate targets, found
-  passively.
+  passively. Addresses that only a suspected ARP sweep asked for are listed
+  with the sweep instead.
 - Advertised routes: RIP (and, with IPv6 link-local scope, RIPng) responses
   reveal the prefixes a router advertises — the
   subnets reachable beyond this segment — useful context for planning; a
@@ -191,6 +192,25 @@ the crashing inputs it has found kept as regression seeds.
   not a verdict. LLMNR and NBT-NS answers are unicast to the querier, so a
   sensor without a SPAN port mostly sees mDNS answers: no suspect does not
   mean no poisoning.
+  **ARP sweep** (heuristic): a host that asks for 32 or more different
+  addresses within 10 seconds is listed as an *ARP-sweep suspect*
+  (text/Markdown warning, `suspected_arp_sweeps` in the JSON,
+  `suspect=arp-sweep` on its graph node), with how many addresses, their
+  range, and the time between the first and the last one: what `arp-scan` or `nmap -sn` look like from the
+  segment. Ordinary hosts ask for a handful of neighbours, and a gateway for
+  many but spread over time. A gateway after a restart, one that somebody
+  scans through, or a monitoring server can still pass the threshold, so it is
+  a lead, not a verdict. Change it with `-arp-sweep-ips` and
+  `-arp-sweep-window`; a scan slower than that is not reported. The
+  addresses nobody else asked for leave the silent hosts and are listed in
+  the JSON under the sweep. The probes of silmap's own `-active-arp` are not
+  counted. ARP is not authenticated, so somebody on the segment can abuse
+  this: forge requests in another host's name to make it look like the
+  scanner, and with that move an address only that host asked for out of the
+  silent hosts (check `only_requested_by_sweep`); change MAC or IP on every
+  request, or use `0.0.0.0` or an address outside the ROE, to go unreported;
+  or send 131072 different requests so that later ones are not recorded (the
+  report then shows `arp-requests` as truncated). No suspect does not mean no scan.
 - An IP in a conflict is never named after a claimant: the DNS, DHCP and
   gateway lists, the Markdown priority targets and the graph's infrastructure
   roles show it bare (the conflict line lists the claimants), unless the MAC
@@ -669,7 +689,7 @@ number of backslashes, then turn `\\` into `\` and `\,` into `,`. A host
 named `a,b` is stored as `a\,b`: one element, not two. This mirrors the CSV
 list escaping (`|`, see [output formats](docs/output-formats.md#csv)). The
 `infra`, `kind` and `suspect` lists hold fixed words and are not escaped
-(`suspect` is `arp-spoofing`, `name-poisoning` or both).
+(`suspect` is one or more of `arp-spoofing`, `name-poisoning` and `arp-sweep`).
 
 An `ip` node is materialized only for an address that no host owns but still
 plays a role (`kind` = `gateway`, `dns`, `dhcp-server`, `mgmt` — a CDP/LLDP
@@ -742,6 +762,8 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-active-dry-run` | `false` | With `-active-arp`: print the targets the sweep would probe and exit, sending nothing |
 | `-active-delay` | `200ms` | Delay between active ARP probes |
 | `-active-max` | `1024` | Max active ARP probes to send |
+| `-arp-sweep-ips` | `32` | Report a possible ARP sweep when one host asks for at least this many different addresses within `-arp-sweep-window`; `0` turns it off. Passive: it only reads captured traffic |
+| `-arp-sweep-window` | `10s` | Time window for `-arp-sweep-ips` |
 | `-version` | | Print version and exit |
 
 Boolean flags (`-summary`, `-json`, `-active-arp`, `-active-dry-run` and

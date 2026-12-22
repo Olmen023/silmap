@@ -22,8 +22,8 @@ import (
 //     first write made once the batch is batchMaxAge old; a timer also commits
 //     a batch about batchMaxAge after it opened, if no write did;
 //   - always before any read (Hosts, Conflicts, NetFacts, WantedNames,
-//     WantedQueriers, WantedIPs, Truncated), so a read sees every write made
-//     before it, exactly as in autocommit and as in the in-memory store;
+//     WantedQueriers, WantedIPs, ARPRequests, Truncated), so a read sees every
+//     write made before it, exactly as in autocommit and as in the in-memory store;
 //   - in Close, before the WAL checkpoint.
 //
 // Durability: a crash loses at most the open batch, which is at most
@@ -108,6 +108,9 @@ type SQLite struct {
 	// are never deleted) and moved with each insert (under wmu), so the
 	// observation cap (MaxObservations) costs no SQL scan.
 	nobs int
+	// narp is the number of rows in arp_requests, kept like nobs (rows are
+	// never deleted), so the pair cap (MaxARPRequests) costs no SQL scan.
+	narp int
 }
 
 var _ Store = (*SQLite)(nil)
@@ -484,13 +487,31 @@ func OpenSQLite(path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := backfillARPRequests(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	s := &SQLite{maxWrites: batchMaxWrites, maxAge: batchMaxAge, legacyHostIPs: legacy}
-	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts), (SELECT COUNT(DISTINCT ip) FROM ip_macs), (SELECT COUNT(*) FROM observations)`).Scan(&s.nhosts, &s.nips, &s.nobs); err != nil {
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts), (SELECT COUNT(DISTINCT ip) FROM ip_macs), (SELECT COUNT(*) FROM observations), (SELECT COUNT(*) FROM arp_requests)`).Scan(&s.nhosts, &s.nips, &s.nobs, &s.narp); err != nil {
 		db.Close()
 		return nil, err
 	}
 	s.db = &sqlDB{DB: db, flush: s.flush}
 	return s, nil
+}
+
+// backfillARPRequests records a pair with no requester for every wanted IPv4
+// address that has no pair, as in a database filled by a silmap without
+// arp_requests: somebody asked for it, nobody knows who. Without that row a
+// later sweep would pass for its only requester. A wanted IPv6 address comes
+// from NDP and never has a pair. On a database of this version it adds nothing,
+// unless the cap refused pairs; those rows may then exceed the cap, by no more
+// than the wanted addresses.
+func backfillARPRequests(db *sql.DB) error {
+	_, err := db.Exec(`INSERT INTO arp_requests(mac,ip,target,first_seen)
+		SELECT '', '', ip, ? FROM wanted_ips
+		WHERE ip NOT LIKE '%:%' AND ip NOT IN (SELECT target FROM arp_requests)`, ts(time.Unix(0, 0).UTC()))
+	return err
 }
 
 // ipMACsMark is the meta row holding the watermark of ip_macs: the highest
@@ -1202,6 +1223,64 @@ func (s *SQLite) WantedIPs() []string {
 			return err
 		}
 		out = append(out, ip)
+		return nil
+	})
+	return out
+}
+
+// AddARPRequest records one requester asking for target (see Store). It runs
+// on every ARP request and most repeat a known pair, so that pair is looked up
+// first and a repeat writes nothing; the cap is checked against narp, not a
+// COUNT(*). The times are compared parsed, as in UpsertHost: the stored text
+// does not sort chronologically.
+func (s *SQLite) AddARPRequest(mac, ip, target string, t time.Time) error {
+	if ignoredARPRequest(mac, ip, target, t) {
+		return nil
+	}
+	return s.write(func(q execer) error {
+		var raw string
+		switch err := q.QueryRow(`SELECT first_seen FROM arp_requests WHERE mac=? AND ip=? AND target=?`,
+			mac, ip, target).Scan(&raw); err {
+		case nil:
+			if first, perr := time.Parse(time.RFC3339Nano, raw); perr == nil && !t.Before(first) {
+				return nil
+			}
+			_, err = q.Exec(`UPDATE arp_requests SET first_seen=? WHERE mac=? AND ip=? AND target=?`,
+				ts(t.UTC()), mac, ip, target)
+			return err
+		case sql.ErrNoRows:
+			if s.narp >= arpRequestCap {
+				return s.drop(q, truncARPRequests)
+			}
+			if _, err := q.Exec(`INSERT INTO arp_requests(mac,ip,target,first_seen) VALUES(?,?,?,?)`,
+				mac, ip, target, ts(t.UTC())); err != nil {
+				return err
+			}
+			s.narp++
+			return nil
+		default:
+			return err
+		}
+	})
+}
+
+// ARPRequests returns the pairs, sorted by MAC, IP and Target. A row whose
+// time does not parse is skipped and reported by ReadErr: a zero time would
+// distort the request rate.
+func (s *SQLite) ARPRequests() []ARPRequest {
+	var out []ARPRequest
+	s.each(`SELECT mac,ip,target,first_seen FROM arp_requests ORDER BY mac, ip, target`, func(r *sql.Rows) error {
+		var a ARPRequest
+		var raw string
+		if err := r.Scan(&a.MAC, &a.IP, &a.Target, &raw); err != nil {
+			return err
+		}
+		first, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return err
+		}
+		a.First = first.UTC()
+		out = append(out, a)
 		return nil
 	})
 	return out

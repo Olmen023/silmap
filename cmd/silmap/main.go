@@ -46,6 +46,8 @@ type options struct {
 	activeDryRun                           bool
 	activeDelay                            time.Duration
 	activeMax                              int
+	sweepIPs                               int           // -arp-sweep-ips: distinct addresses that make a sweep; 0 is off
+	sweepWindow                            time.Duration // -arp-sweep-window
 }
 
 func main() {
@@ -64,6 +66,8 @@ func main() {
 	flag.BoolVar(&o.activeDryRun, "active-dry-run", false, "with -active-arp: print the targets the sweep would probe and exit, sending nothing")
 	flag.DurationVar(&o.activeDelay, "active-delay", activescan.DefaultDelay, "delay between active ARP probes")
 	flag.IntVar(&o.activeMax, "active-max", activescan.DefaultMaxTargets, "max active ARP probes to send")
+	flag.IntVar(&o.sweepIPs, "arp-sweep-ips", report.DefaultSweepTargets, "report a possible ARP sweep when one host asks for at least this many addresses within -arp-sweep-window (0 turns it off)")
+	flag.DurationVar(&o.sweepWindow, "arp-sweep-window", report.DefaultSweepWindow, "time window for -arp-sweep-ips")
 	asJSON := flag.Bool("json", false, "shortcut for -format json")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	listIfaces := flag.Bool("list-ifaces", false, "list the local capture interfaces and exit")
@@ -236,6 +240,10 @@ func run(o options) (err error) {
 		return fmt.Errorf("unknown output format %q (want text, json, md, csv, graph or graphml)", o.format)
 	}
 
+	if o.sweepIPs < 0 || o.sweepIPs > 0 && o.sweepWindow <= 0 {
+		return errors.New("-arp-sweep-ips must be 0 (off) or more, and -arp-sweep-window must be positive")
+	}
+
 	// Two flags naming one file would let the report overwrite the audit log,
 	// the ROE or the capture: refuse before anything is created or opened.
 	if err := checkPathClash(o); err != nil {
@@ -382,13 +390,22 @@ func run(o options) (err error) {
 	// database filled under a wider one): nothing outside the ROE reaches
 	// the report, so what it reads passes through the ROE filter again. Only
 	// the output is filtered; the database is left as it is.
+	// With -arp-sweep-ips 0 the ARP requests stay out of the report altogether,
+	// their removal and truncation counts included.
+	truncated := st.Truncated()
+	var requests []store.ARPRequest
+	if o.sweepIPs > 0 {
+		requests = st.ARPRequests()
+	} else {
+		delete(truncated, "arp-requests")
+	}
 	data, filtered := sensor.FilterReport(r, sensor.ReportData{
-		Hosts: st.Hosts(), Queriers: st.WantedQueriers(), WantedIPs: st.WantedIPs(),
+		Hosts: st.Hosts(), Queriers: st.WantedQueriers(), WantedIPs: st.WantedIPs(), ARPRequests: requests,
 		Facts: st.NetFacts(), Conflicts: st.Conflicts(),
 		LegacyHostIPs: st.LegacyHostIPs(),
 	})
 	removed := mergeRemoved(st2.OutOfScope, filtered)
-	if err := emit(o, meta, data.Hosts, data.Queriers, data.WantedIPs, data.Facts, data.Conflicts, st.Truncated(), removed); err != nil {
+	if err := emit(o, meta, data.Hosts, data.Queriers, data.WantedIPs, data.ARPRequests, data.Facts, data.Conflicts, truncated, removed); err != nil {
 		return errors.Join(runErr, err)
 	}
 	// The store reads return what they could read: a database read error
@@ -752,8 +769,9 @@ func (e *errWriter) Write(p []byte) (int, error) {
 // in the same directory and renamed into place only once complete, so a failed
 // run never leaves a truncated report, and an existing symlink at the path is
 // replaced rather than followed.
-func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][]string, wantedIPs []string, facts []store.NetFact, conflicts []store.IPConflict, truncated map[string]int, removed map[string]uint64) error {
+func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][]string, wantedIPs []string, requests []store.ARPRequest, facts []store.NetFact, conflicts []store.IPConflict, truncated map[string]int, removed map[string]uint64) error {
 	inv := report.BuildInventory(hosts, queriers, wantedIPs, facts, conflicts, truncated)
+	inv.ApplyARPSweeps(requests, o.sweepIPs, o.sweepWindow)
 	inv.Meta = &meta
 	// The ROE filter's removal counts (this run's capture plus the report
 	// filter over the store): numbers only.

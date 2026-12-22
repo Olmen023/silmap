@@ -96,6 +96,31 @@ func TestWantedIPsCapParity(t *testing.T) {
 	})
 }
 
+// TestARPRequestsCapParity: the cap counts distinct (MAC, IP, target) pairs on
+// both backends. A new pair over it is dropped and counted; a known one still
+// takes an earlier time and is no drop.
+func TestARPRequestsCapParity(t *testing.T) {
+	lowerCap(t, &arpRequestCap, 3)
+	forEachBackend(t, func(t *testing.T, s Store) {
+		const mac, ip = "02:00:00:00:00:07", "10.0.0.7"
+		for i := 1; i <= arpRequestCap; i++ {
+			noErr(t, s.AddARPRequest(mac, ip, fmt.Sprintf("10.0.1.%d", i), time.Unix(100, 0)))
+		}
+		noErr(t, s.AddARPRequest(mac, ip, "10.0.1.1", time.Unix(50, 0))) // known, at the cap
+		noErr(t, s.AddARPRequest(mac, ip, "10.0.1.99", time.Unix(1, 0))) // new, over the cap
+		got := s.ARPRequests()
+		if len(got) != arpRequestCap {
+			t.Fatalf("len(ARPRequests) = %d, want %d (capped)", len(got), arpRequestCap)
+		}
+		if got[0].Target != "10.0.1.1" || !got[0].First.Equal(time.Unix(50, 0)) {
+			t.Errorf("first pair = %+v, want 10.0.1.1 lowered to 50s", got[0])
+		}
+		if n := s.Truncated()[truncARPRequests]; n != 1 {
+			t.Errorf("Truncated[%s] = %d, want 1", truncARPRequests, n)
+		}
+	})
+}
+
 // TestOSFamiliesCapParity guarantees a host keeps at most maxOSFamilies
 // families: a new, even stronger, family over the cap never wins, while a kept
 // family still gains signals.

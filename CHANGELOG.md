@@ -17,11 +17,19 @@ version may change flags or report formats.
   and `locally administered` never change. The file is untrusted: 32 MiB and
   200000 rows at most, names cleaned and cut to 128 characters, bad rows
   skipped and counted, and rows named like a VM platform or a virtual-gateway
-  label are skipped, as are the split blocks the IEEE lists under its own name. The vendor is set at capture time, so a reused `-db` is
-  not relabeled.
+  label are skipped, as are the split blocks the IEEE lists under its own
+  name. The vendor is set at capture time, so a reused `-db` is not relabeled.
 - **The audit log records the `-oui` file.** With `-oui`, `session_start` also
   carries `oui_file` (the name without its directory) and `oui_sha256` (of the
   bytes loaded). Without it the record is unchanged.
+- **ARP-sweep suspects.** A host that ARP-requests 32 or more different
+  addresses within 10 seconds is reported as a possible scanner in every
+  format but CSV (`suspected_arp_sweeps` in the JSON), with the range and the
+  time it took. Addresses nobody else asked for are listed there and no longer
+  fill the silent hosts. `-arp-sweep-ips` and `-arp-sweep-window` change the
+  threshold, and `-arp-sweep-ips 0` turns it off. A lead, not a verdict: a
+  restarted gateway or a monitoring server can look the same. Databases gain
+  one table (`arp_requests`) when opened.
 - **Name-poisoning suspects.** A host holding four or more names that other
   hosts queried over LLMNR, NBT-NS or mDNS (at most one IPv4 address, unless
   it is also an ARP-spoofing suspect) is reported as a suspected name

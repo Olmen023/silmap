@@ -113,6 +113,12 @@ CREATE TABLE IF NOT EXISTS wanted_names (
 CREATE TABLE IF NOT EXISTS wanted_ips (
     ip TEXT NOT NULL UNIQUE
 );
+-- One row per (requester, target) pair of the ARP who-has traffic, with the
+-- earliest request (UTC). IF NOT EXISTS adds it to an older database.
+CREATE TABLE IF NOT EXISTS arp_requests (
+    mac TEXT NOT NULL, ip TEXT NOT NULL, target TEXT NOT NULL, first_seen TEXT NOT NULL,
+    UNIQUE(mac, ip, target)
+);
 CREATE TABLE IF NOT EXISTS net_facts (
     kind TEXT NOT NULL, value TEXT NOT NULL,
     UNIQUE(kind, value)
@@ -208,6 +214,16 @@ type Store interface {
 	// announces itself is a silent host — a candidate target.
 	AddWantedIP(ip string) error
 	WantedIPs() []string
+	// AddARPRequest records that the host mac/ip ARP-requested target at ts:
+	// one entry per (mac, ip, target), keeping the earliest ts whatever the
+	// arrival order. It is ignored with an empty target, with neither mac nor
+	// ip, or with a zero ts (which says nothing about the request rate). At
+	// most MaxARPRequests pairs are kept.
+	AddARPRequest(mac, ip, target string, ts time.Time) error
+	// ARPRequests returns the pairs sorted by MAC, IP and Target. One with
+	// neither MAC nor IP is a target asked for by an unknown host (a SQLite
+	// database written before the pairs were kept); its First means nothing.
+	ARPRequests() []ARPRequest
 	// AddNetFact records a segment-level infrastructure fact (kind is e.g.
 	// "gateway", "dns" or "domain"); like wanted names, these are network-wide.
 	AddNetFact(kind, value string) error
@@ -226,7 +242,7 @@ type Store interface {
 	// already reached (first come, first kept): "facts:<kind>", "hosts", "ip-macs", "conflict-ips",
 	// "host-ips", "host-names",
 	// "host-services", "os-families", "os-signals", "wanted-names",
-	// "wanted-queriers", "wanted-ips" and "vrrp-pairs". A duplicate of a stored
+	// "wanted-queriers", "wanted-ips", "arp-requests" and "vrrp-pairs". A duplicate of a stored
 	// element is not a drop. nil when nothing was dropped. The in-memory store
 	// counts this run; SQLite keeps the counts in the database, so a reused
 	// database also reports the drops of earlier runs (see SQLite.Truncated).
@@ -252,6 +268,7 @@ const (
 	truncWantedNames    = "wanted-names"
 	truncWantedQueriers = "wanted-queriers"
 	truncWantedIPs      = "wanted-ips"
+	truncARPRequests    = "arp-requests"
 	truncVRRPPairs      = "vrrp-pairs"
 	truncObservations   = "observations"
 )
@@ -464,6 +481,7 @@ type Memory struct {
 	byID     map[int64]*model.Host
 	wanted   map[string]map[string]bool // queried name → set of querier IPs
 	wantedIP map[string]bool            // IPs ARP-requested (who-has targets)
+	arp      map[arpKey]time.Time       // (requester, target) → first request, UTC
 	facts    map[NetFact]bool
 	// osg accumulates OS guesses per host: hostID → family → signal → confidence.
 	// The projected OS fields on each Host are recomputed from this on every add.
@@ -487,6 +505,7 @@ func NewMemory() *Memory {
 		byID:     map[int64]*model.Host{},
 		wanted:   map[string]map[string]bool{},
 		wantedIP: map[string]bool{},
+		arp:      map[arpKey]time.Time{},
 		facts:    map[NetFact]bool{},
 		osg:      map[int64]map[string]map[string]float64{},
 		vrrp:     map[string]map[string]bool{},
@@ -609,6 +628,54 @@ func (m *Memory) WantedIPs() []string {
 		out = append(out, ip)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// arpKey is the identity of one ARP (requester, target) pair.
+type arpKey struct{ mac, ip, target string }
+
+// ignoredARPRequest reports what AddARPRequest does not record: no target, no
+// requester at all, or no time.
+func ignoredARPRequest(mac, ip, target string, ts time.Time) bool {
+	return target == "" || mac == "" && ip == "" || ts.IsZero()
+}
+
+// AddARPRequest records one requester asking for target (see Store).
+func (m *Memory) AddARPRequest(mac, ip, target string, ts time.Time) error {
+	if ignoredARPRequest(mac, ip, target, ts) {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := arpKey{mac, ip, target}
+	first, known := m.arp[k]
+	switch {
+	case !known && len(m.arp) >= arpRequestCap:
+		m.trunc[truncARPRequests]++ // at the cap: a new pair is dropped
+	case !known || ts.Before(first):
+		m.arp[k] = ts.UTC()
+	}
+	return nil
+}
+
+// ARPRequests returns the pairs, sorted by MAC, IP and Target.
+func (m *Memory) ARPRequests() []ARPRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]ARPRequest, 0, len(m.arp))
+	for k, first := range m.arp {
+		out = append(out, ARPRequest{MAC: k.mac, IP: k.ip, Target: k.target, First: first})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.MAC != b.MAC {
+			return a.MAC < b.MAC
+		}
+		if a.IP != b.IP {
+			return a.IP < b.IP
+		}
+		return a.Target < b.Target
+	})
 	return out
 }
 
@@ -1036,6 +1103,11 @@ const (
 // a large range does not crowd out the IPs asked for later.
 const MaxWantedIPs = 65536
 
+// MaxARPRequests caps the distinct (MAC, IP, target) pairs kept for
+// ARPRequests: a sweep of a whole /16 plus the ordinary traffic. Past it a new
+// pair is dropped; a known one still takes an earlier time.
+const MaxARPRequests = 131072
+
 // wantedNameCap, querierCap and wantedIPCap are the caps in force; tests
 // lower them to exercise the limit without thousands of inserts (each one is
 // slow on SQLite under the race detector).
@@ -1043,6 +1115,7 @@ var (
 	wantedNameCap = MaxWantedNames
 	querierCap    = maxQueriersPerName
 	wantedIPCap   = MaxWantedIPs
+	arpRequestCap = MaxARPRequests
 )
 
 func containsString(list []string, v string) bool {
@@ -1074,4 +1147,14 @@ func addCapped(s []string, v string) (out []string, dropped bool) {
 		return s, true
 	}
 	return append(s, v), false
+}
+
+// ARPRequest is one (requester, target) pair of the ARP who-has traffic: the
+// host MAC/IP asked for Target, for the first time at First. It is what the
+// report needs to tell a host looking for its neighbours from one sweeping a
+// range.
+type ARPRequest struct {
+	MAC, IP string // the requester
+	Target  string
+	First   time.Time // earliest request seen, UTC
 }

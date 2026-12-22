@@ -111,6 +111,7 @@ func BuildGraph(inv Inventory) Graph {
 	// (contestedNamer), so no claimant is credited with it.
 	barred := suspectGateways(inv)
 	poisoners := poisonerSet(inv.SuspectedNamePoisoning)
+	sweeper := sweeperMatcher(inv.SuspectedARPSweeps)
 	mayName := contestedNamer(inv.Conflicts)
 	owned := func(h model.Host) []string {
 		var out []string
@@ -178,6 +179,9 @@ func BuildGraph(inv Inventory) Graph {
 		}
 		if poisoners[[2]string{h.MAC, h.IP}] {
 			suspect = append(suspect, "name-poisoning")
+		}
+		if sweeper(h) {
+			suspect = append(suspect, "arp-sweep")
 		}
 		set("suspect", strings.Join(suspect, ","))
 

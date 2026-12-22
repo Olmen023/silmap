@@ -163,6 +163,13 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 			if err := c.store.AddWantedIP(e.WantedIP); err != nil {
 				return err
 			}
+			// Who asked, and when first: what tells a sweep from the ordinary
+			// neighbour look-ups. ARP only: NDP solicitations also set WantedIP.
+			if e.Protocol == model.ProtoARP {
+				if err := c.store.AddARPRequest(e.SrcMAC, e.SrcIP, e.WantedIP, e.Timestamp); err != nil {
+					return err
+				}
+			}
 		}
 		id, err := c.store.UpsertHost(e.SrcIP, e.SrcMAC, e.Iface, e.Timestamp)
 		if errors.Is(err, store.ErrHostsFull) {

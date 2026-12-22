@@ -67,6 +67,7 @@ func TestSQLiteBatchReadsSeeWrites(t *testing.T) {
 		noErr(t, s.AddHostname(id, fmt.Sprintf("pc%02d", i)))
 		noErr(t, s.AddNetFact("dns", ip))
 		noErr(t, s.AddWantedIP(ip))
+		noErr(t, s.AddARPRequest("02:00:00:00:00:01", "10.0.0.1", ip, time.Unix(1, 0)))
 		if s.tx == nil {
 			t.Fatalf("step %d: no batch open after the writes; want them batched", i)
 		}
@@ -94,6 +95,10 @@ func TestSQLiteBatchReadsSeeWrites(t *testing.T) {
 		}
 		if got := len(s.WantedIPs()); got != i+1 {
 			t.Errorf("step %d: WantedIPs() has %d IPs, want %d", i, got, i+1)
+		}
+		noErr(t, s.AddARPRequest("02:00:00:00:00:02", "10.0.0.2", ip, time.Unix(1, 0)))
+		if got := len(s.ARPRequests()); got != 2*(i+1) {
+			t.Errorf("step %d: ARPRequests() has %d pairs, want %d", i, got, 2*(i+1))
 		}
 	}
 	// A write after the reads lands in a new batch and updates the host in place.

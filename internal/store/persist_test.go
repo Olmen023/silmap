@@ -2,6 +2,7 @@ package store
 
 import (
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -91,5 +92,70 @@ func TestSQLiteCapsPerHostWrites(t *testing.T) {
 		if n != maxPerHost {
 			t.Errorf("%s stored %d rows for the host, want the cap of %d", tbl, n, maxPerHost)
 		}
+	}
+}
+
+// TestSQLiteARPRequestsAcrossReopen: a later session of the engagement keeps
+// the pairs, lowers a known pair's time (never raises it), and counts the cap
+// from the rows already in the file.
+func TestSQLiteARPRequestsAcrossReopen(t *testing.T) {
+	lowerCap(t, &arpRequestCap, 2)
+	path := filepath.Join(t.TempDir(), "arp.db")
+	s, err := OpenSQLite(path)
+	noErr(t, err)
+	const mac, ip = "02:00:00:00:00:07", "10.0.0.7"
+	noErr(t, s.AddARPRequest(mac, ip, "10.0.0.1", time.Unix(100, 0)))
+	noErr(t, s.AddARPRequest(mac, ip, "10.0.0.2", time.Unix(100, 0)))
+	noErr(t, s.Close())
+
+	s, err = OpenSQLite(path)
+	noErr(t, err)
+	defer s.Close()
+	noErr(t, s.AddARPRequest(mac, ip, "10.0.0.1", time.Unix(200, 0))) // later
+	noErr(t, s.AddARPRequest(mac, ip, "10.0.0.2", time.Unix(50, 0)))  // earlier
+	noErr(t, s.AddARPRequest(mac, ip, "10.0.0.3", time.Unix(1, 0)))   // over the cap
+	want := []ARPRequest{
+		{MAC: mac, IP: ip, Target: "10.0.0.1", First: time.Unix(100, 0).UTC()},
+		{MAC: mac, IP: ip, Target: "10.0.0.2", First: time.Unix(50, 0).UTC()},
+	}
+	if got := s.ARPRequests(); !reflect.DeepEqual(got, want) {
+		t.Errorf("ARPRequests = %+v, want %+v", got, want)
+	}
+	if n := s.Truncated()[truncARPRequests]; n != 1 {
+		t.Errorf("Truncated[%s] = %d, want 1", truncARPRequests, n)
+	}
+}
+
+// TestSQLiteOldDatabaseGainsARPRequests: a database written before the
+// arp_requests table existed opens and records pairs. Nobody knows who asked
+// for its earlier wanted IPv4 addresses, and that is on record too (a pair with
+// no requester, once), so a later sweep cannot pass for their only requester.
+// An IPv6 one comes from NDP and never has a pair.
+func TestSQLiteOldDatabaseGainsARPRequests(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	s, err := OpenSQLite(path)
+	noErr(t, err)
+	noErr(t, s.AddWantedIP("10.0.0.9"))
+	noErr(t, s.AddWantedIP("2001:db8::9"))
+	brExec(t, s, `DROP TABLE IF EXISTS arp_requests`)
+	noErr(t, s.Close())
+
+	for run := 0; run < 2; run++ { // the second opening adds nothing
+		s, err = OpenSQLite(path)
+		noErr(t, err)
+		noErr(t, s.AddWantedIP("10.0.0.8"))
+		noErr(t, s.AddARPRequest("02:00:00:00:00:07", "10.0.0.7", "10.0.0.8", time.Unix(1, 0)))
+		noErr(t, s.AddARPRequest("02:00:00:00:00:07", "10.0.0.7", "10.0.0.9", time.Unix(1, 0)))
+		got := s.ARPRequests()
+		if len(got) != 3 || got[0].MAC != "" || got[0].IP != "" || got[0].Target != "10.0.0.9" || s.narp != 3 {
+			t.Errorf("run %d: ARPRequests = %+v (narp %d), want 10.0.0.9 with no requester and the two pairs", run, got, s.narp)
+		}
+		if run == 0 {
+			noErr(t, s.Close())
+		}
+	}
+	defer s.Close()
+	if wi := s.WantedIPs(); len(wi) != 3 {
+		t.Errorf("WantedIPs = %v, want the earlier data kept", wi)
 	}
 }

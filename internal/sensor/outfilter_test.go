@@ -134,6 +134,42 @@ func TestFilterReportWantedIPsAndConflicts(t *testing.T) {
 	}
 }
 
+// TestFilterReportARPRequests: a pair is kept only when its target and, if it
+// has one, its requester IP are in scope; a removed pair counts once.
+func TestFilterReportARPRequests(t *testing.T) {
+	r := loadTestROE(t)
+	in := ReportData{ARPRequests: []store.ARPRequest{
+		{MAC: "02:00:00:00:00:01", IP: "10.0.0.5", Target: "10.0.0.6"},
+		{MAC: "02:00:00:00:00:02", IP: "", Target: "10.0.0.6"},
+		{MAC: "02:00:00:00:00:03", IP: "192.168.9.9", Target: "10.0.0.6"},
+		{MAC: "02:00:00:00:00:04", IP: "10.0.0.5", Target: "192.168.9.9"},
+		{MAC: "02:00:00:00:00:05", IP: "192.168.9.9", Target: "172.16.5.5"},
+		{MAC: "02:00:00:00:00:06", IP: "10.0.0.5", Target: ""},
+		{MAC: "02:00:00:00:00:07", IP: "junk", Target: "10.0.0.6"},
+	}}
+	out, removed := FilterReport(r, in)
+	// A requester that may not be shown leaves its in-scope target without one:
+	// somebody else did ask for it, which the sweep finding must know.
+	want := append([]store.ARPRequest(nil), in.ARPRequests[:2]...)
+	want = append(want, store.ARPRequest{Target: "10.0.0.6"}, store.ARPRequest{Target: "10.0.0.6"})
+	if !reflect.DeepEqual(out.ARPRequests, want) {
+		t.Errorf("ARP requests = %+v, want %+v", out.ARPRequests, want)
+	}
+	if removed["arp-request"] != 5 {
+		t.Errorf("removed = %v, want arp-request 5", removed)
+	}
+
+	// A host the filter drops whole must not come back as a requester.
+	in = ReportData{
+		Hosts:       []model.Host{{MAC: "02:00:00:00:00:01", IP: "10.0.0.5", IPs: []string{"10.0.0.5", "192.168.9.9"}}},
+		ARPRequests: []store.ARPRequest{{MAC: "02:00:00:00:00:01", IP: "10.0.0.5", Target: "10.0.0.6"}},
+	}
+	out, _ = FilterReport(r, in)
+	if want := []store.ARPRequest{{Target: "10.0.0.6"}}; len(out.Hosts) != 0 || !reflect.DeepEqual(out.ARPRequests, want) {
+		t.Errorf("dropped host: hosts %+v, requests %+v, want none and %+v", out.Hosts, out.ARPRequests, want)
+	}
+}
+
 // TestFilterReportWantedNames: out-of-scope queriers leave the list; a name
 // whose queriers were all out of scope goes (its events would not have been
 // kept); a name that is, or holds, an out-of-scope address is dropped or
@@ -215,6 +251,9 @@ func TestFilterReportCleanDataUntouched(t *testing.T) {
 		WantedIPs: []string{"10.0.0.77"},
 		Facts:     []store.NetFact{{Kind: "gateway", Value: "10.0.0.1"}, {Kind: "route", Value: "10.0.0.0/24"}, {Kind: "vlan", Value: "5"}},
 		Conflicts: []store.IPConflict{{IP: "10.0.0.9", MACs: []string{"a", "b"}}},
+		ARPRequests: []store.ARPRequest{
+			{MAC: "02:00:00:00:00:01", IP: "10.0.0.5", Target: "10.0.0.6"},
+		},
 	}
 	out, removed := FilterReport(r, in)
 	if len(removed) != 0 {

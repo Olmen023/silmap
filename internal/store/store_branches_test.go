@@ -58,6 +58,16 @@ func TestSQLiteReadSkipsUnscannableRows(t *testing.T) {
 				t.Errorf("WantedIPs = %v, want only the readable [10.0.0.1]", got)
 			}
 		}},
+		// An unreadable first_seen is skipped too: a zero time would distort the
+		// request rate.
+		{"ARP requests", func(t *testing.T, db *SQLite) {
+			brExec(t, db, `DROP TABLE arp_requests`, `CREATE TABLE arp_requests(mac TEXT, ip TEXT, target TEXT, first_seen TEXT)`,
+				`INSERT INTO arp_requests VALUES('a','10.0.0.1','10.0.0.2','`+ts+`'),(NULL,'10.0.0.1','10.0.0.3','`+ts+`'),('b','10.0.0.1','10.0.0.4','junk')`)
+		}, func(t *testing.T, db *SQLite) {
+			if got := db.ARPRequests(); len(got) != 1 || got[0].Target != "10.0.0.2" {
+				t.Errorf("ARPRequests = %+v, want only the readable 10.0.0.2", got)
+			}
+		}},
 		{"net facts", func(t *testing.T, db *SQLite) {
 			brExec(t, db, `DROP TABLE net_facts`, `CREATE TABLE net_facts(kind TEXT, value TEXT)`,
 				`INSERT INTO net_facts VALUES('dns','10.0.0.2'),('dns',NULL)`)
@@ -226,6 +236,9 @@ func TestSQLiteMissingTableFailsWrite(t *testing.T) {
 		{"OS guess", "os_guesses", nil, func(db *SQLite) error { return db.AddOSGuess(1, "Windows", 0.9, "dhcp") }},
 		{"wanted name", "wanted_names", nil, func(db *SQLite) error { return db.AddWantedName("10.0.0.7", "WPAD") }},
 		{"wanted IP", "wanted_ips", nil, func(db *SQLite) error { return db.AddWantedIP("10.0.0.9") }},
+		{"ARP request", "arp_requests", nil, func(db *SQLite) error {
+			return db.AddARPRequest("02:00:00:00:00:01", "10.0.0.1", "10.0.0.2", ctBase)
+		}},
 		{"net fact", "net_facts", nil, func(db *SQLite) error { return db.AddNetFact("dns", "10.0.0.2") }},
 		{"new host", "hosts", nil, func(db *SQLite) error {
 			_, err := db.UpsertHost("10.0.0.1", "aa:aa:aa:aa:aa:01", "eth0", ctBase)

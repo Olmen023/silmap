@@ -38,12 +38,13 @@ The JSON report is one indented object. Keys are in this order.
 | `routes` | array of CIDR strings advertised by RIP/RIPng | Omitted when empty |
 | `ipv6_prefixes` | array of CIDR strings advertised by NDP Router Advertisements | Omitted when empty |
 | `queried_unseen` | array of `{ "name": string, "queriers": [string], "high_value": string, "answered_by": [string] }` (`queriers`, `high_value` and `answered_by` omitted when empty): names looked up but never announced. `answered_by` lists the [name-poisoning suspects](#name-poisoner) holding the name as a hostname (their IP, or MAC when they have none): such a host does not make the name known | Omitted when empty |
-| `silent_hosts` | array of IP strings (ARP-requested, never seen) | Omitted when empty |
+| `silent_hosts` | array of IP strings (ARP-requested, never seen), without those only an [ARP sweep](#arp-sweep) asked for | Omitted when empty |
 | `conflicts` | array of [conflict](#conflict) | Omitted when empty |
 | `weak_routing_auth` | array of `{ "ip": string, "service": string }`, e.g. service `ospf-area-0.0.0.0/auth-none` | Omitted when empty |
 | `dtp_negotiable` | array of `{ "mac": string, "ip": string, "service": string }` (`ip` omitted when empty) | Omitted when empty |
 | `suspected_arp_spoofing` | array of [ARP suspect](#arp-suspect) (a heuristic with known false positives, not a verdict) | Omitted when empty |
 | `suspected_name_poisoning` | array of [name poisoner](#name-poisoner) (a heuristic with a known false positive, not a verdict) | Omitted when empty |
+| `suspected_arp_sweeps` | array of [ARP sweep](#arp-sweep) (a heuristic with known false positives, not a verdict) | Omitted when empty |
 | `truncated` | object: cap name to integer count of dropped elements | Omitted when nothing was dropped |
 | `out_of_scope_removed` | object: field name to integer count of ROE removals (numbers only) | Omitted when nothing was removed |
 
@@ -115,7 +116,8 @@ into one host. A host that is also an ARP-spoofing suspect
 (`suspected_arp_spoofing`, which needs two or more addresses by definition) is
 exempt from that rule, so Responder combined with ARP spoofing is still
 reported; the graph node then carries `suspect` = `arp-spoofing,name-poisoning`
-(a comma-joined list of fixed words: `arp-spoofing`, `name-poisoning`).
+(a comma-joined list of fixed words: `arp-spoofing`, `name-poisoning`,
+`arp-sweep`).
 
 Visibility: a poisoner's LLMNR and NBT-NS answers are unicast to the querier, so
 a passive sensor on an ordinary switch port sees them only with a SPAN/mirror
@@ -127,6 +129,32 @@ suspect therefore does not prove there is no poisoning.
 | `mac` | string | |
 | `ip` | string | The host's primary address; omitted when empty |
 | `names` | array of strings | The hostnames that counted (one per distinct name), sorted |
+
+### ARP sweep
+
+One requester (MAC and IP) that ARP-requested at least `-arp-sweep-ips`
+different addresses (default 32) within `-arp-sweep-window` (default 10s): what
+a network scan looks like. A gateway after a restart, or one that somebody
+scans through, and a monitoring server can look the same, so this is a suspect,
+never a verdict. Each address counts once, at its first request. A scan slower
+than the threshold is not reported, and neither is a repeat of a scan whose
+addresses the same host had already asked for slowly.
+
+| Key | Type | Notes |
+|---|---|---|
+| `mac` | string | |
+| `ip` | string | The address the requests came from; omitted when empty |
+| `targets` | number | Different addresses asked for in the burst. Requests outside it are not counted; several bursts are pooled |
+| `bursts` | number | How many separate bursts were pooled |
+| `first_seen`, `last_seen` | string, RFC 3339 | First and last request counted. With several bursts they can be hours apart |
+| `first_target`, `last_target` | string | Lowest and highest address asked for |
+| `only_requested_by_sweep` | array of IP strings | Addresses never seen that nothing but sweeps asked for. They are left out of `silent_hosts`; omitted when empty |
+
+When `truncated` has `arp-requests`, some requests were not recorded: a later
+sweep may be missing here, and `silent_hosts` is left complete.
+
+The requester is whatever the ARP frame says, and anyone on the segment can
+forge it. See the limits in the README before acting on this finding.
 
 ### truncated and out_of_scope_removed
 

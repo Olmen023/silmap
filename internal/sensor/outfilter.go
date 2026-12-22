@@ -19,6 +19,8 @@ type ReportData struct {
 	WantedIPs []string
 	Facts     []store.NetFact
 	Conflicts []store.IPConflict
+	// ARPRequests is who ARP-requested whom, and when first.
+	ARPRequests []store.ARPRequest
 	// LegacyHostIPs marks hosts read from a database written by a silmap that
 	// merged the data of an event whose address a full host refused (see
 	// store.LegacyHostIPs). Input only; not set in the filtered output.
@@ -46,6 +48,9 @@ type ReportData struct {
 //	              querier out of scope: its events would not have been kept)
 //	querier       an out-of-scope host removed from a wanted name's queriers
 //	wanted-ip     an out-of-scope ARP who-has target
+//	arp-request   an ARP (requester, target) pair, once per pair: dropped for
+//	              its out-of-scope target, or left without its requester, whose
+//	              IP is out of scope or whose host was dropped
 //	gateway, dns, dhcp-server, route, mgmt-ip, vtp-updater
 //	              an address or prefix of a network fact taken out (a mgmt-ip
 //	              fact is dropped whole, as its event is at ingest)
@@ -83,15 +88,19 @@ type ReportData struct {
 // target from an out-of-scope sender, a text fact, and the VRRP-derived
 // Expected/Sequential marks of a conflict stay when they hold no out-of-scope
 // address. Closing that needs a sender per fact (a schema change, pending the
-// owner's decision). A fact kind this version does not know goes through the
-// text scrub.
+// owner's decision). An ARP request pair does keep its requester, so both its
+// addresses are checked, and its interface through the requester's host. A fact kind this version does not
+// know goes through the text scrub.
 func FilterReport(r *roe.ROE, in ReportData) (ReportData, map[string]uint64) {
 	s := &Sensor{roe: r, legacyHostIPs: in.LegacyHostIPs}
 	var out ReportData
 
+	dropped := map[string]bool{} // MACs of the hosts dropped whole
 	for _, h := range in.Hosts {
 		if h, ok := s.filterHost(h); ok {
 			out.Hosts = append(out.Hosts, h)
+		} else if h.MAC != "" {
+			dropped[h.MAC] = true
 		}
 	}
 
@@ -101,6 +110,21 @@ func FilterReport(r *roe.ROE, in ReportData) (ReportData, map[string]uint64) {
 		} else {
 			s.countRemoved("wanted-ip", 1)
 		}
+	}
+
+	for _, a := range in.ARPRequests {
+		if s.scoped(a.Target) == "" {
+			s.countRemoved("arp-request", 1)
+			continue
+		}
+		// A requester known by MAC only is judged by its target. One that may
+		// not be shown is taken out, but that somebody asked stays: otherwise
+		// a sweep could pass for the only requester of the target.
+		if a.IP != "" && s.scoped(a.IP) == "" || dropped[a.MAC] {
+			s.countRemoved("arp-request", 1)
+			a.MAC, a.IP = "", ""
+		}
+		out.ARPRequests = append(out.ARPRequests, a)
 	}
 
 	if in.Queriers != nil {

@@ -116,7 +116,7 @@ func TestRunSourceOutsideScope(t *testing.T) {
 // TestEmitOutOfScopeCounts: only non-zero removal counts reach the report.
 func TestEmitOutOfScopeCounts(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "o.json")
-	err := emit(options{format: "json", outFile: out}, report.Meta{Tool: "t"}, nil, nil, nil, nil, nil, nil,
+	err := emit(options{format: "json", outFile: out}, report.Meta{Tool: "t"}, nil, nil, nil, nil, nil, nil, nil,
 		map[string]uint64{"src_out_of_scope": 4, "iface_not_allowed": 0})
 	if err != nil {
 		t.Fatal(err)
@@ -141,11 +141,11 @@ func TestEmitOutOfScopeCounts(t *testing.T) {
 func TestEmitOutputPathErrors(t *testing.T) {
 	meta := report.Meta{Tool: "t"}
 	dir := t.TempDir()
-	if err := emit(options{format: "json", outFile: dir}, meta, nil, nil, nil, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "is a directory") {
+	if err := emit(options{format: "json", outFile: dir}, meta, nil, nil, nil, nil, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "is a directory") {
 		t.Errorf("directory as -o: err = %v, want \"is a directory\"", err)
 	}
 	missing := filepath.Join(dir, "no", "such", "o.json")
-	if err := emit(options{format: "json", outFile: missing}, meta, nil, nil, nil, nil, nil, nil, nil); err == nil {
+	if err := emit(options{format: "json", outFile: missing}, meta, nil, nil, nil, nil, nil, nil, nil, nil); err == nil {
 		t.Error("missing parent directory should fail")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "no")); err == nil {

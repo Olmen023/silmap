@@ -289,6 +289,10 @@ func Summary(w io.Writer, inv Inventory) {
 		fmt.Fprintf(w, "  Name poisoning suspect: %s (%s)\n", namePoisonerNote(p, listValue), namePoisonerCaveat)
 	}
 
+	for _, s := range inv.SuspectedARPSweeps {
+		fmt.Fprintf(w, "  ARP sweep suspect: %s (%s)\n", arpSweepNote(s, inv.Truncated[arpRequestsCap] > 0, listValue), arpSweepCaveat)
+	}
+
 	// Names hosts queried for but that we never saw announce: hosts the
 	// environment expects to exist — candidate targets. When we know which
 	// host asked, it is a concrete LLMNR/NBT-NS poisoning (Responder) target.
@@ -341,6 +345,9 @@ func Render(w io.Writer, format string, inv Inventory, hosts []model.Host, summa
 			}
 			for _, p := range inv.SuspectedNamePoisoning {
 				fmt.Fprintf(w, "WARNING: Name poisoning suspect: %s (%s)\n", namePoisonerNote(p, listValue), namePoisonerCaveat)
+			}
+			for _, s := range inv.SuspectedARPSweeps {
+				fmt.Fprintf(w, "WARNING: ARP sweep suspect: %s (%s)\n", arpSweepNote(s, inv.Truncated[arpRequestsCap] > 0, listValue), arpSweepCaveat)
 			}
 			// A full cap hides whatever came after it (a real gateway behind
 			// a flood of forged ones), so say so without -summary too.
@@ -737,6 +744,9 @@ func findingsLine(inv Inventory) string {
 	if n := len(inv.SuspectedNamePoisoning); n > 0 {
 		parts = append(parts, plural(n, "name-poisoning suspect"))
 	}
+	if n := len(inv.SuspectedARPSweeps); n > 0 {
+		parts = append(parts, plural(n, "ARP-sweep suspect"))
+	}
 	if n := len(inv.SilentHosts); n > 0 {
 		parts = append(parts, plural(n, "silent host"))
 	}
@@ -987,6 +997,9 @@ func priorityTargets(inv Inventory) []string {
 	// whatever else it is; the caveat travels with the reason.
 	for _, p := range inv.SuspectedNamePoisoning {
 		addHost(p.IP, p.MAC, "name-poisoning suspect (a server with several aliases looks the same)")
+	}
+	for _, s := range inv.SuspectedARPSweeps {
+		addHost(s.IP, s.MAC, "ARP-sweep suspect (a gateway or monitoring server looks the same)")
 	}
 
 	// One annotateIPs call over the IP entries: its index and suspectGateways
@@ -1335,6 +1348,9 @@ type Inventory struct {
 	// count as announced, so those names stay in QueriedUnseen. A heuristic
 	// with a known false positive (a server with several aliases), not a verdict.
 	SuspectedNamePoisoning []NamePoisoner `json:"suspected_name_poisoning,omitempty"`
+	// SuspectedARPSweeps lists the requesters that ARP-requested many addresses
+	// in a short time (see ApplyARPSweeps). A heuristic, not a verdict.
+	SuspectedARPSweeps []ARPSweep `json:"suspected_arp_sweeps,omitempty"`
 	// Truncated counts, per store cap ("facts:gateway", "host-names", …), the
 	// new elements dropped because the cap was full (store.Store.Truncated):
 	// the oldest values were kept, so the inventory may miss later ones (a
@@ -1692,6 +1708,14 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("## Suspected name poisoning (LLMNR/NBT-NS/mDNS)\n\n")
 		for _, sp := range inv.SuspectedNamePoisoning {
 			p("- %s (%s)\n", namePoisonerNote(sp, mdCode), mdText(namePoisonerCaveat))
+		}
+		p("\n")
+	}
+
+	if len(inv.SuspectedARPSweeps) > 0 {
+		p("## Suspected ARP sweep (scanning)\n\n")
+		for _, s := range inv.SuspectedARPSweeps {
+			p("- %s (%s)\n", arpSweepNote(s, inv.Truncated[arpRequestsCap] > 0, mdCode), mdText(arpSweepCaveat))
 		}
 		p("\n")
 	}

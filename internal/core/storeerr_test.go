@@ -75,6 +75,13 @@ func (f *faultStore) AddWantedIP(ip string) error {
 	return f.Memory.AddWantedIP(ip)
 }
 
+func (f *faultStore) AddARPRequest(mac, ip, target string, t time.Time) error {
+	if err := f.hit("AddARPRequest"); err != nil {
+		return err
+	}
+	return f.Memory.AddARPRequest(mac, ip, target, t)
+}
+
 func (f *faultStore) AddSource(id int64, proto string) error {
 	if err := f.hit("AddSource"); err != nil {
 		return err
@@ -130,7 +137,8 @@ func (f *faultStore) SetVendor(id int64, vendor string) error {
 // ipv6-prefix), the wanted name and IP, the host writes (source, hostname,
 // service, device, domain), the four OS-guess sources (OS hint, TTL, mDNS
 // service, device model) and the three vendor labels (FHRP virtual MAC, OUI,
-// locally administered MAC), the last two on their own events.
+// locally administered MAC), the last two on their own ARP events, the first
+// of which also makes a request (wanted IP and ARP request).
 func sweepEvents() []model.Event {
 	ts := time.Unix(1700000000, 0)
 	return []model.Event{
@@ -161,19 +169,19 @@ func sweepEvents() []model.Event {
 			Device:     "iPhone1,1",
 			Domain:     "LAB",
 		},
-		{Protocol: model.ProtoARP, Timestamp: ts, SrcIP: "192.0.2.11", SrcMAC: "00:0c:29:00:00:01"}, // SetVendor (OUI)
-		{Protocol: model.ProtoARP, Timestamp: ts, SrcIP: "192.0.2.12", SrcMAC: "02:00:00:00:00:01"}, // SetVendor (locally administered)
+		{Protocol: model.ProtoARP, Timestamp: ts, SrcIP: "192.0.2.11", SrcMAC: "00:0c:29:00:00:01", WantedIP: "192.0.2.78"}, // SetVendor (OUI), AddARPRequest
+		{Protocol: model.ProtoARP, Timestamp: ts, SrcIP: "192.0.2.12", SrcMAC: "02:00:00:00:00:01"},                         // SetVendor (locally administered)
 	}
 }
 
 // minSweepCalls is how many store calls the events above must provoke at
 // least: 25 on the first (one observation, eleven facts, two wanted, one
 // upsert, source, hostname, service, four OS guesses, device, domain and
-// vendor) and 4 on each of the other two (observation, upsert, source,
-// vendor). If a call site is added to Consume without extending sweepEvents,
-// or an event stops reaching one, the sweep would silently shrink: this guard
-// fails first.
-const minSweepCalls = 25 + 4 + 4
+// vendor), 6 on the second (observation, wanted IP, ARP request, upsert,
+// source, vendor) and 4 on the third (the same without the request). If a call
+// site is added to Consume without extending sweepEvents, or an event stops
+// reaching one, the sweep would silently shrink: this guard fails first.
+const minSweepCalls = 25 + 6 + 4
 
 func runSweep(fs *faultStore) error {
 	evs := sweepEvents()
