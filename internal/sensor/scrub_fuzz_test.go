@@ -44,6 +44,7 @@ func FuzzScrubText(f *testing.F) {
 		"3232\u200c235777", "0xC0\U000e0100.0xA8.1.1", "9.9.168.192.in-addr\u3164.arpa",
 		"10.0.0\u206a.58.8\u200d\u200d.8.8 aa:bb 10.0.0.\ufe00\u115f50",
 		"\U0001F468\u200d\U0001F469 \u0645\u06cc\u200c\u062e 1\u200d0.0.0.5",
+		"ip-192-168-5-9.ec2.internal IP-10-0-0-5 ip-1-2-3-192.168.5.9", // cloud names
 	} {
 		f.Add(s)
 	}

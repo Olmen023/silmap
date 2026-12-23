@@ -748,6 +748,8 @@ const maxIPText = 45
 // address inside it ("mgmt:1.2.3.4", "1.2.3.4:80", "host.2001:db8::1").
 func (s *Sensor) scrubText(txt string) string {
 	out := func(ip net.IP) bool { return ip == nil || !s.roe.InScope(ip) }
+	// Cloud default host names first, while the digits after them are whole.
+	txt = scrubCloudNames(txt, out)
 	// Out-of-scope reverse-lookup names first, so a run of address characters
 	// before one cannot take part of it and leave the rest for a later pass.
 	// (A run can still eat into a kept in-scope one: that over-redacts.)
@@ -779,6 +781,86 @@ func (s *Sensor) scrubText(txt string) string {
 		}
 		return scrubInside(m, out)
 	})
+}
+
+// scrubCloudNames redacts the out-of-scope addresses written as a cloud default
+// host name, "ip-192-168-5-9": "ip-" in any case, not after a letter, digit or
+// hyphen, then four decimal octets without leading zeros joined by hyphens, not
+// before a letter, a digit or "-" and a digit. It is this narrow so that other
+// names with numbers ("sw-10-20-30-40", "vip-1-2-3-4") stay. When the last octet
+// also starts an address ("ip-1-2-3-192.168.5.9"), that one goes with it if it
+// is out of scope, instead of being left without its first part.
+func scrubCloudNames(txt string, out func(net.IP) bool) string {
+	var b strings.Builder
+	done := 0
+	for i := 0; ; i++ {
+		h := strings.IndexByte(txt[i:], '-')
+		if h < 0 {
+			break
+		}
+		i += h
+		// |0x20 lowers an ASCII letter; no other byte becomes 'i' or 'p'.
+		if i < 2 || txt[i-2]|0x20 != 'i' || txt[i-1]|0x20 != 'p' {
+			continue
+		}
+		start := i - 2
+		if r, _ := utf8.DecodeLastRuneInString(txt[:start]); r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			continue
+		}
+		ip, last, end := dashedQuad(txt, i+1)
+		if ip == nil || !out(ip) {
+			continue
+		}
+		run := end
+		for run < len(txt) && strings.IndexByte("0123456789abcdefABCDEF.:", txt[run]) >= 0 {
+			run++
+		}
+		if a := net.ParseIP(strings.TrimRight(txt[last:run], ".")); a != nil && out(a) {
+			end = last + len(strings.TrimRight(txt[last:run], "."))
+		}
+		b.WriteString(txt[done:start])
+		b.WriteString(outOfScope)
+		done, i = end, end-1
+	}
+	if done == 0 {
+		return txt
+	}
+	b.WriteString(txt[done:])
+	return b.String()
+}
+
+// dashedQuad reads four hyphen-joined octets at txt[i:], as scrubCloudNames
+// wants them. It returns the address (nil when they are not so written), where
+// the last octet starts and where it ends.
+func dashedQuad(txt string, i int) (ip net.IP, last, end int) {
+	var oct [4]byte
+	for k := range oct {
+		if k > 0 {
+			if i >= len(txt) || txt[i] != '-' {
+				return nil, 0, 0
+			}
+			i++
+		}
+		j := i
+		for j < len(txt) && txt[j] >= '0' && txt[j] <= '9' {
+			j++
+		}
+		n, err := strconv.ParseUint(txt[i:j], 10, 8)
+		if err != nil || j-i > 1 && txt[i] == '0' {
+			return nil, 0, 0
+		}
+		oct[k], last, i = byte(n), i, j
+	}
+	r, size := utf8.DecodeRuneInString(txt[i:])
+	if r == '-' {
+		r, _ = utf8.DecodeRuneInString(txt[i+size:])
+		if unicode.IsDigit(r) {
+			return nil, 0, 0
+		}
+	} else if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		return nil, 0, 0
+	}
+	return net.IPv4(oct[0], oct[1], oct[2], oct[3]), last, i
 }
 
 // scrubInside replaces the out-of-scope addresses written inside m, a run of

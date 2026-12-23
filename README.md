@@ -101,6 +101,15 @@ the crashing inputs it has found kept as regression seeds.
   keeps no sender or interface for a fact, a wanted name or IP or a conflict,
   so those are judged by their content only, and a host's interface is the
   first one its MAC was seen on.
+- What the scope filter hides in names and texts: out-of-scope IPv4 and IPv6
+  addresses written as such (non-ASCII decimal digits and zero-padded octets
+  included), reverse-lookup names, dotted forms with a hexadecimal part,
+  host, query and domain names that are wholly a number a resolver reads as an
+  address (`3232235777`), and cloud default host names (`ip-192-168-5-9`,
+  where the domain after it is kept). It does not hide addresses encoded any
+  other way (`sw-192-168-5-9`, `192-168-5-9`, `ip_192_168_5_9`,
+  `ip-c0a80509`, `ec2-192-168-5-9`), nor names that identify a machine
+  without an address.
 - Primary address: a host seen at both IPv4 and IPv6 addresses is listed by
   its first IPv4 address; its IPv6 addresses (link-local `fe80::` and global)
   follow as secondary addresses (`ips` in JSON and graph outputs), whichever
@@ -593,7 +602,9 @@ The ROE (`configs/roe.example.json` is a starting point) is strict JSON: an
 unknown key is an error, so a typo can never widen the scope silently. Keys
 must also be written exactly as documented (letter case included) and appear
 once: `"INTERFACES"` or a repeated `"in_scope_cidrs"` is rejected, so the
-file is always read the way a person reads it.
+file is always read the way a person reads it. One UTF-8 byte order mark at
+the start of the file (Windows PowerShell 5.1 writes it) is skipped; any other
+encoding, UTF-16 included, is rejected.
 
 | Field | Meaning |
 |---|---|
@@ -617,6 +628,26 @@ the `meta` object of the JSON report and of the JSON graph, a `<graph>`
 attribute in GraphML, and the header line of the Markdown report ("IPv6
 link-local in scope: yes/no"). The text and CSV formats have no metadata and
 are unchanged.
+
+### Stopping a capture and dropped SSH sessions
+
+A live capture ends at the ROE deadline, or earlier on Ctrl-C (SIGINT),
+SIGTERM or SIGHUP, which is what a dropped SSH session sends. All of them end
+it the same way: the active sweep stops, the audit log gets `session_stop` and
+the report is written.
+
+After a hangup the terminal is usually gone, so give `-o <file>`: a report
+printed to stdout is then lost and silmap exits with a non-zero status. The
+file at `-o` is either the whole report or is not written (a temporary file is
+renamed into place; a device, a FIFO or `/dev/stdout` is written directly).
+Messages on stderr that can no longer be written are dropped and do not stop
+the report.
+
+To keep capturing after the session drops, start silmap under `nohup` (or in
+`tmux`/`screen`): when SIGHUP is already ignored at start, silmap leaves it
+ignored. Under `nohup`, send stderr to a file and not through a pipe: if the
+program reading the pipe dies with the session, the next message kills silmap
+(SIGPIPE, as for any command) before the report is written.
 
 ## Example output
 

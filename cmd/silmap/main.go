@@ -310,7 +310,7 @@ func run(o options) (err error) {
 	parsers := sweepParsers(o, protocols.Default(r.IPv6LinkLocal))
 	s := sensor.New(r, src, audit, parsers...)
 
-	ctx, stop := notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := notifyContext(context.Background(), captureSignals(signal.Ignored(syscall.SIGHUP))...)
 	defer stop()
 	// Bind the ROE capture deadline here so it applies to the active sweep too,
 	// not only to the passive capture loop: the sweep transmits, so it must not
@@ -479,9 +479,62 @@ func mergeRemoved(a, b map[string]uint64) map[string]uint64 {
 	return out
 }
 
-// notifyContext is how run watches for Ctrl-C; tests replace it to interrupt a
-// run without sending a signal.
-var notifyContext = signal.NotifyContext
+// captureSignals lists the signals that end a capture. SIGHUP is what a dropped
+// SSH session sends; a process started with it ignored (nohup) keeps capturing,
+// so it is left alone.
+func captureSignals(hupIgnored bool) []os.Signal {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !hupIgnored {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	return sigs
+}
+
+// notifyContext is how run watches for those signals; tests replace it to
+// interrupt a run without sending one.
+var notifyContext = signalContext
+
+// signalContext is signal.NotifyContext with its own handling of SIGHUP. After a
+// hangup the terminal is gone, and Go ends a process that writes to a broken
+// pipe on stdout or stderr: that would lose the report just before it is
+// written. So SIGPIPE is taken over first, which makes such writes return an
+// error, and only then is the capture cancelled. Without a hangup SIGPIPE stays
+// as it was ("silmap ... | head" ends quietly). Notify is used rather than
+// Ignore because it is the behaviour os/signal documents; on Windows neither
+// signal is ever delivered.
+//
+// SIGHUP is never released, not even by stop: a hangup is often delivered twice
+// (by the kernel and by the shell), and may also arrive after the capture has
+// already ended, while the report is being written.
+func signalContext(parent context.Context, sigs ...os.Signal) (context.Context, context.CancelFunc) {
+	var others []os.Signal
+	hangup := false
+	for _, s := range sigs {
+		if s == syscall.SIGHUP {
+			hangup = true
+		} else {
+			others = append(others, s)
+		}
+	}
+	parent, cancel := context.WithCancel(parent)
+	ctx, stop := signal.NotifyContext(parent, others...)
+	if hangup {
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP)
+		go func() {
+			<-hup
+			signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+			cancel()
+		}()
+	}
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// renderReport is the renderer emit uses; tests replace it to fail half way.
+var renderReport = report.Render
 
 // newSource is the source constructor run uses; tests replace it to run a live
 // session without opening an interface.
@@ -881,7 +934,7 @@ func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][
 	}
 	if o.outFile == "" {
 		ew := &errWriter{w: os.Stdout}
-		if err := report.Render(ew, o.format, inv, hosts, o.summary); err != nil {
+		if err := renderReport(ew, o.format, inv, hosts, o.summary); err != nil {
 			return err
 		}
 		return ew.err
@@ -908,7 +961,7 @@ func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][
 			f = os.NewFile(uintptr(fd), o.outFile)
 		}
 		ew := &errWriter{w: f}
-		err = report.Render(ew, o.format, inv, hosts, o.summary)
+		err = renderReport(ew, o.format, inv, hosts, o.summary)
 		if err == nil {
 			err = ew.err
 		}
@@ -929,7 +982,7 @@ func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][
 	tmp := f.Name()
 	bw := bufio.NewWriter(f)
 	ew := &errWriter{w: bw}
-	err = report.Render(ew, o.format, inv, hosts, o.summary)
+	err = renderReport(ew, o.format, inv, hosts, o.summary)
 	if err == nil {
 		err = ew.err
 	}
