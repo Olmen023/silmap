@@ -61,6 +61,8 @@ func parityEvent(b []byte) model.Event {
 		// with trailing non-zero digits, so the stored precision is exercised.
 		Timestamp: base.Add(time.Duration(b[3])*time.Minute + time.Duration(b[7])*1_000_003),
 	}
+	// A high protocol byte makes a NetBIOS or Browser event a routed one.
+	e.Routed = b[0] >= 128 && (e.Protocol == model.ProtoNBTNS || e.Protocol == model.ProtoBrowser)
 	flags, v, more, w := b[4], int(b[5]), b[6], int(b[7])
 	pick := func(s []string) string { return s[v%len(s)] }
 	if flags&0x01 != 0 {
@@ -204,6 +206,12 @@ func FuzzBackendParity(f *testing.F) {
 	// Every infrastructure-fact kind, a management IP on its own, then a
 	// quiet-gap conflict on that IP (mgmt-ip alone must keep it contested).
 	f.Add([]byte{8, 0, 1, 0, 0x80, 0, 0x7f, 0x30, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 2, 60, 0, 0, 0, 0})
+
+	// Routed NetBIOS before and after its address is bound to another MAC,
+	// and a routed-only address later seen with a MAC (b[0] 134 and 135 are
+	// NBT-NS and Browser, routed).
+	f.Add([]byte{134, 1, 1, 0, 1, 0, 0, 0, 0, 1, 2, 5, 0, 0, 0, 0, 135, 1, 1, 90, 1, 1, 0, 0,
+		134, 2, 1, 9, 1, 2, 0, 0, 135, 3, 2, 9, 1, 3, 0, 0, 134, 3, 1, 1, 1, 3, 0, 0})
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		const rec, maxEvents = parityRecord, 64

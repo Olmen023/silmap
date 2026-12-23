@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"silmap/internal/fingerprint"
 	"silmap/internal/model"
 	"silmap/internal/store"
 )
@@ -35,8 +36,10 @@ type ARPSuspect struct {
 // heuristic: a host is suspect when its counted addresses (primary IP plus
 // IPs) hold at least one inventory gateway IP and at least one address that is
 // not a gateway. A MAC holding gateway IPs only (a VRRP virtual MAC with
-// several VIPs, a router listed twice in DHCP option 3) is not suspect. It
-// flags the host, never confirms an attack, and the report must not name the
+// several VIPs, a router listed twice in DHCP option 3) is not suspect. Nor is
+// an FHRP virtual MAC (fingerprint.FHRPVirtual: one standby group serving
+// several virtual addresses) while no other MAC claims any of its addresses;
+// as soon as one does, it is judged like any MAC. It flags the host, never confirms an attack, and the report must not name the
 // gateway after it (annotateIPs, BuildGraph).
 //
 // Which addresses count (countsAsEvidence): every IPv4 address, because ARP
@@ -49,7 +52,8 @@ type ARPSuspect struct {
 // them apart from the attack):
 //   - proxy ARP: a router answering ARP for hosts behind it;
 //   - a router or firewall with several addresses on one segment (secondary
-//     addresses; VRRP/HSRP/CARP running with the real MAC, not the virtual one);
+//     addresses; VRRP/HSRP/CARP running with the real MAC, not the virtual one;
+//     or a virtual MAC where another MAC also claims one of its addresses);
 //   - a separate IPv6 router (an RA gateway) that also has its own non-gateway
 //     IPv4 address;
 //   - an open question: Apple's Bonjour Sleep Proxy answers ARP for sleeping
@@ -59,7 +63,12 @@ type ARPSuspect struct {
 //   - a rogue RA is missed when no IPv4 gateway was observed (its IPv6 address
 //     is then not counted), and the gateway line may name it after the station;
 //   - an attacker whose only IPv4 address is the forged gateway one has no
-//     second counted address.
+//     second counted address;
+//   - an attacker using a virtual-format MAC whose addresses no other MAC
+//     claims (the real gateway silent for the whole capture) is not flagged;
+//   - routed NetBIOS (model.Event.Routed) adds no address to the frame's MAC
+//     when the source address is bound to none, so someone who forges the TTL
+//     of a unicast NetBIOS frame can keep their MAC out of that event.
 //
 // The ClaimedByOthers evidence separates the strong cases (another MAC owns
 // that address too) from the plain multi-address router.
@@ -109,6 +118,9 @@ func suspectARPSpoofing(hosts []model.Host, gateways []string, conflicts []store
 		s.GatewayIPs = sortIPs(s.GatewayIPs)
 		s.OtherIPs = sortIPs(s.OtherIPs)
 		s.ClaimedByOthers = sortIPs(s.ClaimedByOthers)
+		if _, virtual := fingerprint.FHRPVirtual(h.MAC); virtual && len(s.ClaimedByOthers) == 0 {
+			continue
+		}
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -159,7 +171,10 @@ func claimants(hosts []model.Host, conflicts []store.IPConflict) map[string]map[
 		}
 	}
 	for _, h := range hosts {
-		add(h.IP, h.MAC)
+		// A host without a MAC (seen only routed, say) is not "another MAC".
+		if h.MAC != "" {
+			add(h.IP, h.MAC)
+		}
 	}
 	return out
 }

@@ -66,7 +66,8 @@ the crashing inputs it has found kept as regression seeds.
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
   IP TTL and the Windows version in a Browser announcement; independent signals
-  that agree corroborate and raise confidence), and
+  that agree corroborate and raise confidence; text, Markdown and CSV never
+  print more than 99%, JSON and graph outputs keep the exact value), and
   NIC vendor from the MAC OUI (flags VMs, and flags a locally-administered /
   randomized MAC whose real vendor is deliberately hidden).
 - Device model intel: exact hardware model from mDNS device-info TXT records
@@ -74,11 +75,15 @@ the crashing inputs it has found kept as regression seeds.
 - Poisoning candidates: names hosts look up over LLMNR/NBT-NS (and specific
   `.local` hosts over mDNS) that never announce, each annotated with the hosts
   that asked — concrete Responder / spoofing targets, not just a list of
-  missing names.
+  missing names. A domain or workgroup that a host announced counts as known,
+  and so does a longer name without dots whose first 15 bytes are a known
+  15-byte hostname (NetBIOS cuts names there). Neither applies to WPAD or
+  ISATAP, nor on the word of a name-poisoning suspect. Known limit: an
+  attacker who announces a domain hides that name from the candidates.
 - Silent hosts: in-scope IPs the segment ARP-requests (who-has) that never
   announce themselves — silent or down hosts, and candidate targets, found
-  passively. Addresses that only a suspected ARP sweep asked for are listed
-  with the sweep instead.
+  passively. A DHCP server's address is not listed. Addresses that only a
+  suspected ARP sweep asked for are listed with the sweep instead.
 - Advertised routes: RIP (and, with IPv6 link-local scope, RIPng) responses
   reveal the prefixes a router advertises — the
   subnets reachable beyond this segment — useful context for planning; a
@@ -139,7 +144,22 @@ the crashing inputs it has found kept as regression seeds.
   `desirable` or `auto` (a host that answers gets a trunk to every VLAN), or
   that already trunk on the sensor's link, are
   counted in the findings line, listed in the summary and Markdown report and
-  ranked in the priority targets.
+  ranked in the priority targets. A router with several IPv4 addresses is
+  listed with the others too ("10.0.10.1 (also 10.0.20.1)"), since the weak
+  packet may have come from any of them.
+- Routed NetBIOS: an NBT-NS or Browser datagram sent unicast from another
+  subnet reaches the sensor with the router's MAC. When it looks routed
+  (unicast destination MAC and IPv4 address, TTL 1 to 16 below 64, 128 or 255)
+  and its source address is bound to no MAC, that MAC is left out, so the
+  remote host is listed by its IP and the router does not take its name or
+  look like a spoofer. If the address is already bound to a MAC, the event is
+  recorded as usual, so forwarding a neighbour's traffic still shows as an IP
+  conflict; a MAC left out earlier counts in it too. Known limits: whoever
+  forges the TTL of a unicast NetBIOS frame can keep their MAC out of that
+  event; other protocols routed unicast are not judged, and one that binds the
+  remote address to the router's MAC ends the exception for that address; a
+  host listed by IP alone is taken over only by a MAC first seen at that
+  address, so an already known MAC that claims it gives a second row.
 - Grouped targets summary (`-summary`): DCs, servers, network devices, phones,
   VMs, an OS breakdown,
   the segment infrastructure (gateways, DNS servers, the DHCP server itself and
@@ -167,7 +187,9 @@ the crashing inputs it has found kept as regression seeds.
   also claims (an IP conflict, or another host's own IP — typically the real
   router owning the gateway) are listed as the stronger evidence. A MAC
   holding gateway IPs only (a VRRP virtual MAC with several VIPs) is not
-  flagged. Only IPv4 addresses count, plus an IPv6 address that is itself a
+  flagged, nor is an FHRP virtual MAC with other addresses while no other MAC
+  claims any of them. Known limit: whoever uses a virtual MAC that nobody else
+  contests is not flagged. Only IPv4 addresses count, plus an IPv6 address that is itself a
   known gateway when an IPv4 gateway is also known: a dual-stack router seen
   from its fe80:: address is not flagged, while a station sending rogue IPv6
   Router Advertisements next to its own IPv4 is. A rogue RA is missed when no

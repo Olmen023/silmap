@@ -71,6 +71,18 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 		e.OSHint = cleanText(e.OSHint)
 		e.STPRoot = cleanText(e.STPRoot)
 
+		// A routed datagram carries the router's MAC, not its sender's: left out
+		// unless the address is already bound to a MAC, so a forwarder of a
+		// neighbour's traffic is recorded as any other claimant.
+		if e.Routed && e.SrcIP != "" && e.SrcMAC != "" {
+			bound, err := c.store.RoutedSource(e.SrcIP, e.SrcMAC, e.Timestamp)
+			if err != nil {
+				return err
+			}
+			if !bound {
+				e.SrcMAC = ""
+			}
+		}
 		if err := c.store.SaveObservation(e); err != nil {
 			return err
 		}

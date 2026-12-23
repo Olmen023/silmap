@@ -76,6 +76,7 @@ func (Browser) Parse(f sensor.Frame) (*model.Event, bool) {
 		SrcIP:     ip,
 		SrcMAC:    mac,
 		TTL:       ttl,
+		Routed:    routed(pkt),
 		Hostname:  name,
 		Domain:    domain,
 		Role:      role,

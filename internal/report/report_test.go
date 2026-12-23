@@ -700,7 +700,7 @@ func TestWeakRoutingAuth(t *testing.T) {
 		t.Fatalf("weakRoutingAuth = %v, want %v", got, want)
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		if !reflect.DeepEqual(got[i], want[i]) {
 			t.Errorf("weakRoutingAuth[%d] = %v, want %v", i, got[i], want[i])
 		}
 	}

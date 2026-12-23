@@ -59,6 +59,7 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		SrcIP:     ip,
 		SrcMAC:    mac,
 		TTL:       ttl,
+		Routed:    routed(pkt),
 	}
 	owner, statName := false, ""
 	if response {

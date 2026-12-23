@@ -26,7 +26,11 @@ func FuzzEventOrder(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var events []model.Event
 		for i := 0; i+parityRecord <= len(data) && len(events) < 64; i += parityRecord {
-			events = append(events, parityEvent(data[i:i+parityRecord]))
+			e := parityEvent(data[i : i+parityRecord])
+			// Whether a routed event keeps its MAC depends on what is bound
+			// when it arrives, by design.
+			e.Routed = false
+			events = append(events, e)
 		}
 		if len(events) < 2 {
 			return
