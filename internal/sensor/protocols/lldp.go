@@ -23,7 +23,8 @@ func (LLDP) Protocol() model.Protocol { return model.ProtoLLDP }
 // Parse implements sensor.Parser.
 func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	pkt := f.Decoded()
-	if pkt.Layer(layers.LayerTypeLinkLayerDiscovery) == nil {
+	lldp := pkt.Layer(layers.LayerTypeLinkLayerDiscovery)
+	if lldp == nil {
 		return nil, false
 	}
 
@@ -38,7 +39,7 @@ func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
 		info := l.(*layers.LinkLayerDiscoveryInfo)
 		host = info.SysName
 		role = lldpRole(info.SysCapabilities)
-		ip = lldpMgmtIP(info.MgmtAddress)
+		ip = lldpFirstMgmtIP(lldp.(*layers.LinkLayerDiscovery).Values)
 		// The port VLAN ID lives in the 802.1 organizationally-specific TLVs.
 		if i8021, err := info.Decode8021(); err == nil {
 			vlan = i8021.PVID
@@ -94,18 +95,44 @@ func anyCap(c layers.LLDPCapabilities) bool {
 		c.Phone || c.DocSis || c.StationOnly || c.CVLAN || c.SVLAN || c.TMPR
 }
 
+// lldpFirstMgmtIP returns the first usable IPv4 management address, else the
+// first usable IPv6 one. A device may send several Management Address TLVs
+// (802.1AB 8.5.9) and gopacket keeps only the last, so the raw TLVs are read:
+// address string length (subtype + address), subtype, address.
+func lldpFirstMgmtIP(values []layers.LinkLayerDiscoveryValue) string {
+	v6 := ""
+	for _, val := range values {
+		v := val.Value
+		if val.Type != layers.LLDPTLVMgmtAddress || len(v) < 2 || v[0] < 1 || len(v) < 1+int(v[0]) {
+			continue
+		}
+		m := layers.LLDPMgmtAddress{Subtype: layers.IANAAddressFamily(v[1]), Address: v[2 : 1+int(v[0])]}
+		switch ip := lldpMgmtIP(m); {
+		case ip == "":
+		case m.Subtype == layers.IANAAddressFamilyIPV4:
+			return ip
+		case v6 == "":
+			v6 = ip
+		}
+	}
+	return v6
+}
+
 // lldpMgmtIP returns the dotted management address when LLDP advertises an
 // IPv4 or IPv6 one, else "". LLDP is link-local L2, but the management-address
-// TLV still carries the device's own IP. An unspecified address (0.0.0.0, ::)
-// is no address.
+// TLV still carries the device's own IP. An unspecified (0.0.0.0, ::) or
+// loopback address is no address.
 func lldpMgmtIP(m layers.LLDPMgmtAddress) string {
+	if a := net.IP(m.Address); a.IsUnspecified() || a.IsLoopback() {
+		return ""
+	}
 	switch m.Subtype {
 	case layers.IANAAddressFamilyIPV4:
-		if len(m.Address) == 4 && !net.IP(m.Address).IsUnspecified() {
+		if len(m.Address) == 4 {
 			return net.IP(m.Address).String()
 		}
 	case layers.IANAAddressFamilyIPV6:
-		if len(m.Address) == 16 && !mapped6(m.Address) && !net.IP(m.Address).IsUnspecified() {
+		if len(m.Address) == 16 && !mapped6(m.Address) {
 			return net.IP(m.Address).String()
 		}
 	}

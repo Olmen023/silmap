@@ -270,9 +270,10 @@ func browse(src net.HardwareAddr, ip net.IP, host, workgroup string, osMajor, os
 func vrrp(src net.HardwareAddr, real, virtual net.IP) []byte {
 	l3 := &layers.IPv4{Version: 4, TTL: 255, SrcIP: real, DstIP: net.IP{224, 0, 0, 18}, Protocol: layers.IPProtocolVRRP}
 	// version 2 / type 1 (advertisement), VRID 1, priority 100, 1 address, auth
-	// none, advert interval 1s, checksum 0, then the virtual IP.
+	// none, advert interval 1s, checksum 0, then the virtual IP and the 8 bytes
+	// of authentication data, zero (RFC 3768 section 5.1).
 	body := []byte{0x21, 0x01, 0x64, 0x01, 0x00, 0x01, 0x00, 0x00}
-	body = append(body, virtual.To4()...)
+	body = append(append(body, virtual.To4()...), make([]byte, 8)...)
 	return serialize(&layers.Ethernet{SrcMAC: src, DstMAC: net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0x12}, EthernetType: layers.EthernetTypeIPv4}, l3, gopacket.Payload(body))
 }
 

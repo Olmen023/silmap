@@ -67,6 +67,7 @@ func l2VRRPn(t *testing.T, src net.HardwareAddr, real net.IP, vips ...net.IP) []
 	for _, v := range vips {
 		body = append(body, v.To4()...)
 	}
+	body = append(body, make([]byte, 8)...) // authentication data (RFC 3768 5.1)
 	cs := vrrpChecksum(body)
 	body[6] = byte(cs >> 8)
 	body[7] = byte(cs)

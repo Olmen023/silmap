@@ -1,7 +1,6 @@
 package protocols
 
 import (
-	"encoding/binary"
 	"net"
 
 	"github.com/google/gopacket/layers"
@@ -43,7 +42,7 @@ func (OSPF) Parse(f sensor.Frame) (*model.Event, bool) {
 	b := ip.Payload
 
 	// OSPFv2 header: version(1)=2, type(1)=Hello, packet length(2), router ID(4),
-	// area ID(4), checksum(2), AuType(2), authentication(8). Only the first 16
+	// area ID(4), checksum(2), Instance ID(1), AuType(1), authentication(8). Only the first 16
 	// bytes are read; b[16:24] (the authentication key/digest) is never touched.
 	if len(b) < 24 {
 		return nil, false
@@ -59,12 +58,13 @@ func (OSPF) Parse(f sensor.Frame) (*model.Event, bool) {
 
 	// Record only the authentication TYPE, never the key/digest bytes.
 	var auth string
-	switch binary.BigEndian.Uint16(b[14:16]) {
+	// RFC 6549 section 2 makes the high byte of the old AuType the Instance ID.
+	switch b[15] {
 	case 0:
 		auth = "none"
 	case 1:
 		auth = "simple"
-	case 2:
+	case 2, 3: // 3: with extended sequence numbers (RFC 7474)
 		auth = "crypto"
 	default:
 		auth = "unknown"
