@@ -55,6 +55,8 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 
+	dhcpOverload(&d)
+
 	hw := d.ClientHWAddr
 	if d.HardwareLen > 0 && int(d.HardwareLen) <= len(hw) {
 		hw = hw[:d.HardwareLen]
@@ -151,6 +153,34 @@ func safeDecodeDHCP(d *layers.DHCPv4, data []byte) (ok bool) {
 		}
 	}()
 	return d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
+}
+
+// dhcpOverload appends to d the options that option 52 says are in `file` and
+// `sname`, in that order (RFC 2131 section 4.1). Earlier options still win; a
+// nested option 52 is dropped, and END or a bad length ends a field.
+func dhcpOverload(d *layers.DHCPv4) {
+	o := dhcpOpt(d, 52)
+	if len(o) != 1 || o[0] < 1 || o[0] > 3 {
+		return
+	}
+	for bit, b := range [][]byte{d.File, d.ServerName} {
+		if o[0]&(1<<bit) == 0 {
+			continue
+		}
+		for len(b) > 0 && b[0] != byte(layers.DHCPOptEnd) {
+			if b[0] == byte(layers.DHCPOptPad) {
+				b = b[1:]
+				continue
+			}
+			if len(b) < 2 || len(b) < 2+int(b[1]) {
+				break
+			}
+			if b[0] != 52 {
+				d.Options = append(d.Options, layers.NewDHCPOption(layers.DHCPOpt(b[0]), b[2:2+int(b[1])]))
+			}
+			b = b[2+int(b[1]):]
+		}
+	}
 }
 
 // first returns the first element of s, or "" when s is empty.

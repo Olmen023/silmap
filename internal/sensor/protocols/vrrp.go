@@ -37,6 +37,14 @@ func (VRRP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 
+	// A VRRPv2 packet ends with 8 bytes of authentication data after the
+	// addresses (RFC 3768 sections 5.1 and 7.1). CARP shares protocol 112 and
+	// first byte 0x21, but its 36 bytes would otherwise read as 7 addresses.
+	// Contents is bounded by the IP length, so Ethernet padding does not count.
+	if v.Version == 2 && len(v.Contents) < 8+4*int(v.CountIPAddr)+8 {
+		return nil, false
+	}
+
 	var routers []string
 	for _, ip := range v.IPAddress {
 		if v4 := ip.To4(); v4 != nil && !v4.Equal(net.IPv4zero.To4()) {

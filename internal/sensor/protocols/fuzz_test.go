@@ -209,9 +209,16 @@ func dhcpSeeds(tb testing.TB) [][]byte {
 			layers.NewDHCPOption(layers.DHCPOptServerID, net.IP{10, 0, 0, 1}.To4()),
 		},
 	}
+	// An ACK whose message type and router are in `file` (option overload).
+	overload := &layers.DHCPv4{
+		Operation: layers.DHCPOpReply, HardwareType: layers.LinkTypeEthernet, HardwareLen: 6, Xid: 0x79,
+		YourClientIP: net.IP{10, 0, 0, 72}.To4(), ClientHWAddr: clientMAC, File: []byte{53, 1, 5, 3, 4, 10, 0, 0, 1, 255},
+		Options: layers.DHCPOptions{layers.NewDHCPOption(52, []byte{1})},
+	}
 	return [][]byte{serialize(tb, eth, ip, udp, dhcp),
 		serialize(tb, discoverEth, discoverIP, discoverUDP, discover),
-		serialize(tb, eth, ip, udp, offer)}
+		serialize(tb, eth, ip, udp, offer),
+		serialize(tb, eth, ip, udp, overload)}
 }
 
 func browserSeeds(tb testing.TB) [][]byte {
@@ -313,7 +320,7 @@ func hsrpSeeds(tb testing.TB) [][]byte {
 }
 
 func vrrpSeeds(tb testing.TB) [][]byte {
-	vrrp := []byte{0x21, 0x01, 0x64, 0x01, 0x00, 0x01, 0x00, 0x00, 10, 0, 0, 1}
+	vrrp := []byte{0x21, 0x01, 0x64, 0x01, 0x00, 0x01, 0x00, 0x00, 10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0}
 	cs := vrrpChecksum(vrrp)
 	vrrp[6] = byte(cs >> 8)
 	vrrp[7] = byte(cs)
@@ -976,6 +983,7 @@ func propDHCP(t *testing.T, data []byte, ev *model.Event) {
 	if !safeDecodeDHCP(&d, udpPayload(data)) {
 		t.Fatal("dhcp: event for a payload that is not DHCP")
 	}
+	dhcpOverload(&d) // as the parser: the options may be in file and sname
 	code := dhcpMessageType(&d)
 	// Gateway, DNS, domain and server are authoritative only in a server
 	// reply: a client BOOTREQUEST claiming OFFER/ACK, or any client message,
@@ -1226,7 +1234,10 @@ func propEIGRP(t *testing.T, data []byte, ev *model.Event) {
 		t.Errorf("eigrp: SrcIP = %q, packet source %q", ev.SrcIP, src)
 	}
 	m := eigrpSvcRe.FindStringSubmatch(ev.Service)
-	if m == nil {
+	noTLV := len(b) < 24 || int(b[22])<<8|int(b[23]) < 4 || 20+(int(b[22])<<8|int(b[23])) > len(b)
+	if ev.Service == "" && noTLV && !bytes.Equal(b[12:16], make([]byte, 4)) {
+		// An ACK, no TLV, carries no auth mode (RFC 7868 section 6).
+	} else if m == nil {
 		t.Errorf("eigrp: Service = %q", ev.Service)
 	} else if asn, err := strconv.ParseUint(m[1], 10, 16); err != nil || strconv.FormatUint(asn, 10) != m[1] {
 		t.Errorf("eigrp: Service = %q has a non-canonical AS", ev.Service)

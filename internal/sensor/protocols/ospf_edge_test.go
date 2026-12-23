@@ -23,7 +23,7 @@ func TestOSPFEdgeCases(t *testing.T) {
 		wantSummary string
 	}{
 		{"header of 23 bytes", ospfHello(0, nil)[:23], false, "", ""},
-		{"AuType 3 is unknown", ospfHello(3, nil), true,
+		{"AuType 4 is unknown", ospfHello(4, nil), true,
 			"ospf-area-0.0.0.0/auth-unknown", "ospf hello, router-id 192.0.2.1, area 0.0.0.0, auth unknown"},
 		{"header only, 24 bytes (no Hello body)", ospfHello(0, nil)[:24], true,
 			"ospf-area-0.0.0.0/auth-none", "ospf hello, router-id 192.0.2.1, area 0.0.0.0, auth none"},

@@ -91,14 +91,18 @@ func (NBTNS) Parse(f sensor.Frame) (*model.Event, bool) {
 		// answer the owner gave about itself (nbnsOwnerAnswer). The service
 		// suffix says whether the name is the host's own name or a
 		// domain/workgroup, and what the announcing host is.
-		switch suffix {
-		case 0x1b, 0x1c:
+		switch {
+		case suffix == 0x1c && asciiEqualFold(name, "INet~Services"):
+			// Old IIS (Windows 2000 to 2003) registers this group on every web
+			// server: it names no domain and no domain controller.
+			ev.Summary = "nbt-ns announce " + label
+		case suffix == 0x1b || suffix == 0x1c:
 			// Domain master browser (1b) or domain-controllers group (1c): the
 			// name is the DOMAIN, and the announcing host is a domain controller.
 			ev.Domain = name
 			ev.Role = "dc"
 			ev.Summary = "nbt-ns announce " + label + " (dc)"
-		case 0x1d, 0x1e:
+		case suffix == 0x1d || suffix == 0x1e:
 			// Master browser (1d) / browser elections (1e): the name is the
 			// workgroup, not a host.
 			ev.Domain = name

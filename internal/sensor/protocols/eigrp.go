@@ -98,6 +98,12 @@ func (EIGRP) Parse(f sensor.Frame) (*model.Event, bool) {
 		}
 	}
 
+	// A packet cut or malformed at the Authentication TLV still shows that the
+	// sender sent one: the auth type is unknown, not "none".
+	if auth == "none" && i+2 <= len(b) && binary.BigEndian.Uint16(b[i:i+2]) == 0x0002 {
+		auth = "unknown"
+	}
+
 	summary := fmt.Sprintf("eigrp hello, as %d, auth %s", asn, auth)
 	if hold != 0 {
 		summary += fmt.Sprintf(", hold %ds", hold)
@@ -109,7 +115,7 @@ func (EIGRP) Parse(f sensor.Frame) (*model.Event, bool) {
 	// EIGRP's IP TTL is protocol-fixed at 2 (multicast to 224.0.0.10), not an
 	// initial-TTL OS signal, so it is deliberately not passed on.
 	mac, srcIP, _ := srcAddrs(pkt)
-	return &model.Event{
+	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoEIGRP,
 		Iface:     f.Iface,
@@ -120,5 +126,12 @@ func (EIGRP) Parse(f sensor.Frame) (*model.Event, bool) {
 		// no report shows), so "auth-none" surfaces as a route-injection finding.
 		Service: fmt.Sprintf("eigrp-as-%d/auth-%s", asn, auth),
 		Summary: summary,
-	}, true
+	}
+	// An ACK is a Hello opcode with a non-zero acknowledgment number and no
+	// TLVs (RFC 7868 section 6), so its missing Authentication TLV says nothing.
+	if auth == "none" && i == 20 && binary.BigEndian.Uint32(b[12:16]) != 0 {
+		ev.Service = ""
+		ev.Summary = fmt.Sprintf("eigrp ack, as %d", asn)
+	}
+	return ev, true
 }
