@@ -541,7 +541,7 @@ privileges: run it as root (e.g. with `sudo`).
 # see it work immediately on a synthetic capture (no wire access needed)
 make demo
 
-go build ./...
+go build -o silmap ./cmd/silmap
 cp configs/roe.example.json configs/roe.json     # edit for your engagement
 
 # offline analysis of a capture file (works on Windows)
@@ -560,7 +560,7 @@ cp configs/roe.example.json configs/roe.json     # edit for your engagement
 ./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -format graphml -o inventory.graphml
 
 # a plain target list for the next (authorized) tool, via the JSON output
-./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -json | jq -r '.hosts[].ip'
+./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -json | jq -r '.hosts[]?.ip'
 
 # live capture (linux + cgo build)
 CGO_ENABLED=1 go build -o silmap ./cmd/silmap
@@ -856,7 +856,7 @@ through silmap in this repository.
 | `silmap: cannot open "eth0" for live capture: ...` followed by a libpcap message about permission | The process may not capture on that interface. Run as root. The text after the colon comes from libpcap and varies by version |
 | On Windows, `silmap: cannot open "\Device\NPF_{...}" for live capture: ...; install Npcap (https://npcap.com) and use -list-ifaces to see the \Device\NPF_{...} names` | Npcap is missing or not loadable, or the interface name is wrong. Install Npcap and copy the exact name from `-list-ifaces`; an admin-only Npcap install needs an administrator console |
 | `silmap: live capture requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed; use -pcap for offline analysis on this platform` | This binary has no live backend. Use a `_live` / `_npcap` release binary or build as described above |
-| `-live refused: interface "eth1" is not in the ROE's authorized interfaces [eth0]` (`-active-arp refused: ...` for the sweep) | Add the interface to `interfaces` in the ROE, or capture on an authorized one. With `-pcap`, `-iface` is only a label but must still match an ROE interface or every frame is dropped |
+| `-live refused: interface "eth1" is not in the ROE's authorized interfaces [eth0]` (the same message with `-active-arp` or `-active-dry-run`) | Add the interface to `interfaces` in the ROE, or capture on an authorized one. With `-pcap`, `-iface` is only a label but must still match an ROE interface or every frame is dropped |
 | `roe: engagement expired at 2026-...` | `expires_at` in the ROE is in the past. Renew the authorization, then update the file; silmap does not start on an expired ROE |
 | `unsupported pcap link type 113: only Ethernet (1) is supported; convert the capture (e.g. editcap -T ether) or capture on one Ethernet interface instead of "any"` (the number varies, and the message may follow `capture source error, no frame read:`) | The pcap is not Ethernet-framed, for example captured with `tcpdump -i any`. Capture on one Ethernet interface or convert it |
 | `silmap: live capture on "any" refused: its link type is 113 and only Ethernet (1) is supported; ...` (the number varies) | The interface is not Ethernet-framed (Linux `any`, a tunnel, the Npcap loopback adapter, a monitor-mode Wi-Fi interface). Capture on one Ethernet interface |

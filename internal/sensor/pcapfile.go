@@ -83,10 +83,9 @@ func (s *PcapFileSource) loop() {
 	}
 	// The file is untrusted: its snaplen bounds the per-record allocation, so
 	// a forged snaplen and incl_len of 0xFFFFFFFF would make pcapgo allocate
-	// 4 GiB for one record. Cap it at libpcap's MAXIMUM_SNAPLEN.
-	if r.Snaplen() > maxPcapSnaplen {
-		r.SetSnaplen(maxPcapSnaplen)
-	}
+	// 4 GiB for one record. Use libpcap's MAXIMUM_SNAPLEN whatever it says: a
+	// snaplen of 0, or below a record, is no reason to refuse the file.
+	r.SetSnaplen(maxPcapSnaplen)
 	for {
 		data, ci, err := readPacket(r)
 		if err == io.EOF {

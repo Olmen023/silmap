@@ -7,6 +7,34 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+### Fixed
+
+- An out-of-scope address written with non-ASCII decimal digits (keycaps and
+  underlined ones included), full stops or colons, or full-width hex letters is
+  now redacted like the ASCII one. Raised dots, superscript, subscript and
+  circled digits are not read as an address.
+- CDP, DTP, VTP and STP frames behind 802.1Q or 802.1ad tags are no longer
+  lost.
+- LLDP: a device announcing several management addresses is listed by the first
+  usable IPv4 one. Only the last was read, so an IPv6 one after it could lose
+  the address, or the whole device when it was out of scope.
+- EIGRP: an ACK is no longer reported as a router without authentication, and a
+  packet cut inside the authentication TLV is `auth-unknown`.
+- VRRP: CARP (pfSense, OPNsense, OpenBSD) is no longer read as VRRP with
+  invented virtual addresses. A VRRPv2 packet must now carry its authentication
+  data (RFC 3768).
+- NBT-NS: the `INet~Services` group of old IIS servers no longer makes them
+  domain controllers.
+- OSPF: the instance ID (RFC 6549) is no longer read as part of the
+  authentication type, and type 3 (RFC 7474) is reported as `auth-crypto`.
+- DHCP: options carried in the `file` and `sname` fields (option 52) are read.
+- On Unix, `-o /dev/stdout`, `/dev/stderr` and `/dev/fd/N` write to the open
+  descriptor, so a redirected file is appended to or continued, never replaced
+  by a rename (which, as root, could replace `/dev/stdout` itself).
+- A pcap whose header snaplen is 0 or smaller than a record now loads; records
+  over 256 KiB are still rejected.
+- Live-capture error messages no longer start with `silmap: silmap:`.
+
 ## [0.3.0] - YYYY-MM-DD
 
 Finds IPv6 hosts (opt-in, with `"ipv6_link_local": true` in the ROE), reports

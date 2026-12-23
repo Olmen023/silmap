@@ -30,6 +30,9 @@ func TestCheckLiveLinkType(t *testing.T) {
 				t.Fatalf("link type %d accepted, want refused", c.num)
 			}
 			msg := err.Error()
+			if strings.HasPrefix(msg, "silmap: ") {
+				t.Errorf("error %q has the prefix main adds", msg)
+			}
 			for _, want := range []string{
 				`live capture on "any" refused`,
 				fmt.Sprintf("link type is %d ", c.num),

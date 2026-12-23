@@ -17,8 +17,11 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -765,20 +768,56 @@ func buildStore(dbPath string) (store.Store, error) {
 	return sq, nil
 }
 
-// outDirect reports whether the -o path is an existing non-regular file (a
-// device such as /dev/stdout or /dev/null, a FIFO, a /dev/fd entry), which is
-// written to directly: replacing it by rename would swap the device node for a
-// regular file. A directory is an error. The path is resolved through
-// symlinks, so a link to a regular file still takes the atomic path.
+// stdStream reports whether the -o path names one of the process's open
+// descriptors on a Unix system (/dev/stdout, /dev/stderr, /dev/fd/N,
+// /proc/self/fd/N), and which.
+func stdStream(goos, p string) (fd int, ok bool) {
+	if goos == "windows" {
+		return 0, false
+	}
+	switch p = path.Clean(p); p {
+	case "/dev/stdout":
+		return 1, true
+	case "/dev/stderr":
+		return 2, true
+	}
+	for _, dir := range []string{"/dev/fd/", "/proc/self/fd/", "/proc/thread-self/fd/"} {
+		if n, found := strings.CutPrefix(p, dir); found {
+			u, err := strconv.ParseUint(n, 10, 31)
+			return int(u), err == nil
+		}
+	}
+	return 0, false
+}
+
+// outStream is stdStream for a -o path as given, which may be relative.
+func outStream(p string) (fd int, ok bool) {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return stdStream(runtime.GOOS, p)
+}
+
+// outDirect reports whether the -o path is written to directly: an existing
+// non-regular file (a device such as /dev/null, a FIFO), which replacing by
+// rename would swap for a regular file, or an open descriptor (stdStream),
+// whatever it is redirected to. A directory is an error, and so is a descriptor
+// that cannot be resolved. Any other path is
+// resolved through symlinks, so a link to a regular file still takes the
+// atomic path.
 func outDirect(path string) (bool, error) {
+	_, stream := outStream(path)
 	fi, err := os.Stat(path)
+	if err != nil && stream {
+		return false, fmt.Errorf("-o %s cannot be written: %w", path, err)
+	}
 	if err != nil {
 		return false, nil // absent (or unreadable): the atomic path reports it
 	}
 	if fi.IsDir() {
 		return false, fmt.Errorf("-o %s is a directory", path)
 	}
-	return !fi.Mode().IsRegular(), nil
+	return stream || !fi.Mode().IsRegular(), nil
 }
 
 // checkOutWritable verifies a report can be written to path ("" means
@@ -852,17 +891,31 @@ func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][
 		return err
 	}
 	if direct {
-		f, err := os.OpenFile(o.outFile, os.O_WRONLY, 0)
-		if err != nil {
-			return err
+		// An open descriptor is written to as it is: opening its path again
+		// would start at the top of a redirected file (or truncate it), losing
+		// what ">>" or an earlier command left there.
+		var f *os.File
+		switch fd, stream := outStream(o.outFile); {
+		case !stream:
+			if f, err = os.OpenFile(o.outFile, os.O_WRONLY, 0); err != nil {
+				return err
+			}
+		case fd == 1:
+			f = os.Stdout
+		case fd == 2:
+			f = os.Stderr
+		default:
+			f = os.NewFile(uintptr(fd), o.outFile)
 		}
 		ew := &errWriter{w: f}
 		err = report.Render(ew, o.format, inv, hosts, o.summary)
 		if err == nil {
 			err = ew.err
 		}
-		if cerr := f.Close(); err == nil {
-			err = cerr
+		if f != os.Stdout && f != os.Stderr {
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("writing report %s: %w", o.outFile, err)

@@ -12,10 +12,10 @@ const LiveBackend = false
 // Windows build with -tags npcap and Npcap installed; everywhere else, use the
 // offline PcapFileSource (-pcap).
 func NewLiveSource(iface, bpf string, snaplen int32) (*LiveSource, error) {
-	return nil, errors.New("silmap: live capture requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed; use -pcap for offline analysis on this platform")
+	return nil, errors.New("live capture requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed; use -pcap for offline analysis on this platform")
 }
 
 // ListInterfaces reports that live capture is unavailable on this build.
 func ListInterfaces() ([]IfaceInfo, error) {
-	return nil, errors.New("silmap: listing interfaces requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed")
+	return nil, errors.New("listing interfaces requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed")
 }
