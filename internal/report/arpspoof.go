@@ -33,13 +33,14 @@ type ARPSuspect struct {
 }
 
 // suspectARPSpoofing applies the (deliberately simple) impersonation
-// heuristic: a host is suspect when its counted addresses (primary IP plus
-// IPs) hold at least one inventory gateway IP and at least one address that is
+// heuristic: a host is suspect when its counted addresses (primary IP, IPs
+// and the ones it contests in an IP conflict) hold at least one inventory gateway IP and at least one address that is
 // not a gateway. A MAC holding gateway IPs only (a VRRP virtual MAC with
 // several VIPs, a router listed twice in DHCP option 3) is not suspect. Nor is
 // an FHRP virtual MAC (fingerprint.FHRPVirtual: one standby group serving
 // several virtual addresses) while no other MAC claims any of its addresses;
-// as soon as one does, it is judged like any MAC. It flags the host, never confirms an attack, and the report must not name the
+// as soon as one does, it is judged like any MAC. It
+// flags the host, never confirms an attack, and the report must not name the
 // gateway after it (annotateIPs, BuildGraph).
 //
 // Which addresses count (countsAsEvidence): every IPv4 address, because ARP
@@ -51,6 +52,8 @@ type ARPSuspect struct {
 // Known false positives, accepted on purpose (a passive sensor cannot tell
 // them apart from the attack):
 //   - proxy ARP: a router answering ARP for hosts behind it;
+//   - a router seen from both sides (SPAN port, several VLANs), which forwards
+//     the traffic of hosts that are also seen directly;
 //   - a router or firewall with several addresses on one segment (secondary
 //     addresses; VRRP/HSRP/CARP running with the real MAC, not the virtual one;
 //     or a virtual MAC where another MAC also claims one of its addresses);
@@ -104,7 +107,8 @@ func suspectARPSpoofing(hosts []model.Host, gateways []string, conflicts []store
 			}
 		}
 		for _, ip := range contested[h.MAC] {
-			if countsAsEvidence(ip, gw, v4gw) {
+			// Bounded like the host's own list; a gateway always counts.
+			if countsAsEvidence(ip, gw, v4gw) && (gw[ip] || len(set) < store.MaxPerHost) {
 				set[ip] = true
 			}
 		}

@@ -141,7 +141,7 @@ the crashing inputs it has found kept as regression seeds.
   that it followed this rule, so a full host read from one is still dropped
   whole and counted under `host`; use a new `-db` file to lift that.
 - Flood caps: at most 65,536 hosts, 65,536 IPs tracked for conflicts and 16
-  MACs per IP, on top of the per-host (64 addresses) and per-fact-kind (256)
+  MACs per IP (counted apart for the MACs of routed NetBIOS), on top of the per-host (64 addresses) and per-fact-kind (256)
   caps. Past a cap the first entries are kept and new ones are dropped and
   counted in the `Truncated` line (`hosts`, `conflict-ips`, `ip-macs`). With
   `-db` the SQLite observation log is capped at 2,000,000 rows, first rows
@@ -207,7 +207,9 @@ the crashing inputs it has found kept as regression seeds.
   Router Advertisements next to its own IPv4 is. A rogue RA is missed when no
   IPv4 gateway was seen, and a second IPv6 router with its own IPv4 is
   flagged. Known false positives: proxy ARP (a router answering for hosts
-  behind it), routers or firewalls with several addresses on one segment
+  behind it), a router seen from both sides (a SPAN port or several VLANs, where
+  the hosts it forwards for are also seen directly), routers or firewalls with
+  several addresses on one segment
   (secondary addresses, VRRP/HSRP/CARP running with the real MAC), and similar
   devices that answer ARP on behalf of others. A passive sensor cannot tell
   these from an attack: treat the line as a lead to verify (switch CAM/ARP

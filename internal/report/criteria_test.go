@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/csv"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -158,5 +159,20 @@ func TestNamePoisonerNoteWithoutMAC(t *testing.T) {
 	got := namePoisonerNote(NamePoisoner{IP: "10.0.0.66", Names: []string{"a"}}, id)
 	if !strings.HasPrefix(got, "<10.0.0.66> holds 1 names") {
 		t.Errorf("note = %q", got)
+	}
+}
+
+// The contested addresses counted for a suspect are bounded, and never leave
+// out the gateway.
+func TestContestedAddressesBounded(t *testing.T) {
+	const mac = "02:00:00:00:00:66"
+	var conflicts []store.IPConflict
+	for i := range 3 * store.MaxPerHost {
+		conflicts = append(conflicts, store.IPConflict{IP: fmt.Sprintf("10.0.0.%d", i+1), MACs: []string{"02:00:00:00:00:01", mac}})
+	}
+	facts := []store.NetFact{{Kind: "gateway", Value: "10.0.0.190"}}
+	got := BuildInventory([]model.Host{{MAC: mac, IP: "10.0.0.66"}}, nil, nil, facts, conflicts, nil).SuspectedARPSpoofing
+	if len(got) != 1 || !slices.Equal(got[0].GatewayIPs, []string{"10.0.0.190"}) || len(got[0].OtherIPs) != store.MaxPerHost {
+		t.Errorf("suspects = %+v, want one with its gateway and %d addresses", got, store.MaxPerHost)
 	}
 }
