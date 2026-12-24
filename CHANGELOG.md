@@ -34,6 +34,35 @@ version may change flags or report formats.
 - A pcap whose header snaplen is 0 or smaller than a record now loads; records
   over 256 KiB are still rejected.
 - Live-capture error messages no longer start with `silmap: silmap:`.
+- **Routed NetBIOS is not attributed to the router.** An NBT-NS or Browser
+  datagram from another in-scope subnet carries the router's MAC, so one was
+  enough to give the router that host's name and OS and report it as an
+  ARP-spoofing suspect. When the frame looks routed (unicast, TTL 1 to 16 below
+  64, 128 or 255) and its address is bound to no MAC, the remote host is now
+  listed by its IP. An address already bound to a MAC is recorded as before, so
+  someone forwarding a neighbour's traffic still shows as an IP conflict. With
+  `-db`, the MACs left out are kept in a new table, `routed_ips`. Known limit:
+  forging the TTL keeps a MAC out of that event.
+- **A virtual router MAC is not an ARP-spoofing suspect** (HSRP, VRRP, GLBP)
+  while no other MAC claims any of its addresses; when one does, it is still
+  flagged. Known limit: a forged virtual MAC nobody contests is not flagged.
+- **A domain or workgroup that a host announced is a known name,** no longer a
+  poisoning candidate, and so is a long name NetBIOS cut to 15 bytes. Never for
+  WPAD or ISATAP, nor on the word of a name-poisoning suspect. Known limit:
+  announcing a domain hides that name.
+- **The printed OS confidence stops at 99%** (0.99 in CSV). JSON and the graphs
+  keep the exact value.
+- **A DHCP server is not a silent host.**
+- **Weak routing authentication names all the router's IPv4 addresses.** With
+  several, the one shown could be another interface; the rest are now in the
+  new JSON field `other_ips` and as "(also ...)" in text and Markdown.
+- **A ROE file saved with a UTF-8 byte order mark loads.** Windows PowerShell
+  5.1 writes one. Only one, at the start, is skipped; every other check stays.
+- **A dropped SSH session ends the capture like Ctrl-C** (SIGHUP), with
+  `session_stop` and the report, instead of losing both. Under `nohup` the
+  capture goes on.
+- **An out-of-scope address in a cloud host name is redacted**
+  (`ip-192-168-5-9`). Only that exact form: `vip-1-2-3-4` or `rack-1-2-3-4` stay.
 
 ## [0.3.0] - YYYY-MM-DD
 
