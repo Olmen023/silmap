@@ -23,6 +23,8 @@ func FuzzEventReplay(f *testing.F) {
 	f.Add([]byte{0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 40, 0, 0, 0, 0, 2, 2, 6, 9, 0xff, 1, 0x7f, 7})
 	// VRRP advertisements for one VIP from two nodes, then both claim it.
 	f.Add([]byte{6, 1, 1, 0, 0x40, 3, 0, 0, 6, 2, 2, 0, 0x40, 3, 0, 0, 0, 4, 1, 1, 0, 0, 0, 0, 0, 4, 2, 2, 0, 0, 0, 0})
+	// A routed event whose address no other event binds.
+	f.Add([]byte{134, 1, 1, 5, 0, 0, 0, 0})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var withRouted []model.Event
 		bound := map[string]bool{} // addresses some event binds to a MAC

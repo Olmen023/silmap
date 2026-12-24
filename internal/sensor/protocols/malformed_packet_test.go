@@ -25,7 +25,7 @@ func TestLLDPMalformed8021TLV(t *testing.T) {
 		var payload []byte
 		for _, tlv := range [][]byte{
 			lldpTLV(1, append([]byte{4}, mac...)), lldpTLV(2, append([]byte{3}, mac...)), lldpTLV(3, []byte{0, 120}),
-			lldpTLV(127, bad), lldpTLV(8, nil), lldpTLV(5, []byte("switch01")), lldpTLV(7, []byte{0, 4, 0, 4}),
+			lldpTLV(127, bad), lldpTLV(8, nil), lldpTLV(5, []byte("switch01")), lldpTLV(7, []byte{0, 4, 0, 4}), lldpTLV(7, []byte{0}),
 			lldpTLV(127, []byte{0x00, 0x80, 0xc2, 1, 0, 10}),
 			// None of these is a port VLAN: management VID, another OUI, none.
 			lldpTLV(127, []byte{0x00, 0x80, 0xc2, 6, 0, 20}), lldpTLV(127, []byte{0x00, 0x12, 0x0f, 1, 0, 30}),
@@ -54,7 +54,7 @@ func TestCDPRejectedAddressTLV(t *testing.T) {
 		"none": nil, "no address": {0, 0, 0, 0}, "cut": {0, 0, 0, 1, 1, 1}, "too short": {0},
 	} {
 		cdp := []byte{2, 180, 0, 0}
-		for _, v := range [][]byte{cdpTLV(1, []byte("sw1")), cdpTLV(2, addr), cdpTLV(4, []byte{0, 0, 0, 0x28}),
+		for _, v := range [][]byte{cdpTLV(1, []byte("sw1")), cdpTLV(2, addr), cdpTLV(4, []byte{0, 0, 0, 0x28}), cdpTLV(4, []byte{0}), cdpTLV(0x0a, []byte{0}),
 			cdpTLV(6, []byte("cisco WS-C2960")), cdpTLV(0x0a, []byte{0, 10}), cdpTLV(0x14, []byte("sw1.example"))} {
 			cdp = append(cdp, v...)
 		}
