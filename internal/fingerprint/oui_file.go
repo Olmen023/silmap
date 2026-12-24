@@ -141,6 +141,9 @@ func LoadOUI(r io.Reader) (n, skipped int, err error) {
 		if len(line) > 0 || tooLong {
 			if !sawHeader {
 				sawHeader = true
+				// Before parsing: after it, a quoted first field is no longer
+				// read as one.
+				line = strings.TrimPrefix(line, "\ufeff")
 				if tooLong || !ouiHeader(parseLine(line)) {
 					return 0, 0, errOUIHeader
 				}
@@ -206,15 +209,14 @@ func parseLine(line string) []string {
 	return rec
 }
 
-// ouiHeader reports whether rec starts with the IEEE header (case-insensitive,
-// a leading byte-order mark tolerated).
+// ouiHeader reports whether rec starts with the IEEE header (case-insensitive).
 func ouiHeader(rec []string) bool {
 	if len(rec) < 3 {
 		return false
 	}
 	want := []string{"registry", "assignment", "organization name"}
 	for i, w := range want {
-		f := strings.TrimSpace(strings.TrimPrefix(rec[i], "\ufeff"))
+		f := strings.TrimSpace(rec[i])
 		if !strings.EqualFold(f, w) {
 			return false
 		}

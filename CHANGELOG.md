@@ -7,6 +7,26 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A malformed LLDP TLV no longer hides the switch.** One bad 802.1 TLV
+  dropped the whole neighbour: name, role, management address and port VLAN.
+- **A DHCP message with an impossible hardware address length** (over 16
+  bytes) is ignored. It listed a host under a made-up MAC of up to 218 bytes.
+- **AirPlay receivers no longer get the model `0,1,2`.** In a `_raop._tcp`
+  record `md=` lists metadata types, not the model.
+- **An mDNS host listing two of its own addresses keeps its services and
+  model.** They were left out as if the second address were another host's.
+- **The mDNS service comes from the service type only,** not from the instance
+  name: `office_printer._http._tcp` is `http`, no longer `printer`.
+- **Withdrawn IPv6 DNS data is not reported.** A resolver or search domain
+  announced with lifetime 0 must no longer be used (RFC 8106).
+- **Only on-link prefixes are listed as on-link.** Those advertised without the
+  L flag, or with valid lifetime 0, are left out.
+- **GLBP groups 256 to 1023** are recognized as virtual gateway MACs.
+- **`-oui` loads a list with a byte-order mark and a quoted header,** as some
+  programs save it.
+
 ## [0.3.0] - YYYY-MM-DD
 
 Finds IPv6 hosts (opt-in, with `"ipv6_link_local": true` in the ROE), reports

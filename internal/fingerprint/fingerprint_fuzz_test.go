@@ -97,6 +97,7 @@ func FuzzMACHints(f *testing.F) {
 	f.Add("00-00-0C-9F-F1-23")
 	f.Add("00:00:5e:00:02:7f")
 	f.Add("0007.b400.0102")
+	f.Add("0007.b403.ff02")
 	f.Add("02:00:00:00:00:00")
 	f.Add("fe:ff:ff:ff:ff:ff")
 	f.Add("\xff\xfe:\u202e")
@@ -158,7 +159,7 @@ func FuzzMACHints(f *testing.F) {
 		case strings.HasPrefix(label, "VRRP virtual, VRID "):
 			proto, wantPrefix = "VRRP virtual, VRID ", "00:00:5e:00:01:"
 		case strings.HasPrefix(label, "GLBP virtual, group "):
-			proto, wantPrefix = "GLBP virtual, group ", "00:07:b4:00:"
+			proto, wantPrefix = "GLBP virtual, group ", "00:07:b4:0"
 		default:
 			t.Fatalf("FHRPVirtual(%q) returned an unknown label %q", mac, label)
 		}
@@ -170,6 +171,9 @@ func FuzzMACHints(f *testing.F) {
 		max := 255
 		if proto == "HSRPv2 virtual, group " {
 			max = 4095
+		}
+		if proto == "GLBP virtual, group " {
+			max = 1023
 		}
 		if id < 0 || id > max {
 			t.Fatalf("label %q: id %d outside 0..%d", label, id, max)
