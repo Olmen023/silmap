@@ -42,6 +42,25 @@ func TestLLDPMalformed8021TLV(t *testing.T) {
 	}
 }
 
+// gopacket stops at a TLV it rejects, such as an address list with no address
+// (a switch without an IP): the TLVs after it must still count.
+func TestCDPRejectedAddressTLV(t *testing.T) {
+	for name, addr := range map[string][]byte{
+		"none": nil, "no address": {0, 0, 0, 0}, "cut": {0, 0, 0, 1, 1, 1}, "too short": {0},
+	} {
+		cdp := []byte{2, 180, 0, 0}
+		for _, v := range [][]byte{cdpTLV(1, []byte("sw1")), cdpTLV(2, addr), cdpTLV(4, []byte{0, 0, 0, 0x28}),
+			cdpTLV(6, []byte("cisco WS-C2960")), cdpTLV(0x0a, []byte{0, 10}), cdpTLV(0x14, []byte("sw1.example"))} {
+			cdp = append(cdp, v...)
+		}
+		eth := &layers.Ethernet{SrcMAC: net.HardwareAddr{0, 0x11, 0x22, 0x33, 0x44, 0x55}, DstMAC: net.HardwareAddr{1, 0, 0xc, 0xcc, 0xcc, 0xcc}, EthernetType: layers.EthernetTypeLLC}
+		ev, ok := CDP{}.Parse(sensor.Frame{Iface: "eth0", Data: serialize(t, eth, gopacket.Payload(append([]byte{0xaa, 0xaa, 3, 0, 0, 0xc, 0x20, 0}, cdp...)))})
+		if !ok || ev.Hostname != "sw1.example" || ev.Device != "cisco WS-C2960" || ev.Role != "network-device" || ev.VLAN != 10 {
+			t.Errorf("%s: ok=%v event=%+v, want sw1.example, its model, network-device and VLAN 10", name, ok, ev)
+		}
+	}
+}
+
 // chaddr holds 16 bytes: a longer hlen is no DHCP message. Read as one, the
 // "MAC" ran into the server name and past the end of the payload.
 func TestDHCPHardwareLengthOver16(t *testing.T) {

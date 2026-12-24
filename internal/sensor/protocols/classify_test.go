@@ -136,17 +136,17 @@ func TestLLDPRole(t *testing.T) {
 
 func TestCDPRole(t *testing.T) {
 	cases := []struct {
-		caps layers.CDPCapabilities
+		caps layers.CDPCapability
 		want string
 	}{
-		{layers.CDPCapabilities{L3Router: true}, "network-device"},
-		{layers.CDPCapabilities{L2Switch: true}, "network-device"},
-		{layers.CDPCapabilities{TBBridge: true}, "network-device"},
-		{layers.CDPCapabilities{IsPhone: true}, "phone"},
-		{layers.CDPCapabilities{IsHost: true}, "workstation"},
-		{layers.CDPCapabilities{L2Switch: true, IsPhone: true}, "phone"},
-		{layers.CDPCapabilities{L3Router: true, IsPhone: true}, "network-device"},
-		{layers.CDPCapabilities{}, ""},
+		{layers.CDPCapMaskRouter, "network-device"},
+		{layers.CDPCapMaskSwitch, "network-device"},
+		{layers.CDPCapMaskTBBridge, "network-device"},
+		{layers.CDPCapMaskPhone, "phone"},
+		{layers.CDPCapMaskHost, "workstation"},
+		{layers.CDPCapMaskSwitch | layers.CDPCapMaskPhone, "phone"},
+		{layers.CDPCapMaskRouter | layers.CDPCapMaskPhone, "network-device"},
+		{0, ""},
 	}
 	for _, c := range cases {
 		if got := cdpRole(c.caps); got != c.want {

@@ -11,6 +11,8 @@ version may change flags or report formats.
 
 - **A malformed LLDP TLV no longer hides the switch.** One bad 802.1 TLV
   dropped the whole neighbour: name, role, management address and port VLAN.
+- **A CDP address list with no address no longer hides what follows it:** the
+  switch's role, model and native VLAN.
 - **A DHCP message with an impossible hardware address length** (over 16
   bytes) is ignored. It listed a host under a made-up MAC of up to 218 bytes.
 - **AirPlay receivers no longer get the model `0,1,2`.** In a `_raop._tcp`
