@@ -29,6 +29,7 @@ func TestScrubNonASCIIDigits(t *testing.T) {
 		"2001\u2236db8\u2236\u22361",                      // ratio sign
 		"2001\ua789db8\ua789\ua7891",                      // modifier letter colon
 		"2001\ufe55db8\ufe55\ufe551",                      // small colon
+		"ip-１９２-１６８-５-９",                                  // cloud host name
 		"1\ufe0f\u20e39\ufe0f\u20e32\ufe0f\u20e3.168.5.9", // keycaps
 		"1\u03329\u03322\u0332.168.5.9",                   // underlined
 	} {
@@ -40,7 +41,7 @@ func TestScrubNonASCIIDigits(t *testing.T) {
 	}
 	for _, keep := range []string{
 		"１０.０.０.５", "10。0。0。5", "gw ١٠.٠.٠.٥",
-		"プリンタ１。事務室", "路由器。local", "حاسوب ٣", "ＮＡＳ：２", "Jose\u0301 1\ufe0f\u20e3", "ip-１９２-１６８-５-９",
+		"プリンタ１。事務室", "路由器。local", "حاسوب ٣", "ＮＡＳ：２", "Jose\u0301 1\ufe0f\u20e3",
 	} {
 		ev := model.Event{Protocol: model.ProtoDHCP, Hostname: keep, Device: keep, Summary: keep}
 		s.scopeFacts(&ev)

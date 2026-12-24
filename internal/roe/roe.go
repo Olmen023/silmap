@@ -67,6 +67,10 @@ func Load(path string) (*ROE, error) {
 
 // parse decodes, compiles and validates the bytes of an ROE file.
 func parse(b []byte) (*ROE, error) {
+	// Windows PowerShell 5.1 writes a UTF-8 byte order mark, which
+	// encoding/json refuses. One, at the start, is dropped before every check,
+	// so they all read the same bytes; anything else still fails.
+	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 	var r ROE
 	// Decode strictly: an unknown or misspelled key is rejected rather than
 	// silently ignored. This is a fail-closed gate, so an operator who adds a
