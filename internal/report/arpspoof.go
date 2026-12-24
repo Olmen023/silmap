@@ -67,8 +67,9 @@ type ARPSuspect struct {
 //   - an attacker using a virtual-format MAC whose addresses no other MAC
 //     claims (the real gateway silent for the whole capture) is not flagged;
 //   - routed NetBIOS (model.Event.Routed) adds no address to the frame's MAC
-//     when the source address is bound to none, so someone who forges the TTL
-//     of a unicast NetBIOS frame can keep their MAC out of that event.
+//     while the source address is bound to none: an attacker whose only other
+//     address is a victim seen through them alone looks like its router, and
+//     someone who forges the TTL can keep their MAC out of that event.
 //
 // The ClaimedByOthers evidence separates the strong cases (another MAC owns
 // that address too) from the plain multi-address router.
@@ -83,6 +84,14 @@ func suspectARPSpoofing(hosts []model.Host, gateways []string, conflicts []store
 		v4gw = v4gw || isIPv4(g)
 	}
 	claims := claimants(hosts, conflicts)
+	// An address a MAC contests is one it uses, even when the host does not hold
+	// it: a routed datagram seen before the address's owner (model.Event.Routed).
+	contested := map[string][]string{}
+	for _, c := range conflicts {
+		for _, m := range c.MACs {
+			contested[m] = append(contested[m], c.IP)
+		}
+	}
 	var out []ARPSuspect
 	for _, h := range hosts {
 		set := map[string]bool{}
@@ -90,6 +99,11 @@ func suspectARPSpoofing(hosts []model.Host, gateways []string, conflicts []store
 			set[h.IP] = true
 		}
 		for _, ip := range h.IPs {
+			if countsAsEvidence(ip, gw, v4gw) {
+				set[ip] = true
+			}
+		}
+		for _, ip := range contested[h.MAC] {
 			if countsAsEvidence(ip, gw, v4gw) {
 				set[ip] = true
 			}

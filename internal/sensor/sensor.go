@@ -673,10 +673,9 @@ func visible(v string) string {
 		switch r = drawn(r); {
 		case r >= 0x0300 && r <= 0x036f, unicode.Is(unicode.Me, r):
 			return -1
-		case r >= 0x1d7ce && r <= 0x1d7ff: // the mathematical digits, five sets in a row
-			return '0' + (r-0x1d7ce)%10
 		case unicode.IsDigit(r):
-			// Decimal digits come in contiguous sets of ten, from zero.
+			// Decimal digits come in contiguous sets of ten, from zero (the
+			// mathematical ones, five sets in a row).
 			zero := r
 			for unicode.IsDigit(zero - 1) {
 				zero--
@@ -804,7 +803,12 @@ func scrubCloudNames(txt string, out func(net.IP) bool) string {
 			continue
 		}
 		start := i - 2
-		if r, _ := utf8.DecodeLastRuneInString(txt[:start]); r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+		r, size := utf8.DecodeLastRuneInString(txt[:start])
+		for before := start; unicode.IsMark(r); { // the letter under an accent
+			before -= size
+			r, size = utf8.DecodeLastRuneInString(txt[:before])
+		}
+		if r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r) {
 			continue
 		}
 		ip, last, end := dashedQuad(txt, i+1)
@@ -812,11 +816,19 @@ func scrubCloudNames(txt string, out func(net.IP) bool) string {
 			continue
 		}
 		run := end
-		for run < len(txt) && strings.IndexByte("0123456789abcdefABCDEF.:", txt[run]) >= 0 {
+		for run < len(txt) && run-last < maxIPText && strings.IndexByte("0123456789abcdefABCDEF.:", txt[run]) >= 0 {
 			run++
 		}
-		if a := net.ParseIP(strings.TrimRight(txt[last:run], ".")); a != nil && out(a) {
-			end = last + len(strings.TrimRight(txt[last:run], "."))
+		// The longest address there, whatever follows it (":80", ".com").
+		for ; run > end; run-- {
+			a := net.ParseIP(txt[last:run])
+			if a == nil && !zeroPaddedQuad(txt[last:run]) {
+				continue
+			}
+			if a == nil || out(a) {
+				end = run
+			}
+			break
 		}
 		b.WriteString(txt[done:start])
 		b.WriteString(outOfScope)

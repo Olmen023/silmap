@@ -7,63 +7,6 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
-### Fixed
-
-- An out-of-scope address written with non-ASCII decimal digits (keycaps and
-  underlined ones included), full stops or colons, or full-width hex letters is
-  now redacted like the ASCII one. Raised dots, superscript, subscript and
-  circled digits are not read as an address.
-- CDP, DTP, VTP and STP frames behind 802.1Q or 802.1ad tags are no longer
-  lost.
-- LLDP: a device announcing several management addresses is listed by the first
-  usable IPv4 one. Only the last was read, so an IPv6 one after it could lose
-  the address, or the whole device when it was out of scope.
-- EIGRP: an ACK is no longer reported as a router without authentication, and a
-  packet cut inside the authentication TLV is `auth-unknown`.
-- VRRP: CARP (pfSense, OPNsense, OpenBSD) is no longer read as VRRP with
-  invented virtual addresses. A VRRPv2 packet must now carry its authentication
-  data (RFC 3768).
-- NBT-NS: the `INet~Services` group of old IIS servers no longer makes them
-  domain controllers.
-- OSPF: the instance ID (RFC 6549) is no longer read as part of the
-  authentication type, and type 3 (RFC 7474) is reported as `auth-crypto`.
-- DHCP: options carried in the `file` and `sname` fields (option 52) are read.
-- On Unix, `-o /dev/stdout`, `/dev/stderr` and `/dev/fd/N` write to the open
-  descriptor, so a redirected file is appended to or continued, never replaced
-  by a rename (which, as root, could replace `/dev/stdout` itself).
-- A pcap whose header snaplen is 0 or smaller than a record now loads; records
-  over 256 KiB are still rejected.
-- Live-capture error messages no longer start with `silmap: silmap:`.
-- **Routed NetBIOS is not attributed to the router.** An NBT-NS or Browser
-  datagram from another in-scope subnet carries the router's MAC, so one was
-  enough to give the router that host's name and OS and report it as an
-  ARP-spoofing suspect. When the frame looks routed (unicast, TTL 1 to 16 below
-  64, 128 or 255) and its address is bound to no MAC, the remote host is now
-  listed by its IP. An address already bound to a MAC is recorded as before, so
-  someone forwarding a neighbour's traffic still shows as an IP conflict. With
-  `-db`, the MACs left out are kept in a new table, `routed_ips`. Known limit:
-  forging the TTL keeps a MAC out of that event.
-- **A virtual router MAC is not an ARP-spoofing suspect** (HSRP, VRRP, GLBP)
-  while no other MAC claims any of its addresses; when one does, it is still
-  flagged. Known limit: a forged virtual MAC nobody contests is not flagged.
-- **A domain or workgroup that a host announced is a known name,** no longer a
-  poisoning candidate, and so is a long name NetBIOS cut to 15 bytes. Never for
-  WPAD or ISATAP, nor on the word of a name-poisoning suspect. Known limit:
-  announcing a domain hides that name.
-- **The printed OS confidence stops at 99%** (0.99 in CSV). JSON and the graphs
-  keep the exact value.
-- **A DHCP server is not a silent host.**
-- **Weak routing authentication names all the router's IPv4 addresses.** With
-  several, the one shown could be another interface; the rest are now in the
-  new JSON field `other_ips` and as "(also ...)" in text and Markdown.
-- **A ROE file saved with a UTF-8 byte order mark loads.** Windows PowerShell
-  5.1 writes one. Only one, at the start, is skipped; every other check stays.
-- **A dropped SSH session ends the capture like Ctrl-C** (SIGHUP), with
-  `session_stop` and the report, instead of losing both. Under `nohup` the
-  capture goes on.
-- **An out-of-scope address in a cloud host name is redacted**
-  (`ip-192-168-5-9`). Only that exact form: `vip-1-2-3-4` or `rack-1-2-3-4` stay.
-
 ## [0.3.0] - YYYY-MM-DD
 
 Finds IPv6 hosts (opt-in, with `"ipv6_link_local": true` in the ROE), reports
@@ -84,12 +27,16 @@ Output:
 - **In the graph, a name asked for from an address that several hosts hold**
   hangs from that `ip:` node, not from each host.
 - **New JSON fields,** none removed or renamed: `meta.ipv6_link_local`,
-  `ipv6_prefixes`, `suspected_name_poisoning`, `suspected_arp_sweeps`, and
-  `answered_by` and `answered_by_more` in `queried_unseen`.
+  `ipv6_prefixes`, `suspected_name_poisoning`, `suspected_arp_sweeps`,
+  `answered_by` and `answered_by_more` in `queried_unseen`, and `other_ips` in
+  `weak_routing_auth`.
 - **Some existing JSON fields hold something else.** `silent_hosts` leaves out
-  the addresses only a suspected sweep asked for, `queried_unseen` merges the
-  spellings of one name and keeps the names a suspected poisoner answered,
+  the addresses only a suspected sweep asked for and the DHCP servers,
+  `queried_unseen` merges the spellings of one name, leaves out announced
+  domains and keeps the names a suspected poisoner answered,
   `ips` lists IPv4 first, and `truncated` has new keys.
+- **A host seen only through a router can have no MAC:** its NetBIOS no longer
+  counts as the router's.
 - **Some hosts change role or OS.** Windows desktops are no longer servers, IP
   phones no longer network devices, Samba servers no longer Windows or Apple,
   and TVs, speakers and NAS boxes no longer Apple for using AirPlay, HomeKit or
@@ -117,6 +64,9 @@ stops and still writes the report (if it fails at the start, nothing runs); if
 the database cannot be written, it stops without a report; if either fails to
 close, the report is written.
 
+A live capture now also ends on SIGHUP (a dropped SSH session) with its report;
+use `nohup` or `tmux` to keep it going.
+
 An existing `-db` still works and gains tables and an index when it is opened.
 In a database written by 0.2.0, a host with 64 addresses is still left out of
 the report; a new file lifts that.
@@ -132,6 +82,12 @@ the report; a new file lifts that.
 - Live capture is not promiscuous, so the network card may drop multicast the
   host has not joined, IPv4 and IPv6 alike.
 - ARP-sweep and name-poisoning suspects are leads, not verdicts.
+- ARP-spoofing suspects can be avoided: by a MAC in the virtual-router format
+  that no other MAC contests, or, for NetBIOS frames alone, by a forged TTL or
+  by relaying a victim that is never seen directly.
+- Announcing a domain hides that name from the poisoning candidates.
+- Under `nohup`, if stderr is a pipe and its reader dies, the next message ends
+  silmap without a report. Send stderr to a file.
 
 ### Added
 
@@ -339,6 +295,63 @@ the report; a new file lifts that.
 
 ### Fixed
 
+- An out-of-scope address written with non-ASCII decimal digits (keycaps and
+  underlined ones included), full stops or colons, or full-width hex letters is
+  now redacted like the ASCII one. Raised dots, superscript, subscript and
+  circled digits are not read as an address.
+- CDP, DTP, VTP and STP frames behind 802.1Q or 802.1ad tags are no longer
+  lost.
+- LLDP: a device announcing several management addresses is listed by the first
+  usable IPv4 one. Only the last was read, so an IPv6 one after it could lose
+  the address, or the whole device when it was out of scope. The
+  device is still left out when that first IPv4 address is out of scope.
+- EIGRP: an ACK is no longer reported as a router without authentication, and a
+  packet cut inside the authentication TLV is `auth-unknown`.
+- VRRP: CARP (pfSense, OPNsense, OpenBSD) is no longer read as VRRP with
+  invented virtual addresses. A VRRPv2 packet must now carry its authentication
+  data (RFC 3768).
+- NBT-NS: the `INet~Services` group of old IIS servers no longer makes them
+  domain controllers.
+- OSPF: the instance ID (RFC 6549) is no longer read as part of the
+  authentication type, and type 3 (RFC 7474) is reported as `auth-crypto`.
+- DHCP: options carried in the `file` and `sname` fields (option 52) are read.
+- On Unix, `-o /dev/stdout`, `/dev/stderr` and `/dev/fd/N` write to the open
+  descriptor, so a redirected file is appended to or continued, never replaced
+  by a rename (which, as root, could replace `/dev/stdout` itself).
+- A pcap whose header snaplen is 0 or smaller than a record now loads; records
+  over 256 KiB are still rejected.
+- Live-capture error messages no longer start with `silmap: silmap:`.
+- **Routed NetBIOS is not attributed to the router.** An NBT-NS or Browser
+  datagram from another in-scope subnet carries the router's MAC, so one was
+  enough to give the router that host's name and OS and report it as an
+  ARP-spoofing suspect. When the frame looks routed (unicast, TTL 1 to 16 below
+  64, 128 or 255) and its address is bound to no MAC, the remote host is now
+  listed by its IP. An address already bound to a MAC is recorded as before, so
+  someone forwarding a neighbour's traffic still shows as an IP conflict. With
+  `-db`, the MACs left out are kept in a new table, `routed_ips`. Known limits:
+  forging the TTL keeps a MAC out of that event, and an attacker relaying a
+  victim never seen directly looks like its router.
+- **A virtual router MAC is not an ARP-spoofing suspect** (HSRP, VRRP, GLBP)
+  while no other MAC claims any of its addresses; when one does, it is still
+  flagged. Known limit: a forged virtual MAC nobody contests is not flagged.
+- **A domain or workgroup that a host announced is a known name,** no longer a
+  poisoning candidate, and so is a long name NetBIOS cut to 15 bytes. Never for
+  WPAD or ISATAP, nor on the word of a name-poisoning suspect. Known limits:
+  announcing a domain hides that name, and long names that share their first
+  15 bytes look the same.
+- **The printed OS confidence stops at 99%** (0.99 in CSV). JSON and the graphs
+  keep the exact value.
+- **A DHCP server is not a silent host.**
+- **Weak routing authentication names all the router's IPv4 addresses.** With
+  several, the one shown could be another interface; the rest are now in the
+  new JSON field `other_ips` and as "(also ...)" in text and Markdown.
+- **A ROE file saved with a UTF-8 byte order mark loads.** Windows PowerShell
+  5.1 writes one. Only one, at the start, is skipped; every other check stays.
+- **A dropped SSH session (with a terminal) ends the capture like Ctrl-C** (SIGHUP), with
+  `session_stop` and the report, instead of losing both. Under `nohup` the
+  capture goes on.
+- **An out-of-scope address in a cloud host name is redacted**
+  (`ip-192-168-5-9`). Only that exact form: `vip-1-2-3-4` or `rack-1-2-3-4` stay.
 - **A capped active sweep reaches every in-scope network.** Only the first
   2^20 hosts of the scope were sampled, so with `10.0.0.0/8` listed before
   `192.168.1.0/24` the /24 got no probe and nothing said so. The cap is now

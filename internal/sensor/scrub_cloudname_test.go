@@ -25,7 +25,15 @@ func TestScrubCloudName(t *testing.T) {
 		"ip-１９２-１６８-５-９":                              outOfScope,
 		"gw ip-١٩٢-١٦٨-٥-٩":                           "gw " + outOfScope,
 		// The last octet may start a dotted address: none of it stays.
-		"ip-1-2-3-192.168.5.9": outOfScope,
+		"ip-1-2-3-192.168.5.9":              outOfScope,
+		"ip-1-2-3-192.168.5.9:80":           outOfScope + ":80",
+		"ip-1-2-3-192.168.5.9.com":          outOfScope + ".com",
+		"ip-1-2-3-192.168.5.9.corp.example": outOfScope + ".corp.example",
+		"ip-1-2-3-192.168.005.009":          outOfScope,
+		"ip-1-2-3-10.0.0.5":                 outOfScope + ".0.0.5", // in scope: nothing to hide
+		// An accent belongs to the letter under it, whatever else is redacted.
+		"cafe\u0301ip-1-2-3-4 8.8.8.8": "cafe\u0301ip-1-2-3-4 " + outOfScope,
+		"x \u0301ip-1-2-3-4":           "x \u0301" + outOfScope,
 	} {
 		ev := model.Event{Protocol: model.ProtoDHCP, Device: in, Summary: in}
 		s.scopeFacts(&ev)
@@ -35,7 +43,7 @@ func TestScrubCloudName(t *testing.T) {
 	}
 	for _, keep := range []string{
 		"ip-10-0-0-5", "IP-10-0-0-5.eu-west-1.compute.internal", "ip-１０-０-０-５",
-		"vip-1-2-3-4", "zip-1-2-3-4", "a-ip-1-2-3-4", "2ip-1-2-3-4", "éip-1-2-3-4",
+		"vip-1-2-3-4", "zip-1-2-3-4", "a-ip-1-2-3-4", "2ip-1-2-3-4", "éip-1-2-3-4", "e\u0301ip-1-2-3-4",
 		"ip-1-2-3-4-5", "ip-300-1-2-3", "ip-1-2-3-256", "ip-01-2-3-4", "ip-1-2-3-04", "ip-1-2-3",
 		"ip-1-2-3-4b", "ip-1-2-3-4é", "ip-1-2--3-4", "ip 1-2-3-4", "ip-1.2-3-4",
 		"sw-10-20-30-40", "rack-1-2-3-4", "2024-12-23-10",

@@ -797,10 +797,11 @@ func (m *Memory) RoutedSource(ip, mac string, ts time.Time) (bool, error) {
 // withRouted returns the bindings Conflicts works on: to each IP that has a
 // binding it adds the frame MACs RoutedSource set aside for it, so a forwarder
 // seen before the address's owner still shows as a second claimant. An IP with
-// no binding of its own stays out: that is ordinary routing. bindings is not
+// no binding of its own stays out: that is ordinary routing. Each side is capped
+// on its own, so an IP can show up to twice maxMACsPerIP MACs. bindings is not
 // modified.
 func withRouted(bindings, routed map[string]map[string]sighting) map[string]map[string]sighting {
-	if len(routed) >= 0 {
+	if len(routed) == 0 {
 		return bindings
 	}
 	out := maps.Clone(bindings)
@@ -810,17 +811,13 @@ func withRouted(bindings, routed map[string]map[string]sighting) map[string]map[
 		}
 		merged := maps.Clone(bindings[ip])
 		for mac, w := range macs {
-			old, ok := merged[mac]
-			switch {
-			case ok:
+			if old, ok := merged[mac]; ok {
 				if old.first.Before(w.first) {
 					w.first = old.first
 				}
 				if old.last.After(w.last) {
 					w.last = old.last
 				}
-			case len(merged) >= maxMACsPerIP:
-				continue
 			}
 			merged[mac] = w
 		}

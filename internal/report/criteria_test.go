@@ -74,14 +74,19 @@ func TestAnnouncedDomainIsKnown(t *testing.T) {
 // NetBIOS cuts names to 15 bytes.
 func TestTruncatedNetBIOSNameIsKnown(t *testing.T) {
 	const long = "madrid-filesrv-01" // 17 bytes
-	server := model.Host{IP: "10.0.0.2", MAC: "a", Hostnames: []string{strings.ToUpper(long[:15])}}
+	server := model.Host{IP: "10.0.0.2", MAC: "a", Hostnames: []string{strings.ToUpper(long[:15])}, Sources: []string{"nbt-ns"}}
 	if got := unseenNames([]model.Host{server}, asked(long, "madrid-other-server")); !slices.Equal(got, []string{"madrid-other-server"}) {
 		t.Errorf("unseen = %v, want the other name only", got)
 	}
 	// A shorter hostname is not a cut form.
-	short := model.Host{IP: "10.0.0.2", MAC: "a", Hostnames: []string{long[:14]}}
+	short := model.Host{IP: "10.0.0.2", MAC: "a", Hostnames: []string{long[:14]}, Sources: []string{"nbt-ns"}}
 	if got := unseenNames([]model.Host{short}, asked(long)); len(got) != 1 {
 		t.Errorf("unseen = %v, a 14-byte hostname is no cut", got)
+	}
+	// Neither is a 15-byte name the host gave over another protocol.
+	mdns := model.Host{IP: "10.0.0.2", MAC: "a", Hostnames: []string{long[:15]}, Sources: []string{"mdns", "dhcp"}}
+	if got := unseenNames([]model.Host{mdns}, asked(long)); len(got) != 1 {
+		t.Errorf("unseen = %v, want the name kept without NetBIOS", got)
 	}
 	// A dotted name is not a NetBIOS name.
 	if got := unseenNames([]model.Host{server}, asked(long+".corp.example")); len(got) != 1 {
@@ -102,7 +107,7 @@ func TestTruncatedNetBIOSNameIsKnown(t *testing.T) {
 	// A cut inside a multi-byte character is not matched.
 	const utf = "aaaaaaaaaaaaaaéx" // é takes bytes 14 and 15
 	for _, hn := range []string{utf[:14] + "�", utf[:15], utf[:14] + "z"} {
-		h := model.Host{IP: "10.0.0.2", MAC: "a", Hostnames: []string{hn}}
+		h := model.Host{IP: "10.0.0.2", MAC: "a", Hostnames: []string{hn}, Sources: []string{"browser"}}
 		if got := unseenNames([]model.Host{h}, asked(utf)); len(got) != 1 {
 			t.Errorf("hostname %q: unseen = %q, want the name kept", hn, got)
 		}
@@ -144,5 +149,14 @@ func TestDHCPServerIsNotSilent(t *testing.T) {
 	inv := BuildInventory(nil, nil, []string{"10.0.0.2", "10.0.0.3"}, facts, nil, nil)
 	if !slices.Equal(inv.SilentHosts, []string{"10.0.0.3"}) {
 		t.Errorf("silent = %v, want only 10.0.0.3", inv.SilentHosts)
+	}
+}
+
+// A name-poisoning suspect without a MAC (seen only routed) is named by its IP.
+func TestNamePoisonerNoteWithoutMAC(t *testing.T) {
+	id := func(s string) string { return "<" + s + ">" }
+	got := namePoisonerNote(NamePoisoner{IP: "10.0.0.66", Names: []string{"a"}}, id)
+	if !strings.HasPrefix(got, "<10.0.0.66> holds 1 names") {
+		t.Errorf("note = %q", got)
 	}
 }

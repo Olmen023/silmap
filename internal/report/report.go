@@ -442,7 +442,7 @@ func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenN
 
 // unresolvedNamesExcluding is unresolvedNames where a domain or workgroup a
 // host announced is known too, as is a longer single-label name whose first 15
-// bytes are a known 15-byte hostname (both never for a high-value name), and
+// bytes are the 15-byte hostname of a host seen over NetBIOS (both never for a high-value name), and
 // where the hostnames of the
 // name-poisoning suspects do not make a name known: a poisoner answers every
 // query with its own address, so counting those names as announced would hide
@@ -485,6 +485,9 @@ func unresolvedNamesExcluding(hosts []model.Host, queriers map[string][]string, 
 		addNames(h, func(n string) { known[n] = true })
 		if h.Domain != "" {
 			domains[normalizeName(h.Domain)] = true
+		}
+		if !slices.Contains(h.Sources, string(model.ProtoNBTNS)) && !slices.Contains(h.Sources, string(model.ProtoBrowser)) {
+			continue // no NetBIOS name, so none cut by it
 		}
 		for _, n := range h.Hostnames {
 			if len(n) == netbiosNameLen {

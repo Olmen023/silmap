@@ -1441,12 +1441,13 @@ func (s *SQLite) NetFacts() []NetFact {
 	return out
 }
 
-// unloggedBindingsSQL lists the (ip, mac) pairs of IPs with several MACs that
-// the observation log has no row for. The NOT EXISTS repeats the terms of the
+// unloggedBindingsSQL lists the (ip, mac) pairs of IPs with several MACs, or with
+// a MAC in routed_ips, that the observation log has no row for. The NOT EXISTS repeats the terms of the
 // partial index observations_ip_mac (non-empty src_ip and src_mac), without
 // which SQLite cannot use it and scans the whole log once per pair.
 const unloggedBindingsSQL = `SELECT m.ip, m.mac FROM ip_macs m
-	 WHERE m.ip IN (SELECT ip FROM ip_macs GROUP BY ip HAVING COUNT(*) > 1)
+	 WHERE m.ip IN (SELECT ip FROM ip_macs GROUP BY ip HAVING COUNT(*) > 1
+	     UNION SELECT ip FROM routed_ips)
 	   AND NOT EXISTS (SELECT 1 FROM observations o
 	     WHERE o.src_ip = m.ip AND o.src_mac = m.mac AND o.src_ip != '' AND o.src_mac != '')`
 

@@ -251,3 +251,27 @@ func TestNotRoutedKeepsSourceMAC(t *testing.T) {
 		})
 	}
 }
+
+// An attacker claiming the gateway and forwarding a neighbour's NetBIOS is a
+// suspect whether the neighbour itself is seen before or after.
+func TestRoutedForwarderClaimingGatewayIsSuspect(t *testing.T) {
+	ack := dhcpAck(net.HardwareAddr{0x00, 0x14, 0x22, 0, 0, 0x70}, net.IP{10, 0, 0, 70})
+	gw := arpReply(attackerMAC, net.IP{10, 0, 0, 1})
+	forwarded := routedReg(attackerMAC, net.IP{10, 0, 0, 50}, "NEIGHBOUR")
+	owner := arpReply(neighbourMAC, net.IP{10, 0, 0, 50})
+	for name, frames := range map[string][][]byte{
+		"forwarded first": {ack, gw, forwarded, owner},
+		"owner first":     {ack, gw, owner, forwarded},
+		"gateway last":    {ack, forwarded, owner, gw},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBothBackends(t, frames, func(t *testing.T, inv report.Inventory) {
+				s := inv.SuspectedARPSpoofing
+				if len(s) != 1 || s[0].MAC != attackerMAC.String() ||
+					!slices.Equal(s[0].OtherIPs, []string{"10.0.0.50"}) || !slices.Equal(s[0].ClaimedByOthers, []string{"10.0.0.50"}) {
+					t.Errorf("suspects = %+v, want the attacker with the neighbour's address", s)
+				}
+			})
+		})
+	}
+}

@@ -76,10 +76,11 @@ the crashing inputs it has found kept as regression seeds.
   `.local` hosts over mDNS) that never announce, each annotated with the hosts
   that asked — concrete Responder / spoofing targets, not just a list of
   missing names. A domain or workgroup that a host announced counts as known,
-  and so does a longer name without dots whose first 15 bytes are a known
-  15-byte hostname (NetBIOS cuts names there). Neither applies to WPAD or
+  and so does a longer name without dots whose first 15 bytes are the hostname
+  of a host seen over NetBIOS (which cuts names there). Neither applies to WPAD or
   ISATAP, nor on the word of a name-poisoning suspect. Known limit: an
-  attacker who announces a domain hides that name from the candidates.
+  attacker who announces a domain hides that name from the candidates, and long
+  names that share their first 15 bytes look the same.
 - Silent hosts: in-scope IPs the segment ARP-requests (who-has) that never
   announce themselves — silent or down hosts, and candidate targets, found
   passively. A DHCP server's address is not listed. Addresses that only a
@@ -113,7 +114,8 @@ the crashing inputs it has found kept as regression seeds.
   address (`3232235777`), and cloud default host names (`ip-192-168-5-9`,
   where the domain after it is kept). It does not hide addresses encoded any
   other way (`sw-192-168-5-9`, `192-168-5-9`, `ip_192_168_5_9`,
-  `ip-c0a80509`, `ec2-192-168-5-9`), nor names that identify a machine
+  `ip-c0a80509`, `ec2-192-168-5-9`, or non-ASCII letters or hyphens in the cloud
+  form), nor names that identify a machine
   without an address.
 - Primary address: a host seen at both IPv4 and IPv6 addresses is listed by
   its first IPv4 address; its IPv6 addresses (link-local `fe80::` and global)
@@ -165,7 +167,8 @@ the crashing inputs it has found kept as regression seeds.
   recorded as usual, so forwarding a neighbour's traffic still shows as an IP
   conflict; a MAC left out earlier counts in it too. Known limits: whoever
   forges the TTL of a unicast NetBIOS frame can keep their MAC out of that
-  event; other protocols routed unicast are not judged, and one that binds the
+  event; an attacker relaying a victim never seen directly looks like its
+  router; other protocols routed unicast are not judged, and one that binds the
   remote address to the router's MAC ends the exception for that address; a
   host listed by IP alone is taken over only by a MAC first seen at that
   address, so an already known MAC that claims it gives a second row.
@@ -654,14 +657,16 @@ are unchanged.
 ### Stopping a capture and dropped SSH sessions
 
 A live capture ends at the ROE deadline, or earlier on Ctrl-C (SIGINT),
-SIGTERM or SIGHUP, which is what a dropped SSH session sends. All of them end
+SIGTERM or SIGHUP, which is what a dropped SSH session with a terminal sends
+(without one, `ssh host silmap ...`, no signal may arrive). All of them end
 it the same way: the active sweep stops, the audit log gets `session_stop` and
 the report is written.
 
 After a hangup the terminal is usually gone, so give `-o <file>`: a report
 printed to stdout is then lost and silmap exits with a non-zero status. The
 file at `-o` is either the whole report or is not written (a temporary file is
-renamed into place; a device, a FIFO or `/dev/stdout` is written directly).
+renamed into place; a device, a FIFO or `/dev/stdout` is written directly, and
+a FIFO waits for its reader).
 Messages on stderr that can no longer be written are dropped and do not stop
 the report.
 
