@@ -107,6 +107,11 @@ func (NDP) Parse(f sensor.Frame) (*model.Event, bool) {
 				if len(o.value) != 30 {
 					continue
 				}
+				// Without the L flag the prefix is not said to be on-link, and
+				// valid lifetime 0 withdraws it (RFC 4861 section 4.6.2).
+				if o.value[1]&0x80 == 0 || binary.BigEndian.Uint32(o.value[2:6]) == 0 {
+					continue
+				}
 				plen := int(o.value[0])
 				if plen < 1 || plen > 128 {
 					continue
@@ -120,7 +125,8 @@ func (NDP) Parse(f sensor.Frame) (*model.Event, bool) {
 					prefixes = append(prefixes, p)
 				}
 			case 25: // RDNSS: 2 reserved + 4 lifetime + N×16 addresses
-				if len(o.value) < 6 {
+				// Lifetime 0: these servers must no longer be used (RFC 8106).
+				if len(o.value) < 6 || binary.BigEndian.Uint32(o.value[2:6]) == 0 {
 					continue
 				}
 				for i := 6; i+16 <= len(o.value) && len(ev.Resolvers) < 8; i += 16 {
@@ -129,7 +135,7 @@ func (NDP) Parse(f sensor.Frame) (*model.Event, bool) {
 					}
 				}
 			case 31: // DNSSL: 2 reserved + 4 lifetime + DNS-label names
-				if len(o.value) >= 6 {
+				if len(o.value) >= 6 && binary.BigEndian.Uint32(o.value[2:6]) != 0 {
 					if n := dnsLabelName(o.value[6:]); n != "" && ev.NetDomain == "" {
 						ev.NetDomain = n
 					}

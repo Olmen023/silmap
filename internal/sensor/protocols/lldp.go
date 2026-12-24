@@ -1,6 +1,7 @@
 package protocols
 
 import (
+	"encoding/binary"
 	"net"
 
 	"github.com/google/gopacket/layers"
@@ -41,8 +42,12 @@ func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
 		role = lldpRole(info.SysCapabilities)
 		ip = lldpFirstMgmtIP(lldp.(*layers.LinkLayerDiscovery).Values)
 		// The port VLAN ID lives in the 802.1 organizationally-specific TLVs.
-		if i8021, err := info.Decode8021(); err == nil {
-			vlan = i8021.PVID
+		// Not info.Decode8021: it panics on some malformed TLVs, which would
+		// lose the neighbour.
+		for _, o := range info.OrgTLVs {
+			if o.OUI == layers.IEEEOUI8021 && o.SubType == layers.LLDP8021SubtypePortVLANID && len(o.Info) >= 2 {
+				vlan = binary.BigEndian.Uint16(o.Info)
+			}
 		}
 	}
 	if mac == "" && ip == "" && host == "" {

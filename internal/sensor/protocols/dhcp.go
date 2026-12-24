@@ -145,14 +145,16 @@ func dhcpHostAddr(ip net.IP) bool {
 
 // safeDecodeDHCP decodes a DHCPv4 payload, recovering from a panic. gopacket's
 // DHCPv4 option parser can panic (slice bounds) on a malformed length byte in
-// untrusted traffic; a crafted packet must not crash the sensor.
+// untrusted traffic; a crafted packet must not crash the sensor. A hardware
+// address longer than the 16-byte chaddr field is refused: gopacket would read
+// it from the fields after it, or past the end of data.
 func safeDecodeDHCP(d *layers.DHCPv4, data []byte) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
 		}
 	}()
-	return d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
+	return len(data) > 2 && data[2] <= 16 && d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
 }
 
 // dhcpOverload appends to d the options that option 52 says are in `file` and
