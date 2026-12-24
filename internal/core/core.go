@@ -153,7 +153,7 @@ func (c *Correlator) Consume(events <-chan model.Event) error {
 				return err
 			}
 		}
-		// Advertised IPv6 on-link prefixes (NDP Router Advertisement), likewise
+		// Advertised IPv6 prefixes (NDP Router Advertisement), likewise
 		// network-wide. The report renders this fact kind in a later commit.
 		for _, p := range e.Prefixes {
 			if err := c.store.AddNetFact("ipv6-prefix", cleanText(p)); err != nil {

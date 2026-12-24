@@ -84,11 +84,13 @@ func TestMDNSLinkLocalAndGlobalAddress(t *testing.T) {
 // The service comes from the service type, never from the instance name.
 func TestServiceLabelIgnoresInstanceName(t *testing.T) {
 	for in, want := range map[string]string{
-		"office_printer._http._tcp.local": "http",
-		"backup_smb._nfs._tcp.local":      "nfs",
-		"a._ipp.b._http._tcp.local":       "http",
-		"_printer._sub._http._tcp.local":  "printer",
-		"_universal._sub._ipp._tcp.local": "printer",
+		"office_printer._http._tcp.local":    "http",
+		"backup_smb._nfs._tcp.local":         "nfs",
+		"a._ipp.b._http._tcp.local":          "http",
+		"x._printer._tcp.y._http._tcp.local": "http",
+		"My._tcp box._ipp._udp.local":        "printer",
+		"_printer._sub._http._tcp.local":     "printer",
+		"_universal._sub._ipp._tcp.local":    "printer",
 	} {
 		if got := serviceLabel(in); got != want {
 			t.Errorf("serviceLabel(%q) = %q, want %q", in, got, want)

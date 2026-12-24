@@ -209,14 +209,15 @@ func parseLine(line string) []string {
 	return rec
 }
 
-// ouiHeader reports whether rec starts with the IEEE header (case-insensitive).
+// ouiHeader reports whether rec starts with the IEEE header (case-insensitive,
+// a byte-order mark inside a quoted field tolerated).
 func ouiHeader(rec []string) bool {
 	if len(rec) < 3 {
 		return false
 	}
 	want := []string{"registry", "assignment", "organization name"}
 	for i, w := range want {
-		f := strings.TrimSpace(rec[i])
+		f := strings.TrimSpace(strings.TrimPrefix(rec[i], "\ufeff"))
 		if !strings.EqualFold(f, w) {
 			return false
 		}

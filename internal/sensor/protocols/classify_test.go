@@ -110,25 +110,26 @@ func TestServiceLabel(t *testing.T) {
 
 func TestLLDPRole(t *testing.T) {
 	cases := []struct {
-		caps layers.LLDPCapabilities
+		caps uint16
 		want string
 	}{
-		{layers.LLDPCapabilities{Router: true}, "network-device"},
-		{layers.LLDPCapabilities{Bridge: true}, "network-device"},
-		{layers.LLDPCapabilities{WLANAP: true}, "wifi-ap"},
-		{layers.LLDPCapabilities{Phone: true}, "phone"},
-		{layers.LLDPCapabilities{StationOnly: true}, "workstation"},
-		{layers.LLDPCapabilities{Bridge: true, Phone: true}, "phone"},
-		{layers.LLDPCapabilities{Bridge: true, WLANAP: true}, "wifi-ap"},
-		{layers.LLDPCapabilities{Router: true, Phone: true}, "network-device"},
-		{layers.LLDPCapabilities{}, ""},
+		{layers.LLDPCapsRouter, "network-device"},
+		{layers.LLDPCapsBridge, "network-device"},
+		{layers.LLDPCapsWLANAP, "wifi-ap"},
+		{layers.LLDPCapsPhone, "phone"},
+		{layers.LLDPCapsStationOnly, "workstation"},
+		{layers.LLDPCapsBridge | layers.LLDPCapsPhone, "phone"},
+		{layers.LLDPCapsBridge | layers.LLDPCapsWLANAP, "wifi-ap"},
+		{layers.LLDPCapsRouter | layers.LLDPCapsPhone, "network-device"},
+		{0, ""},
 	}
 	for _, c := range cases {
-		// Enabled caps preferred; also check the system-cap fallback.
-		if got := lldpRole(layers.LLDPSysCapabilities{EnabledCap: c.caps}); got != c.want {
+		// Enabled caps preferred, else the system ones; undefined bits (1<<12)
+		// count as none.
+		if got := lldpRole(layers.LLDPCapsDocSis, c.caps|1<<12); got != c.want {
 			t.Errorf("lldpRole(enabled %+v) = %q, want %q", c.caps, got, c.want)
 		}
-		if got := lldpRole(layers.LLDPSysCapabilities{SystemCap: c.caps}); got != c.want {
+		if got := lldpRole(c.caps, 1<<12); got != c.want {
 			t.Errorf("lldpRole(system %+v) = %q, want %q", c.caps, got, c.want)
 		}
 	}

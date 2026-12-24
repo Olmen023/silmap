@@ -15,7 +15,7 @@ import (
 // Solicitation, Router Advertisement, Neighbor Solicitation, Neighbor
 // Advertisement and Redirect. NDP is IPv6's replacement for ARP plus router
 // discovery: a Router Advertisement names the default gateway and advertises
-// on-link prefixes and DNS servers, and a Neighbor Advertisement is the main
+// prefixes and DNS servers, and a Neighbor Advertisement is the main
 // evidence that binds a MAC to its global and privacy addresses. silmap only
 // decodes the received frame; it never speaks NDP.
 //
@@ -107,9 +107,10 @@ func (NDP) Parse(f sensor.Frame) (*model.Event, bool) {
 				if len(o.value) != 30 {
 					continue
 				}
-				// Without the L flag the prefix is not said to be on-link, and
-				// valid lifetime 0 withdraws it (RFC 4861 section 4.6.2).
-				if o.value[1]&0x80 == 0 || binary.BigEndian.Uint32(o.value[2:6]) == 0 {
+				// Valid lifetime 0 withdraws the prefix. The on-link (L) flag is
+				// not required: hosts take addresses from a prefix by its A
+				// flag alone, so a rogue router could hide one without L.
+				if binary.BigEndian.Uint32(o.value[2:6]) == 0 {
 					continue
 				}
 				plen := int(o.value[0])

@@ -211,12 +211,9 @@ func serviceLabel(name string) string {
 		return ""
 	}
 	// Only the service type counts: the "_service" label right before
-	// "._tcp"/"._udp", with its subtype ("_printer._sub._http._tcp") if any.
+	// the last "._tcp"/"._udp", with its subtype ("_printer._sub._http._tcp") if any.
 	// The instance name before it is free text ("office_printer").
-	k := strings.Index(s, "._tcp")
-	if k < 0 {
-		k = strings.Index(s, "._udp")
-	}
+	k := max(strings.LastIndex(s, "._tcp"), strings.LastIndex(s, "._udp"))
 	if k < 0 {
 		return ""
 	}

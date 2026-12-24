@@ -9,22 +9,24 @@ version may change flags or report formats.
 
 ### Fixed
 
-- **A malformed LLDP TLV no longer hides the switch.** One bad 802.1 TLV
-  dropped the whole neighbour: name, role, management address and port VLAN.
+- **A malformed LLDP TLV no longer hides the switch.** A short 802.1 TLV
+  (VLAN name, protocol identity) dropped the whole neighbour, and other bad
+  ones lost the name, role or port VLAN that came after them.
 - **A CDP address list with no address no longer hides what follows it:** the
   switch's role, model and native VLAN.
 - **A DHCP message with an impossible hardware address length** (over 16
-  bytes) is ignored. It listed a host under a made-up MAC of up to 218 bytes.
+  bytes) no longer lists a host under a made-up MAC of up to 227 bytes. The
+  gateway, DNS and server it names are kept, now also when a server reply
+  carries no client address at all.
 - **AirPlay receivers no longer get the model `0,1,2`.** In a `_raop._tcp`
   record `md=` lists metadata types, not the model.
 - **An mDNS host listing two of its own addresses keeps its services and
   model.** They were left out as if the second address were another host's.
 - **The mDNS service comes from the service type only,** not from the instance
   name: `office_printer._http._tcp` is `http`, no longer `printer`.
-- **Withdrawn IPv6 DNS data is not reported.** A resolver or search domain
-  announced with lifetime 0 must no longer be used (RFC 8106).
-- **Only on-link prefixes are listed as on-link.** Those advertised without the
-  L flag, or with valid lifetime 0, are left out.
+- **Withdrawn IPv6 data is not reported:** a resolver, search domain or prefix
+  announced with lifetime 0. The README no longer calls the prefixes on-link:
+  those advertised without that flag are listed too, as before.
 - **GLBP groups 256 to 1023** are recognized as virtual gateway MACs.
 - **`-oui` loads a list with a byte-order mark and a quoted header,** as some
   programs save it.
@@ -167,7 +169,7 @@ the report; a new file lifts that.
   Duplicate Address Detection and Redirects: the IPv6 default gateway, the
   DHCPv6 managed/other flags, RDNSS resolvers, the DNSSL domain, and hosts
   with their link-local, global and privacy addresses, bound to a MAC only
-  when the advertisement carries that evidence. Advertised on-link prefixes
+  when the advertisement carries that evidence. Advertised prefixes
   are stored as a new network fact (`ipv6-prefix`, listed in the reports by a
   later entry below) when they lie inside an in-scope network. Messages with a hop
   limit other than 255, Router Advertisements and Redirects not sent from a
@@ -199,7 +201,7 @@ the report; a new file lifts that.
   reporters to keep engagement data out of public issues; blank issues are
   disabled and the issue chooser links to the private channel.
 
-- **Advertised IPv6 prefixes in the reports.** The on-link prefixes NDP
+- **Advertised IPv6 prefixes in the reports.** The prefixes NDP
   Router Advertisements announce (kept only inside an in-scope network) are
   now listed as "Advertised IPv6 prefixes (NDP)" in the summary and Markdown
   report and as `ipv6_prefixes` in the JSON inventory (a new, omitted-when-

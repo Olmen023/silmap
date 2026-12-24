@@ -404,7 +404,7 @@ DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
 - **NDP** (ICMPv6 133–137; only with `"ipv6_link_local": true` in the ROE) —
   IPv6 Neighbor Discovery: Router Advertisements name the IPv6 default
   gateway, whether hosts get addresses from DHCPv6 (`ndp-ra/managed`) or other
-  settings from it (`/other`), the advertised on-link prefixes (kept only when
+  settings from it (`/other`), the advertised prefixes (kept only when
   they lie inside an in-scope network; listed as "Advertised IPv6 prefixes
   (NDP)" in the summary and Markdown report and as `ipv6_prefixes` in the
   JSON inventory), RDNSS resolvers and the DNSSL search

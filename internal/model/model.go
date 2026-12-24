@@ -84,7 +84,7 @@ type Event struct {
 	Routes    []string
 	Resolvers []string
 	NetDomain string
-	// Prefixes are the IPv6 on-link prefixes a router advertises (NDP Router
+	// Prefixes are the IPv6 prefixes a router advertises (NDP Router
 	// Advertisement Prefix Information), in "2001:db8:1::/64" form: network-wide
 	// intel like Routes.
 	Prefixes []string

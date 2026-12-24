@@ -1,6 +1,7 @@
 package protocols
 
 import (
+	"bytes"
 	"net"
 
 	"github.com/google/gopacket"
@@ -79,9 +80,6 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 		ip = d.YourClientIP.String()
 	}
 
-	if mac == "" && ip == "" {
-		return nil, false
-	}
 	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoDHCP,
@@ -105,6 +103,10 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 		ev.Resolvers = dhcpIPs(&d, layers.DHCPOptDNS)
 		ev.NetDomain = dhcpOpt(&d, layers.DHCPOptDomainName)
 		ev.DHCPServer = first(dhcpIPs(&d, layers.DHCPOptServerID))
+	}
+	// A server reply describes the segment even when it names no client.
+	if mac == "" && ip == "" && len(ev.Routers)+len(ev.Resolvers) == 0 && ev.NetDomain == "" && ev.DHCPServer == "" {
+		return nil, false
 	}
 	return ev, true
 }
@@ -146,15 +148,20 @@ func dhcpHostAddr(ip net.IP) bool {
 // safeDecodeDHCP decodes a DHCPv4 payload, recovering from a panic. gopacket's
 // DHCPv4 option parser can panic (slice bounds) on a malformed length byte in
 // untrusted traffic; a crafted packet must not crash the sensor. A hardware
-// address longer than the 16-byte chaddr field is refused: gopacket would read
-// it from the fields after it, or past the end of data.
+// address longer than the 16-byte chaddr field is left out: gopacket would read
+// it from the fields after it, or past the end of data. The rest is kept, so
+// the length cannot hide a rogue server.
 func safeDecodeDHCP(d *layers.DHCPv4, data []byte) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
 		}
 	}()
-	return len(data) > 2 && data[2] <= 16 && d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
+	if len(data) > 2 && data[2] > 16 {
+		data = bytes.Clone(data)
+		data[2] = 0
+	}
+	return d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
 }
 
 // dhcpOverload appends to d the options that option 52 says are in `file` and

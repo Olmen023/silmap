@@ -1503,7 +1503,7 @@ type Inventory struct {
 	STPRoots    []string     `json:"stp_roots,omitempty"`
 	MgmtIPs     []MgmtAddr   `json:"mgmt_ips,omitempty"`
 	Routes      []string     `json:"routes,omitempty"`
-	// IPv6Prefixes are the on-link prefixes Router Advertisements announced
+	// IPv6Prefixes are the prefixes Router Advertisements announced
 	// (NDP, when the ROE enables ipv6_link_local), sorted by address.
 	IPv6Prefixes    []string           `json:"ipv6_prefixes,omitempty"`
 	QueriedUnseen   []UnseenName       `json:"queried_unseen,omitempty"`

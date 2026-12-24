@@ -1006,8 +1006,11 @@ func propDHCP(t *testing.T, data []byte, ev *model.Event) {
 	if ev.SrcIP != "" && !dhcpHostAddr(d.ClientIP) && (d.Operation != layers.DHCPOpReply || code == 2) {
 		t.Errorf("dhcp: SrcIP %q from yiaddr of op=%v type=%d", ev.SrcIP, d.Operation, code)
 	}
-	if ev.SrcIP == "" && ev.SrcMAC == "" {
-		t.Errorf("dhcp: event without a MAC or an IP")
+	if ev.SrcIP == "" && ev.SrcMAC == "" && len(ev.Routers)+len(ev.Resolvers) == 0 && ev.NetDomain == "" && ev.DHCPServer == "" {
+		t.Errorf("dhcp: event without a MAC, an IP or infrastructure")
+	}
+	if n := len(strings.ReplaceAll(ev.SrcMAC, ":", "")); n > 32 {
+		t.Errorf("dhcp: MAC %q is longer than the 16-byte chaddr", ev.SrcMAC)
 	}
 	// An event never comes from a frame the relay rule drops.
 	if dhcpRelayDropped(&d, udpDstPort(data)) {

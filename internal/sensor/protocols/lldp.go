@@ -36,20 +36,29 @@ func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
 
 	var host, role, ip string
 	var vlan uint16
-	if l := pkt.Layer(layers.LayerTypeLinkLayerDiscoveryInfo); l != nil {
-		info := l.(*layers.LinkLayerDiscoveryInfo)
-		host = info.SysName
-		role = lldpRole(info.SysCapabilities)
-		ip = lldpFirstMgmtIP(lldp.(*layers.LinkLayerDiscovery).Values)
-		// The port VLAN ID lives in the 802.1 organizationally-specific TLVs.
-		// Not info.Decode8021: it panics on some malformed TLVs, which would
-		// lose the neighbour.
-		for _, o := range info.OrgTLVs {
-			if o.OUI == layers.IEEEOUI8021 && o.SubType == layers.LLDP8021SubtypePortVLANID && len(o.Info) >= 2 {
-				vlan = binary.BigEndian.Uint16(o.Info)
+	// Read from the raw TLVs, not from LinkLayerDiscoveryInfo: gopacket stops
+	// filling it at the first TLV it rejects, and its 802.1 decoder panics on
+	// some malformed ones, which would lose the name or the whole neighbour.
+	values := lldp.(*layers.LinkLayerDiscovery).Values
+	for _, val := range values {
+		switch v := val.Value; val.Type {
+		case layers.LLDPTLVSysName:
+			host = string(v)
+		case layers.LLDPTLVSysCapabilities:
+			if len(v) >= 4 {
+				role = lldpRole(binary.BigEndian.Uint16(v), binary.BigEndian.Uint16(v[2:]))
+			}
+		case layers.LLDPTLVOrgSpecific:
+			// The port VLAN ID is an 802.1 TLV: OUI 00:80:c2, subtype 1. 0
+			// means the port has none.
+			if len(v) >= 6 && v[0] == 0x00 && v[1] == 0x80 && v[2] == 0xc2 && v[3] == layers.LLDP8021SubtypePortVLANID {
+				if id := binary.BigEndian.Uint16(v[4:]); id != 0 {
+					vlan = id
+				}
 			}
 		}
 	}
+	ip = lldpFirstMgmtIP(values)
 	if mac == "" && ip == "" && host == "" {
 		return nil, false
 	}
@@ -75,30 +84,28 @@ func (LLDP) Parse(f sensor.Frame) (*model.Event, bool) {
 // purpose: an IP phone commonly advertises Bridge+Telephone (its PC port is a
 // 2-port bridge) and an access point commonly advertises Bridge+WLAN, so
 // testing Bridge first would report both as network infrastructure.
-func lldpRole(c layers.LLDPSysCapabilities) string {
-	caps := c.EnabledCap
-	if !anyCap(caps) {
-		caps = c.SystemCap
+func lldpRole(system, enabled uint16) string {
+	caps := enabled & lldpCapsKnown
+	if caps == 0 {
+		caps = system
 	}
 	switch {
-	case caps.Router:
+	case caps&layers.LLDPCapsRouter != 0:
 		return "network-device"
-	case caps.Phone:
+	case caps&layers.LLDPCapsPhone != 0:
 		return "phone"
-	case caps.WLANAP:
+	case caps&layers.LLDPCapsWLANAP != 0:
 		return "wifi-ap"
-	case caps.Bridge:
+	case caps&layers.LLDPCapsBridge != 0:
 		return "network-device"
-	case caps.StationOnly:
+	case caps&layers.LLDPCapsStationOnly != 0:
 		return "workstation"
 	}
 	return ""
 }
 
-func anyCap(c layers.LLDPCapabilities) bool {
-	return c.Other || c.Repeater || c.Bridge || c.WLANAP || c.Router ||
-		c.Phone || c.DocSis || c.StationOnly || c.CVLAN || c.SVLAN || c.TMPR
-}
+// lldpCapsKnown are the capability bits 802.1AB defines (0 to 10).
+const lldpCapsKnown = 1<<11 - 1
 
 // lldpFirstMgmtIP returns the first usable IPv4 management address, else the
 // first usable IPv6 one. A device may send several Management Address TLVs

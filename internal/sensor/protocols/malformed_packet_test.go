@@ -20,11 +20,16 @@ func TestLLDPMalformed8021TLV(t *testing.T) {
 		"short VLAN name":         {0x00, 0x80, 0xc2, 3, 0, 10},
 		"short protocol identity": {0x00, 0x80, 0xc2, 4, 0xaa, 0xbb},
 		"empty port VLAN":         {0x00, 0x80, 0xc2, 1},
+		"cut OUI":                 {0x00, 0x80},
 	} {
 		var payload []byte
 		for _, tlv := range [][]byte{
 			lldpTLV(1, append([]byte{4}, mac...)), lldpTLV(2, append([]byte{3}, mac...)), lldpTLV(3, []byte{0, 120}),
-			lldpTLV(5, []byte("switch01")), lldpTLV(127, bad), lldpTLV(127, []byte{0x00, 0x80, 0xc2, 1, 0, 10}), lldpTLV(0, nil),
+			lldpTLV(127, bad), lldpTLV(8, nil), lldpTLV(5, []byte("switch01")), lldpTLV(7, []byte{0, 4, 0, 4}),
+			lldpTLV(127, []byte{0x00, 0x80, 0xc2, 1, 0, 10}),
+			// None of these is a port VLAN: management VID, another OUI, none.
+			lldpTLV(127, []byte{0x00, 0x80, 0xc2, 6, 0, 20}), lldpTLV(127, []byte{0x00, 0x12, 0x0f, 1, 0, 30}),
+			lldpTLV(127, []byte{0x00, 0x80, 0xc2, 1, 0, 0}), lldpTLV(0, nil),
 		} {
 			payload = append(payload, tlv...)
 		}
@@ -35,8 +40,8 @@ func TestLLDPMalformed8021TLV(t *testing.T) {
 				}
 			}()
 			ev, ok := LLDP{}.Parse(sensor.Frame{Iface: "eth0", Data: serialize(t, eth, gopacket.Payload(payload))})
-			if !ok || ev.Hostname != "switch01" || ev.VLAN != 10 {
-				t.Errorf("%s: ok=%v event=%+v, want switch01 in VLAN 10", name, ok, ev)
+			if !ok || ev.Hostname != "switch01" || ev.Role != "network-device" || ev.VLAN != 10 {
+				t.Errorf("%s: ok=%v event=%+v, want switch01, a network-device in VLAN 10", name, ok, ev)
 			}
 		}()
 	}
@@ -61,18 +66,25 @@ func TestCDPRejectedAddressTLV(t *testing.T) {
 	}
 }
 
-// chaddr holds 16 bytes: a longer hlen is no DHCP message. Read as one, the
-// "MAC" ran into the server name and past the end of the payload.
+// chaddr holds 16 bytes: with a longer hlen the "MAC" ran into the server name
+// and past the end of the payload. The server's own data must stay, or a rogue
+// server could hide behind the length.
 func TestDHCPHardwareLengthOver16(t *testing.T) {
-	data := dhcpFrame(t, layers.DHCPOpReply, layers.DHCPMsgTypeAck, nil, nil, net.IP{10, 0, 0, 90})
 	const hlen = 14 + 20 + 8 + 2
-	for _, c := range []struct {
-		n  byte
-		ok bool
-	}{{6, true}, {16, true}, {17, false}, {218, false}, {255, false}} {
-		data[hlen] = c.n
-		if ev, ok := parseDHCP(t, data); ok != c.ok {
-			t.Errorf("hlen %d: ok = %v, want %v (event %+v)", c.n, ok, c.ok, ev)
+	srv := []byte{10, 0, 0, 66}
+	for _, msg := range []layers.DHCPMsgType{layers.DHCPMsgTypeOffer, layers.DHCPMsgTypeAck} {
+		data := dhcpFrame(t, layers.DHCPOpReply, msg, nil, nil, net.IP{10, 0, 0, 90},
+			layers.NewDHCPOption(layers.DHCPOptRouter, srv), layers.NewDHCPOption(layers.DHCPOptDNS, srv), layers.NewDHCPOption(layers.DHCPOptServerID, srv))
+		for _, n := range []byte{0, 6, 16, 17, 218, 255} {
+			data[hlen] = n
+			want := ""
+			if n > 0 && n <= 16 {
+				want = net.HardwareAddr(data[14+20+8+28:][:n]).String()
+			}
+			ev, ok := parseDHCP(t, data)
+			if !ok || ev.SrcMAC != want || ev.DHCPServer != "10.0.0.66" || len(ev.Routers) != 1 || len(ev.Resolvers) != 1 {
+				t.Errorf("%v, hlen %d: ok=%v event=%+v, want MAC %q and server 10.0.0.66", msg, n, ok, ev, want)
+			}
 		}
 	}
 }
@@ -90,16 +102,17 @@ func TestNDPWithdrawnDNS(t *testing.T) {
 	}
 }
 
-// Only a prefix with the L flag and a valid lifetime is on-link (RFC 4861).
-func TestNDPPrefixNotOnLink(t *testing.T) {
+// Valid lifetime 0 withdraws a prefix. One without the L flag is still
+// advertised: hosts take addresses from it.
+func TestNDPWithdrawnPrefix(t *testing.T) {
 	pio := func(flags, valid byte, a string) []byte {
 		return ndpOpt(3, []byte{64, flags}, []byte{0, 0, 0, valid}, []byte{0, 0, 0, 0}, make([]byte, 4), a16(a))
 	}
-	ev := mustNDP(t, ndpFrame(t, "fe80::1", icmp6(134, 0, raBody(0, 1800,
+	ev := mustNDP(t, ndpFrame(t, "fe80::1", icmp6(134, 0, raBody(0, 0,
 		pio(0x40, 100, "2001:db8:1::"), // autonomous only
 		pio(0xc0, 0, "2001:db8:2::"),   // withdrawn
 		pio(0x80, 100, "2001:db8:3::")))))
-	if want := []string{"2001:db8:3::/64"}; !reflect.DeepEqual(ev.Prefixes, want) {
+	if want := []string{"2001:db8:1::/64", "2001:db8:3::/64"}; !reflect.DeepEqual(ev.Prefixes, want) {
 		t.Errorf("Prefixes = %v, want %v", ev.Prefixes, want)
 	}
 }
