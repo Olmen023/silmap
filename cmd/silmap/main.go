@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net"
 	"os"
 	"os/signal"
 	"path"
@@ -758,16 +759,26 @@ type ownProbes struct {
 }
 
 // Parse clears WantedIP on the requests sent from the sweeping interface (its
-// MAC and its IP as the ARP sender); the event itself, and every other frame,
-// is kept as the ARP parser gives it.
+// MAC and its IP as the ARP sender, in a frame from that same MAC); the event
+// itself, and every other frame, is kept as the ARP parser gives it. A frame
+// from another MAC is somebody writing the sensor's addresses inside the ARP
+// message, and taking it for a probe would hide that scan.
 func (p ownProbes) Parse(f sensor.Frame) (*model.Event, bool) {
 	ev, ok := p.Parser.Parse(f)
-	if ok && ev != nil && ev.SrcMAC == p.mac && ev.SrcIP == p.ip && ev.WantedIP != "" {
+	if ok && ev != nil && ev.SrcMAC == p.mac && ev.SrcIP == p.ip && ev.WantedIP != "" && frameSource(f) == p.mac {
 		c := *ev
 		c.WantedIP = ""
 		return &c, true
 	}
 	return ev, ok
+}
+
+// frameSource is the source MAC of an Ethernet frame, "" when it is too short.
+func frameSource(f sensor.Frame) string {
+	if len(f.Data) < 12 {
+		return ""
+	}
+	return net.HardwareAddr(f.Data[6:12]).String()
 }
 
 // markOwnProbes returns a copy of parsers with the ARP parser wrapped in

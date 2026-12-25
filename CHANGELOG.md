@@ -9,6 +9,10 @@ version may change flags or report formats.
 
 ### Fixed
 
+- **A scan forged in the sensor's name is no longer hidden during
+  `-active-arp`.** A request with the sensor's MAC and IP inside, sent from
+  another MAC, was taken for one of the sweep's own probes, so the addresses it
+  asked for were left out of the report.
 - **The Markdown report no longer says it observed "without transmitting".**
   It is also written after an `-active-arp` sweep, which does transmit.
 - **A reused `-db` under a narrower ROE no longer turns a host that was seen
