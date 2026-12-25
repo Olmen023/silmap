@@ -13,8 +13,8 @@ import (
 // LLDP parses Link Layer Discovery Protocol frames (IEEE 802.1AB, EtherType
 // 0x88cc). Switches, routers and VoIP phones multicast LLDP unprompted, so it
 // is a fully passive source of infrastructure intel: the device's system name,
-// its management IP and what the device is (a bridge/router vs a phone vs a
-// station) from the advertised capabilities. silmap never sends an LLDP frame;
+// its management IP and what the device is (a bridge/router vs a phone vs an
+// access point) from the advertised capabilities. silmap never sends an LLDP frame;
 // it only reads the ones the segment already emits.
 type LLDP struct{}
 
@@ -98,9 +98,10 @@ func lldpRole(system, enabled uint16) string {
 		return "wifi-ap"
 	case caps&layers.LLDPCapsBridge != 0:
 		return "network-device"
-	case caps&layers.LLDPCapsStationOnly != 0:
-		return "workstation"
 	}
+	// Station Only gives no role: the store keeps the first role a host gets,
+	// and a Windows Server also advertises it, so "workstation" from here would
+	// shadow the "server"/"dc" a later Browser or NetBIOS announcement carries.
 	return ""
 }
 

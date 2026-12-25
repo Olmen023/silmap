@@ -83,8 +83,10 @@ the crashing inputs it has found kept as regression seeds.
   names that share their first 15 bytes look the same.
 - Silent hosts: in-scope IPs the segment ARP-requests (who-has) that never
   announce themselves — silent or down hosts, and candidate targets, found
-  passively. A DHCP server's address is not listed. Addresses that only a
-  suspected ARP sweep asked for are listed with the sweep instead.
+  from what the segment itself asks. A DHCP server's address and a management
+  address a switch advertised over CDP/LLDP are not listed (the latter is
+  under Infrastructure). Addresses that only a suspected ARP sweep asked for
+  are listed with the sweep instead.
 - Advertised routes: RIP (and, with IPv6 link-local scope, RIPng) responses
   reveal the prefixes a router advertises — the
   subnets reachable beyond this segment — useful context for planning; a
@@ -103,7 +105,10 @@ the crashing inputs it has found kept as regression seeds.
   an out-of-scope IP or on an unauthorised interface is dropped whole; so is
   a host with a full IP list in a database written, even in part, by an
   earlier silmap, see below), `host-ip`, `querier`, `conflict`, `role`, `os`,
-  `os-signal`, `host-source`, `stp-root` and `fact`. Limits: the database
+  `os-signal`, `host-source`, `stp-root` and `fact`. A host dropped that way
+  also takes its addresses out of the silent hosts and the names only it
+  holds out of the queried-but-unseen names (counted under `wanted-ip` and
+  `query`), since it did announce. Limits: the database
   keeps no sender or interface for a fact, a wanted name or IP or a conflict,
   so those are judged by their content only, and a host's interface is the
   first one its MAC was seen on.
@@ -358,7 +363,9 @@ DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
 - **WS-Discovery** (UDP 3702) — SOAP announcements from Windows Function
   Discovery, printers, NAS boxes and IP cameras, classified by `<Types>`.
 - **LLDP** (EtherType 0x88cc) — switch/router/phone system name, management IP,
-  role from the advertised capabilities and the 802.1 port VLAN. The
+  role from the advertised capabilities (router, bridge, phone or access
+  point; "Station Only" gives no role, since a Windows Server sends it too)
+  and the 802.1 port VLAN. The
   management IP (from LLDP or CDP) is reported as such, not as the sending
   port's address: a switch sends from each port's MAC while its SVI answers ARP
   from another.
@@ -387,7 +394,10 @@ DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
   prefixes it advertises (the subnets reachable beyond the segment), and
   whether RIP authentication is on (`none`/`simple`/`md5`); only the
   authentication *type* is recorded, never the password or digest, and `none`
-  or `simple` (cleartext) flags a route-injection risk.
+  or `simple` (cleartext) flags a route-injection risk. RIP v1 carries no
+  mask: an address that is exactly a classful network is listed as that
+  network, and one with bits past its class (`10.20.1.0`) is left out, since
+  its mask is unknown.
 - **DTP** (SNAP 0x2004 to the Cisco multicast) — Dynamic Trunking Protocol
   frames show a switch port's trunk-negotiation mode; a port in `desirable` or
   `auto` mode trunks with anyone who answers, the classic switch-spoofing /
@@ -829,13 +839,13 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-db` | | SQLite file to persist the inventory (default: in-memory). A reused file keeps what it holds and gains what this run captures. The report is re-filtered by the current ROE (CIDRs and interfaces); that filter changes the output only and deletes nothing from the file. The file is opened read-write by default, also for a re-export with no capture source (journal mode, schema and index upkeep on open and close), so its bytes and modification time can change: work on a copy if its hash is evidence |
 | `-out` | `.` | Directory for the audit log (`silmap-audit.jsonl`). `-db` and `-o` paths are used as given, not placed in it |
 | `-format` | `text` | Output format: `text`, `json`, `md` (alias `markdown`), `csv`, `graph` or `graphml` |
-| `-json` | `false` | Shortcut for `-format json` |
+| `-json` | `false` | Shortcut for `-format json`; combined with a different `-format` it is a usage error (exit 2) |
 | `-o` | | Write the report to a file instead of stdout |
 | `-summary` | `false` | Print a grouped targets summary after a text report |
 | `-active-arp` | `false` | OPT-IN active ARP sweep of in-scope CIDRs (sends packets; needs `-live` and a linux+cgo build) |
 | `-active-dry-run` | `false` | With `-active-arp`: print the targets the sweep would probe and exit, sending nothing. With `-live <iface>` the sensor's own address is left out |
 | `-active-delay` | `200ms` | Delay between active ARP probes |
-| `-active-max` | `1024` | Max active ARP probes to send, shared equally among the in-scope networks (never more than 1048576) |
+| `-active-max` | `1024` | Max active ARP probes to send, shared equally among the in-scope networks (never more than 1048576). A value of 0 or less is replaced by the default, so `-active-max 0` probes up to 1024 addresses, not none: to send nothing, use `-active-dry-run` or leave out `-active-arp` |
 | `-arp-sweep-ips` | `32` | Report a possible ARP sweep when one host asks for at least this many different addresses within `-arp-sweep-window`; `0` turns it off. Passive: it only reads captured traffic |
 | `-arp-sweep-window` | `10s` | Time window for `-arp-sweep-ips` |
 | `-version` | | Print version and exit |

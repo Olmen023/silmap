@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"silmap/internal/model"
+	"silmap/internal/report"
 	"silmap/internal/roe"
 	"silmap/internal/store"
 )
@@ -45,9 +46,11 @@ type ReportData struct {
 //	              text of a host (an address, or a whole name that is one,
 //	              redacted or dropped), counted like the ingest counts texts
 //	query         a wanted name redacted, or dropped (an address, or every
-//	              querier out of scope: its events would not have been kept)
+//	              querier out of scope: its events would not have been kept;
+//	              or a name only a dropped host holds, which did announce)
 //	querier       an out-of-scope host removed from a wanted name's queriers
-//	wanted-ip     an out-of-scope ARP who-has target
+//	wanted-ip     an out-of-scope ARP who-has target, or an address of a
+//	              dropped host (it announced: not a silent host)
 //	arp-request   an ARP (requester, target) pair, once per pair: dropped for
 //	              its out-of-scope target, or left without its requester, whose
 //	              IP is out of scope or whose host was dropped
@@ -95,17 +98,33 @@ func FilterReport(r *roe.ROE, in ReportData) (ReportData, map[string]uint64) {
 	s := &Sensor{roe: r, legacyHostIPs: in.LegacyHostIPs}
 	var out ReportData
 
-	dropped := map[string]bool{} // MACs of the hosts dropped whole
+	dropped := map[string]bool{}    // MACs of the hosts dropped whole
+	droppedIPs := map[string]bool{} // every address of those hosts
+	var droppedHosts []model.Host
 	for _, h := range in.Hosts {
 		if h, ok := s.filterHost(h); ok {
 			out.Hosts = append(out.Hosts, h)
-		} else if h.MAC != "" {
-			dropped[h.MAC] = true
+		} else {
+			droppedHosts = append(droppedHosts, h)
+			if h.MAC != "" {
+				dropped[h.MAC] = true
+			}
+			for _, ip := range append([]string{h.IP}, h.IPs...) {
+				droppedIPs[ip] = true
+			}
 		}
 	}
 
 	for _, ip := range in.WantedIPs {
 		if a := s.scoped(ip); a != "" {
+			// An address of a host that was seen but is set aside by scope is
+			// not one that "never announced": without the host in the report it
+			// would be listed as silent. Not counted as a host removal; the
+			// address is counted as removed like any other filtered target.
+			if droppedIPs[a] {
+				s.countRemoved("wanted-ip", 1)
+				continue
+			}
 			out.WantedIPs = append(out.WantedIPs, a)
 		} else {
 			s.countRemoved("wanted-ip", 1)
@@ -130,7 +149,35 @@ func FilterReport(r *roe.ROE, in ReportData) (ReportData, map[string]uint64) {
 	if in.Queriers != nil {
 		out.Queriers = map[string][]string{}
 	}
+	// A name only a dropped host holds did announce: without that host in the
+	// report, it would pass for a name that never did (and a poisoning
+	// candidate). A name a kept host also holds stays, so that host's own
+	// answers still count.
+	heldOnlyByDropped := map[string]bool{}
+	for _, h := range droppedHosts {
+		// The report never counts a poisoner suspect's names as announced, so
+		// the queries for them must stay to be reported as unseen.
+		if report.IsNamePoisoner(h, in.Queriers) {
+			continue
+		}
+		for _, n := range h.Hostnames {
+			for _, k := range nameKeys(n) {
+				heldOnlyByDropped[k] = true
+			}
+		}
+	}
+	for _, h := range out.Hosts {
+		for _, n := range h.Hostnames {
+			for _, k := range nameKeys(n) {
+				delete(heldOnlyByDropped, k)
+			}
+		}
+	}
 	for name, qs := range in.Queriers {
+		if heldOnlyByDropped[nameKeys(name)[0]] {
+			s.countRemoved("query", 1)
+			continue
+		}
 		var kept []string
 		for _, q := range qs {
 			if a := s.scoped(q); a != "" {
@@ -174,6 +221,21 @@ func FilterReport(r *roe.ROE, in ReportData) (ReportData, map[string]uint64) {
 		out.Conflicts = append(out.Conflicts, c)
 	}
 	return out, s.removed
+}
+
+// nameKeys returns the keys a hostname answers to in the report: the name
+// lower-cased without a trailing dot or ".local" (as the report compares them),
+// first, then its first label when it is a dotted name (a lookup for "pc1" is
+// answered by "pc1.corp.example").
+func nameKeys(n string) []string {
+	n = strings.ToLower(n)
+	n = strings.TrimSuffix(n, ".")
+	n = strings.TrimSuffix(n, ".local")
+	keys := []string{n}
+	if label, _, dotted := strings.Cut(n, "."); dotted && label != "" {
+		keys = append(keys, label)
+	}
+	return keys
 }
 
 // scrubField is scrubName for a text with no inet_aton rule, counted.

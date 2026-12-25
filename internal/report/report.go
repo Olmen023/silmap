@@ -578,11 +578,12 @@ func otherIPs(h model.Host) []string {
 
 // silentHosts returns the ARP-requested IPs that no discovered host announced:
 // addresses the segment keeps trying to reach but that never reveal themselves
-// — silent or down hosts, and candidate targets, found without transmitting.
-// A DHCP server did announce itself (in its own offers), so it is not one.
-func silentHosts(hosts []model.Host, wantedIPs, dhcpServers []string) []string {
+// — silent or down hosts, and candidate targets. A DHCP server did announce
+// itself (in its own offers), and so did a management address a switch
+// advertised over CDP/LLDP (listed under Infrastructure), so neither is one.
+func silentHosts(hosts []model.Host, wantedIPs, announced []string) []string {
 	seen := make(map[string]bool, len(hosts))
-	for _, ip := range dhcpServers {
+	for _, ip := range announced {
 		seen[ip] = true
 	}
 	for _, h := range hosts {
@@ -1604,6 +1605,11 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 	}
 	poisoners := suspectNamePoisoners(hosts, queriers, arpMACs)
 	dhcpServers := sortIPs(factValues(facts, "dhcp-server"))
+	mgmtIPs := mgmtAddrs(factValues(facts, "mgmt-ip"))
+	announced := append([]string(nil), dhcpServers...)
+	for _, m := range mgmtIPs {
+		announced = append(announced, m.IP)
+	}
 	return Inventory{
 		Hosts:           hosts,
 		Gateways:        gateways,
@@ -1614,11 +1620,11 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		VTPVLANs:        sortNumeric(factValues(facts, "vtp-vlan")),
 		VTPDomains:      vtpDomains(factValues(facts, "vtp-domain")),
 		STPRoots:        factValues(facts, "stp-root"),
-		MgmtIPs:         mgmtAddrs(factValues(facts, "mgmt-ip")),
+		MgmtIPs:         mgmtIPs,
 		Routes:          sortRoutes(factValues(facts, "route")),
 		IPv6Prefixes:    sortPrefixes(factValues(facts, "ipv6-prefix")),
 		QueriedUnseen:   unresolvedNamesExcluding(hosts, queriers, poisoners),
-		SilentHosts:     sortIPs(silentHosts(hosts, wantedIPs, dhcpServers)),
+		SilentHosts:     sortIPs(silentHosts(hosts, wantedIPs, announced)),
 		Conflicts:       out,
 		WeakRoutingAuth: weakRoutingAuth(hosts),
 		DTPNegotiable:   dtpNegotiable(hosts),
@@ -1776,7 +1782,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 			dashIfEmpty(mdText(m.Tool)), dashIfEmpty(mdText(m.Engagement)), dashIfEmpty(mdText(m.Operator)), m.Generated.UTC().Format(time.RFC3339),
 			yesNo(m.IPv6LinkLocal))
 	}
-	p("%d host(s) observed, without transmitting.\n", len(inv.Hosts))
+	p("%d host(s) observed.\n", len(inv.Hosts))
 	if from, to, ok := captureWindow(inv.Hosts); ok {
 		p("Traffic observed from %s to %s.\n", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	}
@@ -1938,7 +1944,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 	if len(inv.SilentHosts) > 0 {
 		p("## Silent hosts (ARP-requested, unseen)\n\n")
 		p("IPs the segment keeps trying to reach that never announced — silent or\n")
-		p("down hosts, found without transmitting:\n\n")
+		p("down hosts:\n\n")
 		for _, ip := range inv.SilentHosts {
 			p("- %s\n", mdCode(ip))
 		}
