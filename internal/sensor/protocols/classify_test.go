@@ -117,7 +117,8 @@ func TestLLDPRole(t *testing.T) {
 		{layers.LLDPCapsBridge, "network-device"},
 		{layers.LLDPCapsWLANAP, "wifi-ap"},
 		{layers.LLDPCapsPhone, "phone"},
-		{layers.LLDPCapsStationOnly, "workstation"},
+		// Station Only names no role: a Windows Server sends it too.
+		{layers.LLDPCapsStationOnly, ""},
 		{layers.LLDPCapsBridge | layers.LLDPCapsPhone, "phone"},
 		{layers.LLDPCapsBridge | layers.LLDPCapsWLANAP, "wifi-ap"},
 		{layers.LLDPCapsRouter | layers.LLDPCapsPhone, "network-device"},

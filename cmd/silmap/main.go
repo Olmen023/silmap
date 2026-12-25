@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,10 @@ import (
 
 // version is overridable at build time with -ldflags "-X main.version=...".
 var version = "0.3.0-dev"
+
+// activeMaxUsage is the -active-max help. 0 does not mean "send none": the
+// sweep replaces a value of 0 or less with its default, so it says so.
+const activeMaxUsage = "max active ARP probes to send; 0 or less means the default, not none (use -active-dry-run to preview)"
 
 type options struct {
 	roePath, outDir, live, pcapPath, iface string
@@ -68,7 +73,7 @@ func main() {
 	flag.BoolVar(&o.activeARP, "active-arp", false, "OPT-IN active ARP sweep of in-scope CIDRs (sends packets; requires -live)")
 	flag.BoolVar(&o.activeDryRun, "active-dry-run", false, "with -active-arp: print the targets the sweep would probe and exit, sending nothing")
 	flag.DurationVar(&o.activeDelay, "active-delay", activescan.DefaultDelay, "delay between active ARP probes")
-	flag.IntVar(&o.activeMax, "active-max", activescan.DefaultMaxTargets, "max active ARP probes to send")
+	flag.IntVar(&o.activeMax, "active-max", activescan.DefaultMaxTargets, activeMaxUsage)
 	flag.IntVar(&o.sweepIPs, "arp-sweep-ips", report.DefaultSweepTargets, "report a possible ARP sweep when one host asks for at least this many addresses within -arp-sweep-window (0 turns it off)")
 	flag.DurationVar(&o.sweepWindow, "arp-sweep-window", report.DefaultSweepWindow, "time window for -arp-sweep-ips")
 	asJSON := flag.Bool("json", false, "shortcut for -format json")
@@ -82,6 +87,10 @@ func main() {
 	var set []string
 	flag.Visit(func(f *flag.Flag) { set = append(set, f.Name) })
 	if err := checkExclusiveFlags(set, flag.Args(), *listIfaces); err != nil {
+		fmt.Fprintln(os.Stderr, "silmap:", err)
+		os.Exit(2)
+	}
+	if err := checkJSONFormat(set, *asJSON, o.format); err != nil {
 		fmt.Fprintln(os.Stderr, "silmap:", err)
 		os.Exit(2)
 	}
@@ -132,6 +141,18 @@ func checkExclusiveFlags(set, args []string, list bool) error {
 	if list && len(others) > 0 {
 		sort.Strings(others)
 		return fmt.Errorf("-list-ifaces cannot be combined with %s", strings.Join(others, ", "))
+	}
+	return nil
+}
+
+// checkJSONFormat rejects -json together with a -format other than json: the
+// shortcut would win and the report would come out as JSON, not in the format
+// asked for (e.g. into an inventory.csv). set holds the names of the flags
+// given on the command line; asJSON is -json's value, so -json=false is no
+// conflict, and format is -format's value.
+func checkJSONFormat(set []string, asJSON bool, format string) error {
+	if asJSON && slices.Contains(set, "format") && format != "json" {
+		return fmt.Errorf("-json and -format %s contradict each other: -json is a shortcut for -format json; drop one of them", format)
 	}
 	return nil
 }

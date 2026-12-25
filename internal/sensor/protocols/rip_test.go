@@ -136,13 +136,19 @@ func TestRIPV2MD5Auth(t *testing.T) {
 }
 
 // TestRIPV1Classful checks a v1 response derives classful prefixes from the
-// advertised addresses (there is no subnet mask in v1) and auth is none.
+// advertised addresses (there is no subnet mask in v1) and auth is none. An
+// address with bits past its class boundary (a subnet or host whose mask v1
+// does not carry) is left out, not shown as the classful network nobody
+// announced.
 func TestRIPV1Classful(t *testing.T) {
 	srcMAC, _ := net.ParseMAC("52:54:00:00:01:02")
 	pdu := ripV1Response(
-		ripEntry(2, net.IP{10, 0, 0, 1}, net.IPv4zero, 2),
-		ripEntry(2, net.IP{172, 16, 0, 1}, net.IPv4zero, 2),
-		ripEntry(2, net.IP{192, 168, 0, 1}, net.IPv4zero, 2),
+		ripEntry(2, net.IP{10, 0, 0, 0}, net.IPv4zero, 2),
+		ripEntry(2, net.IP{172, 16, 0, 0}, net.IPv4zero, 2),
+		ripEntry(2, net.IP{192, 168, 0, 0}, net.IPv4zero, 2),
+		ripEntry(2, net.IP{10, 20, 1, 0}, net.IPv4zero, 2),
+		ripEntry(2, net.IP{10, 20, 2, 0}, net.IPv4zero, 2),
+		ripEntry(2, net.IP{172, 16, 9, 1}, net.IPv4zero, 2),
 	)
 	ev, ok := (RIP{}).Parse(sensor.Frame{Iface: "eth0", Data: ripFrame(t, srcMAC, net.IP{10, 0, 1, 2}, pdu)})
 	if !ok {
@@ -154,6 +160,27 @@ func TestRIPV1Classful(t *testing.T) {
 	want := []string{"10.0.0.0/8", "172.16.0.0/16", "192.168.0.0/24"} // canonical network prefixes
 	if fmt.Sprint(ev.Routes) != fmt.Sprint(want) {
 		t.Errorf("Routes = %v, want classful %v", ev.Routes, want)
+	}
+}
+
+// A v1 router advertising only subnets (10.20.1.0, 10.20.2.0) must not be
+// reported as advertising 10.0.0.0/8: the mask is unknown, so no route is
+// listed, but the router and its (absent) authentication still are.
+func TestRIPV1OnlySubnetsListNoRoute(t *testing.T) {
+	srcMAC, _ := net.ParseMAC("52:54:00:00:01:02")
+	pdu := ripV1Response(
+		ripEntry(2, net.IP{10, 20, 1, 0}, net.IPv4zero, 1),
+		ripEntry(2, net.IP{10, 20, 2, 0}, net.IPv4zero, 1),
+	)
+	ev, ok := (RIP{}).Parse(sensor.Frame{Iface: "eth0", Data: ripFrame(t, srcMAC, net.IP{10, 0, 1, 2}, pdu)})
+	if !ok {
+		t.Fatal("RIP v1 response not parsed")
+	}
+	if len(ev.Routes) != 0 {
+		t.Errorf("Routes = %v, want none (the mask of a v1 subnet is unknown)", ev.Routes)
+	}
+	if ev.Service != "rip-v1/auth-none" || ev.Role != "network-device" {
+		t.Errorf("Service %q, Role %q: the router and its auth must still be reported", ev.Service, ev.Role)
 	}
 }
 
@@ -265,8 +292,9 @@ func TestRIPDefaultRouteNotedNotListed(t *testing.T) {
 }
 
 // TestRIPPrefixCanonical checks that an entry carrying host bits is reported
-// as its network prefix (10.20.5.5 mask /16 → 10.20.0.0/16), for both a v2
-// mask and the v1 classful default, and that duplicates collapse.
+// as its network prefix (10.20.5.5 mask /16 → 10.20.0.0/16), for a v2 mask and
+// the v2 classful default; a v1 address with host bits has no known mask and
+// is skipped (want "").
 func TestRIPPrefixCanonical(t *testing.T) {
 	cases := []struct {
 		addr, mask [4]byte
@@ -274,7 +302,10 @@ func TestRIPPrefixCanonical(t *testing.T) {
 		want       string
 	}{
 		{[4]byte{10, 20, 5, 5}, [4]byte{255, 255, 0, 0}, 2, "10.20.0.0/16"},
-		{[4]byte{172, 16, 9, 1}, [4]byte{}, 1, "172.16.0.0/16"},
+		{[4]byte{172, 16, 9, 1}, [4]byte{}, 1, ""},
+		{[4]byte{10, 20, 1, 0}, [4]byte{}, 1, ""},
+		{[4]byte{10, 0, 0, 0}, [4]byte{}, 1, "10.0.0.0/8"},
+		{[4]byte{192, 168, 1, 0}, [4]byte{}, 1, "192.168.1.0/24"},
 		{[4]byte{192, 168, 1, 77}, [4]byte{}, 2, "192.168.1.0/24"},
 		{[4]byte{10, 0, 0, 9}, [4]byte{255, 255, 255, 255}, 2, "10.0.0.9/32"},
 	}

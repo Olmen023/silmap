@@ -8,6 +8,36 @@ import (
 	"testing"
 )
 
+// TestCheckJSONFormat: -json with another -format is refused, instead of
+// writing JSON into e.g. a .csv file; -json alone, -json=false and an explicit
+// -format json are fine.
+func TestCheckJSONFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		set     []string
+		asJSON  bool
+		format  string
+		wantErr bool
+	}{
+		{"neither", nil, false, "text", false},
+		{"json alone", []string{"json"}, true, "text", false},
+		{"json and format json", []string{"json", "format"}, true, "json", false},
+		{"json=false and format csv", []string{"json", "format"}, false, "csv", false},
+		{"json and format csv", []string{"json", "format", "o"}, true, "csv", true},
+		{"json and format text", []string{"format", "json"}, true, "text", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkJSONFormat(tc.set, tc.asJSON, tc.format)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error: %v", err, tc.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), "-format "+tc.format) {
+				t.Errorf("err = %q, want it to name the format", err)
+			}
+		})
+	}
+}
+
 // TestCheckExclusiveFlags: -list-ifaces stands alone, positional arguments are
 // rejected, and any other flag combination passes.
 func TestCheckExclusiveFlags(t *testing.T) {
