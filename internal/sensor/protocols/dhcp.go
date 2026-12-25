@@ -161,7 +161,8 @@ func safeDecodeDHCP(d *layers.DHCPv4, data []byte) (ok bool) {
 		data = bytes.Clone(data)
 		data[2] = 0
 	}
-	return d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
+	// Clip the capacity so gopacket cannot read past the message (see safeDecodeDNS).
+	return d.DecodeFromBytes(data[:len(data):len(data)], gopacket.NilDecodeFeedback) == nil
 }
 
 // dhcpOverload appends to d the options that option 52 says are in `file` and

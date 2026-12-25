@@ -13,13 +13,18 @@ import (
 // recovering from a panic. gopacket's DNS decoder can panic on malformed
 // untrusted input (e.g. a bad name-compression pointer); a crafted packet must
 // not crash the sensor. Returns false on an error or a recovered panic.
+//
+// The capacity is clipped to the length first: gopacket reads some fields with
+// a slice expression that Go bounds by capacity, not length, so a message cut
+// inside a question would otherwise be completed from whatever bytes follow it
+// in the capture buffer. Whether it decoded would then depend on that buffer.
 func safeDecodeDNS(d *layers.DNS, data []byte) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
 		}
 	}()
-	return d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
+	return d.DecodeFromBytes(data[:len(data):len(data)], gopacket.NilDecodeFeedback) == nil
 }
 
 // srcAddrs extracts the source MAC (link layer), source IP (IPv4 or IPv6
