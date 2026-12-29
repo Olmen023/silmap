@@ -7,59 +7,6 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
-### Fixed
-
-- **A scan forged in the sensor's name is no longer hidden during
-  `-active-arp`.** A request with the sensor's MAC and IP inside, sent from
-  another MAC, was taken for one of the sweep's own probes, so the addresses it
-  asked for were left out of the report.
-- **The Markdown report no longer says it observed "without transmitting".**
-  It is also written after an `-active-arp` sweep, which does transmit.
-- **A reused `-db` under a narrower ROE no longer turns a host that was seen
-  into a silent one.** When a host is set aside for an out-of-scope address,
-  its other addresses leave the silent hosts and the names only it holds leave
-  the queried-but-unseen names (and the poisoning suspicion that goes with
-  them); both are counted under `wanted-ip` and `query`.
-- **A switch's CDP/LLDP management address is no longer listed as a silent
-  host.** It is shown under Infrastructure, like a DHCP server.
-- **LLDP "Station Only" no longer sets a role.** A Windows Server that
-  advertised it before its Browser or NetBIOS announcement stayed a
-  "workstation", because the first role a host gets is kept.
-- **RIP v1 no longer shows a route nobody announced.** A subnet such as
-  `10.20.1.0` was listed as `10.0.0.0/8`. v1 has no mask, so an address with
-  bits past its class boundary is now left out; a plain classful network is
-  still listed. A host address such as `10.0.0.1` is left out too: it used to
-  be shown as `10.0.0.0/8`.
-- **`-json` with another `-format` is a usage error.** `-json -format csv -o
-  inv.csv` wrote JSON into the `.csv` without a word.
-- **`-active-max 0` is documented:** it means the default (up to 1024 probes),
-  not none. The help text and the README say so.
-- **A malformed LLDP TLV no longer hides the switch.** A short 802.1 TLV
-  (VLAN name, protocol identity) dropped the whole neighbour, and other bad
-  ones lost the name, role or port VLAN that came after them.
-- **A CDP address list with no address no longer hides what follows it:** the
-  switch's role, model and native VLAN.
-- **A DHCP message with an impossible hardware address length** (over 16
-  bytes) no longer lists a host under a made-up MAC of up to 227 bytes. The
-  gateway, DNS and server it names are kept, now also when a server reply
-  carries no client address at all.
-- **AirPlay receivers no longer get the model `0,1,2`.** In a `_raop._tcp`
-  record `md=` lists metadata types, not the model.
-- **An mDNS host listing two of its own addresses keeps its services and
-  model.** They were left out as if the second address were another host's.
-- **The mDNS service comes from the service type only,** not from the instance
-  name: `office_printer._http._tcp` is `http`, no longer `printer`.
-- **Withdrawn IPv6 data is not reported:** a resolver, search domain or prefix
-  announced with lifetime 0. The README no longer calls the prefixes on-link:
-  those advertised without that flag are listed too, as before.
-- **GLBP groups 256 to 1023** are recognized as virtual gateway MACs.
-- **A pcap that is not Ethernet no longer comes with bad advice.** The error
-  and the README suggested `editcap -T ether`, which only relabels the file:
-  the packets keep their headers, so silmap would have read made-up MACs from
-  them. Capture on one Ethernet interface instead.
-- **`-oui` loads a list with a byte-order mark and a quoted header,** as some
-  programs save it.
-
 ## [0.3.0] - YYYY-MM-DD
 
 Finds IPv6 hosts (opt-in, with `"ipv6_link_local": true` in the ROE), reports
@@ -348,6 +295,56 @@ the report; a new file lifts that.
 
 ### Fixed
 
+- **A scan forged in the sensor's name is no longer hidden during
+  `-active-arp`.** A request with the sensor's MAC and IP inside, sent from
+  another MAC, was taken for one of the sweep's own probes, so the addresses it
+  asked for were left out of the report.
+- **The Markdown report no longer says it observed "without transmitting".**
+  It is also written after an `-active-arp` sweep, which does transmit.
+- **A reused `-db` under a narrower ROE no longer turns a host that was seen
+  into a silent one.** When a host is set aside for an out-of-scope address,
+  its other addresses leave the silent hosts and the names only it holds leave
+  the queried-but-unseen names (and the poisoning suspicion that goes with
+  them); both are counted under `wanted-ip` and `query`.
+- **A switch's CDP/LLDP management address is no longer listed as a silent
+  host.** It is shown under Infrastructure, like a DHCP server.
+- **LLDP "Station Only" no longer sets a role.** A Windows Server that
+  advertised it before its Browser or NetBIOS announcement stayed a
+  "workstation", because the first role a host gets is kept.
+- **RIP v1 no longer shows a route nobody announced.** A subnet such as
+  `10.20.1.0` was listed as `10.0.0.0/8`. v1 has no mask, so an address with
+  bits past its class boundary is now left out; a plain classful network is
+  still listed. A host address such as `10.0.0.1` is left out too: it used to
+  be shown as `10.0.0.0/8`.
+- **`-json` with another `-format` is a usage error.** `-json -format csv -o
+  inv.csv` wrote JSON into the `.csv` without a word.
+- **`-active-max 0` is documented:** it means the default (up to 1024 probes),
+  not none. The help text and the README say so.
+- **A malformed LLDP TLV no longer hides the switch.** A short 802.1 TLV
+  (VLAN name, protocol identity) dropped the whole neighbour, and other bad
+  ones lost the name, role or port VLAN that came after them.
+- **A CDP address list with no address no longer hides what follows it:** the
+  switch's role, model and native VLAN.
+- **A DHCP message with an impossible hardware address length** (over 16
+  bytes) no longer lists a host under a made-up MAC of up to 227 bytes. The
+  gateway, DNS and server it names are kept, now also when a server reply
+  carries no client address at all.
+- **AirPlay receivers no longer get the model `0,1,2`.** In a `_raop._tcp`
+  record `md=` lists metadata types, not the model.
+- **An mDNS host listing two of its own addresses keeps its services and
+  model.** They were left out as if the second address were another host's.
+- **The mDNS service comes from the service type only,** not from the instance
+  name: `office_printer._http._tcp` is `http`, no longer `printer`.
+- **Withdrawn IPv6 data is not reported:** a resolver, search domain or prefix
+  announced with lifetime 0. The README no longer calls the prefixes on-link:
+  those advertised without that flag are listed too, as before.
+- **GLBP groups 256 to 1023** are recognized as virtual gateway MACs.
+- **A pcap that is not Ethernet no longer comes with bad advice.** The error
+  and the README suggested `editcap -T ether`, which only relabels the file:
+  the packets keep their headers, so silmap would have read made-up MACs from
+  them. Capture on one Ethernet interface instead.
+- **`-oui` loads a list with a byte-order mark and a quoted header,** as some
+  programs save it.
 - An out-of-scope address written with non-ASCII decimal digits (keycaps and
   underlined ones included), full stops or colons, or full-width hex letters is
   now redacted like the ASCII one. Raised dots, superscript, subscript and
