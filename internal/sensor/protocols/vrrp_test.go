@@ -35,7 +35,7 @@ func TestVRRPParse(t *testing.T) {
 
 	// VRRPv2 advertisement: ver 2/type 1, VRID 1, priority 100, 1 IP, no auth,
 	// advert 1s, checksum, then the virtual IP.
-	vrrp := []byte{0x21, 0x01, 0x64, 0x01, 0x00, 0x01, 0x00, 0x00, 10, 0, 0, 1}
+	vrrp := []byte{0x21, 0x01, 0x64, 0x01, 0x00, 0x01, 0x00, 0x00, 10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0}
 	cs := vrrpChecksum(vrrp)
 	vrrp[6] = byte(cs >> 8)
 	vrrp[7] = byte(cs)

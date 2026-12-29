@@ -24,23 +24,44 @@ func (CDP) Protocol() model.Protocol { return model.ProtoCDP }
 // Parse implements sensor.Parser.
 func (CDP) Parse(f sensor.Frame) (*model.Event, bool) {
 	pkt := f.Decoded()
-	l := pkt.Layer(layers.LayerTypeCiscoDiscoveryInfo)
-	if l == nil {
+	if pkt.Layer(layers.LayerTypeCiscoDiscoveryInfo) == nil {
 		return nil, false
 	}
-	info := l.(*layers.CiscoDiscoveryInfo)
 
 	mac := ""
 	if e := pkt.Layer(layers.LayerTypeEthernet); e != nil {
 		mac = e.(*layers.Ethernet).SrcMAC.String()
 	}
-	host := info.SysName
-	if host == "" {
-		host = info.DeviceID
-	}
 	var values []layers.CiscoDiscoveryValue
 	if cl := pkt.Layer(layers.LayerTypeCiscoDiscovery); cl != nil {
 		values = cl.(*layers.CiscoDiscovery).Values
+	}
+	// Read from the raw TLVs, not from CiscoDiscoveryInfo: gopacket stops
+	// filling it at the first TLV it rejects (an address list with no address
+	// is enough), which would lose the ones after it.
+	var sysName, deviceID, platform, role string
+	var vlan uint16
+	for _, val := range values {
+		switch v := val.Value; val.Type {
+		case layers.CDPTLVSysName:
+			sysName = string(v)
+		case layers.CDPTLVDevID:
+			deviceID = string(v)
+		case layers.CDPTLVPlatform:
+			platform = string(v)
+		case layers.CDPTLVCapabilities:
+			if len(v) >= 4 {
+				role = cdpRole(layers.CDPCapability(binary.BigEndian.Uint32(v)))
+			}
+		case layers.CDPTLVNativeVLAN:
+			if len(v) >= 2 {
+				vlan = binary.BigEndian.Uint16(v)
+			}
+		}
+	}
+	host := sysName
+	if host == "" {
+		host = deviceID
 	}
 	// The management-address TLV wins over the address TLV. 0.0.0.0 means "no
 	// address yet" (a phone before DHCP, a switch with no SVI): it is skipped,
@@ -64,9 +85,9 @@ func (CDP) Parse(f sensor.Frame) (*model.Event, bool) {
 		SrcMAC:    mac,
 		MgmtIP:    ip,
 		Hostname:  host,
-		Device:    strings.TrimSpace(info.Platform),
-		Role:      cdpRole(info.Capabilities),
-		VLAN:      info.NativeVLAN,
+		Device:    strings.TrimSpace(platform),
+		Role:      role,
+		VLAN:      vlan,
 		Summary:   "cdp " + host,
 	}, true
 }
@@ -77,15 +98,15 @@ func (CDP) Parse(f sensor.Frame) (*model.Event, bool) {
 // advertise Host+Phone (plus a two-port MAC relay), not Switch/Bridge, but a
 // phone that did carry a switch or bridge bit must not be reported as network
 // infrastructure.
-func cdpRole(c layers.CDPCapabilities) string {
+func cdpRole(c layers.CDPCapability) string {
 	switch {
-	case c.L3Router:
+	case c&layers.CDPCapMaskRouter != 0:
 		return "network-device"
-	case c.IsPhone:
+	case c&layers.CDPCapMaskPhone != 0:
 		return "phone"
-	case c.L2Switch || c.TBBridge || c.SPBridge:
+	case c&(layers.CDPCapMaskSwitch|layers.CDPCapMaskTBBridge|layers.CDPCapMaskSPBridge) != 0:
 		return "network-device"
-	case c.IsHost:
+	case c&layers.CDPCapMaskHost != 0:
 		return "workstation"
 	}
 	return ""

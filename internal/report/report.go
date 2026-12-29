@@ -121,6 +121,11 @@ func listValues(vals []string) []string {
 	return out
 }
 
+// shownConfidence is the OS confidence as text, Markdown and CSV print it:
+// never above 0.99, since a passive guess is not certainty. JSON and the graph
+// formats keep the exact value.
+func shownConfidence(c float64) float64 { return min(c, 0.99) }
+
 func annotations(h model.Host) []string {
 	var tags []string
 	if extra := otherIPs(h); len(extra) > 0 {
@@ -129,7 +134,7 @@ func annotations(h model.Host) []string {
 	if h.OS != "" {
 		tag := "os=" + tagValue(h.OS)
 		if h.OSConfidence > 0 {
-			tag += fmt.Sprintf("(%.0f%%)", h.OSConfidence*100)
+			tag += fmt.Sprintf("(%.0f%%)", shownConfidence(h.OSConfidence)*100)
 		}
 		// More than one independent signal backing the family means the guess
 		// is corroborated; show the signals so the confidence is auditable.
@@ -261,7 +266,8 @@ func Summary(w io.Writer, inv Inventory) {
 		fmt.Fprintf(w, "  Advertised IPv6 prefixes (NDP): %s\n", strings.Join(tagValues(inv.IPv6Prefixes), ", "))
 	}
 	for _, a := range inv.WeakRoutingAuth {
-		fmt.Fprintf(w, "  Weak routing auth (route injection risk): %s %s\n", a.IP, a.Service)
+		same := func(v string) string { return v }
+		fmt.Fprintf(w, "  Weak routing auth (route injection risk): %s%s %s\n", a.IP, a.also(same), a.Service)
 	}
 	for _, d := range inv.DTPNegotiable {
 		fmt.Fprintf(w, "  DTP trunk negotiation (VLAN hopping risk): %s %s\n", dtpWho(d), d.Service)
@@ -434,13 +440,18 @@ func unresolvedNames(hosts []model.Host, queriers map[string][]string) []UnseenN
 	return unresolvedNamesExcluding(hosts, queriers, suspectNamePoisoners(hosts, queriers, nil))
 }
 
-// unresolvedNamesExcluding is unresolvedNames where the hostnames of the
+// unresolvedNamesExcluding is unresolvedNames where a domain or workgroup a
+// host announced is known too, as is a longer single-label name whose first 15
+// bytes are the 15-byte hostname of a host seen over NetBIOS (both never for a high-value name), and
+// where the hostnames of the
 // name-poisoning suspects do not make a name known: a poisoner answers every
 // query with its own address, so counting those names as announced would hide
 // the candidates (and the WPAD note) exactly when poisoning is happening.
 func unresolvedNamesExcluding(hosts []model.Host, queriers map[string][]string, poisoners []NamePoisoner) []UnseenName {
 	suspect := poisonerSet(poisoners)
 	known := map[string]bool{}
+	domains := map[string]bool{}            // domains and workgroups announced
+	cut := map[string]bool{}                // 15-byte hostnames: what NetBIOS leaves of a longer one
 	answers := map[string]map[string]bool{} // nameKey → suspects holding it
 	addNames := func(h model.Host, mark func(string)) {
 		for _, n := range h.Hostnames {
@@ -472,6 +483,17 @@ func unresolvedNamesExcluding(hosts []model.Host, queriers map[string][]string, 
 			continue
 		}
 		addNames(h, func(n string) { known[n] = true })
+		if h.Domain != "" {
+			domains[normalizeName(h.Domain)] = true
+		}
+		if !slices.Contains(h.Sources, string(model.ProtoNBTNS)) && !slices.Contains(h.Sources, string(model.ProtoBrowser)) {
+			continue // no NetBIOS name, so none cut by it
+		}
+		for _, n := range h.Hostnames {
+			if len(n) == netbiosNameLen {
+				cut[normalizeName(n)] = true
+			}
+		}
 	}
 	var out []UnseenName
 	names := make([]string, 0, len(queriers))
@@ -487,6 +509,18 @@ func unresolvedNamesExcluding(hosts []model.Host, queriers map[string][]string, 
 		n := normalizeName(name)
 		if known[n] {
 			continue
+		}
+		// A high-value name is known only when a host holds it as written.
+		if highValueReason(name) == "" {
+			if domains[n] {
+				continue
+			}
+			// The same name cut by NetBIOS. Not across a character (the cut
+			// bytes would not be that hostname), nor when a suspect answers it.
+			if len(n) > netbiosNameLen && !strings.Contains(n, ".") && utf8.RuneStart(n[netbiosNameLen]) &&
+				cut[n[:netbiosNameLen]] && len(answers[nameKey(name)]) == 0 {
+				continue
+			}
 		}
 		if i, ok := at[n]; ok {
 			// A copy: the caller's slices stay as they are.
@@ -544,9 +578,14 @@ func otherIPs(h model.Host) []string {
 
 // silentHosts returns the ARP-requested IPs that no discovered host announced:
 // addresses the segment keeps trying to reach but that never reveal themselves
-// — silent or down hosts, and candidate targets, found without transmitting.
-func silentHosts(hosts []model.Host, wantedIPs []string) []string {
+// — silent or down hosts, and candidate targets. A DHCP server did announce
+// itself (in its own offers), and so did a management address a switch
+// advertised over CDP/LLDP (listed under Infrastructure), so neither is one.
+func silentHosts(hosts []model.Host, wantedIPs, announced []string) []string {
 	seen := make(map[string]bool, len(hosts))
+	for _, ip := range announced {
+		seen[ip] = true
+	}
 	for _, h := range hosts {
 		if h.IP != "" {
 			seen[h.IP] = true
@@ -570,6 +609,21 @@ func silentHosts(hosts []model.Host, wantedIPs []string) []string {
 type WeakAuth struct {
 	IP      string `json:"ip"`
 	Service string `json:"service"`
+	// OtherIPs are the host's other IPv4 addresses, sorted: with more than
+	// one, the routing packet may have come from any of them.
+	OtherIPs []string `json:"other_ips,omitempty"`
+}
+
+// also renders OtherIPs after the address, each passed through f, or "".
+func (a WeakAuth) also(f func(string) string) string {
+	if len(a.OtherIPs) == 0 {
+		return ""
+	}
+	v := make([]string, len(a.OtherIPs))
+	for i, ip := range a.OtherIPs {
+		v[i] = f(ip)
+	}
+	return " (also " + strings.Join(v, ", ") + ")"
 }
 
 // weakRoutingAuth returns one entry per (host IP, service) whose routing
@@ -591,7 +645,16 @@ func weakRoutingAuth(hosts []model.Host) []WeakAuth {
 				continue
 			}
 			seen[key] = true
-			out = append(out, WeakAuth{IP: h.IP, Service: svc})
+			var others []string
+			for _, ip := range otherIPs(h) {
+				if isIPv4(ip) {
+					others = append(others, ip)
+				}
+			}
+			if len(others) > 0 {
+				others = sortIPs(others)
+			}
+			out = append(out, WeakAuth{IP: h.IP, Service: svc, OtherIPs: others})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -1034,8 +1097,12 @@ func priorityTargets(inv Inventory) []string {
 	for _, m := range phoneMgmt {
 		add(m.IP, mgmtReasonPhone)
 	}
+	alsoAt := map[string]string{} // weak-auth IP → the router's other addresses
 	for _, a := range inv.WeakRoutingAuth {
 		add(a.IP, "weak routing auth ("+weakRoutingProto(a.Service)+")")
+		if s := a.also(func(v string) string { return v }); s != "" {
+			alsoAt[a.IP] = s
+		}
 	}
 	for _, d := range inv.DTPNegotiable {
 		// A port already trunking does not negotiate: say so instead of its mode.
@@ -1100,7 +1167,7 @@ func priorityTargets(inv Inventory) []string {
 				who += " " + mdText(n)
 			}
 		} else {
-			who = annotated[next]
+			who = annotated[next] + alsoAt[k]
 			next++
 		}
 		out = append(out, who+" — "+strings.Join(reasons[k], ", "))
@@ -1437,7 +1504,7 @@ type Inventory struct {
 	STPRoots    []string     `json:"stp_roots,omitempty"`
 	MgmtIPs     []MgmtAddr   `json:"mgmt_ips,omitempty"`
 	Routes      []string     `json:"routes,omitempty"`
-	// IPv6Prefixes are the on-link prefixes Router Advertisements announced
+	// IPv6Prefixes are the prefixes Router Advertisements announced
 	// (NDP, when the ROE enables ipv6_link_local), sorted by address.
 	IPv6Prefixes    []string           `json:"ipv6_prefixes,omitempty"`
 	QueriedUnseen   []UnseenName       `json:"queried_unseen,omitempty"`
@@ -1537,21 +1604,27 @@ func BuildInventory(hosts []model.Host, queriers map[string][]string, wantedIPs 
 		arpMACs[s.MAC] = true
 	}
 	poisoners := suspectNamePoisoners(hosts, queriers, arpMACs)
+	dhcpServers := sortIPs(factValues(facts, "dhcp-server"))
+	mgmtIPs := mgmtAddrs(factValues(facts, "mgmt-ip"))
+	announced := append([]string(nil), dhcpServers...)
+	for _, m := range mgmtIPs {
+		announced = append(announced, m.IP)
+	}
 	return Inventory{
 		Hosts:           hosts,
 		Gateways:        gateways,
 		DNSServers:      sortIPs(factValues(facts, "dns")),
-		DHCPServers:     sortIPs(factValues(facts, "dhcp-server")),
+		DHCPServers:     dhcpServers,
 		Domains:         factValues(facts, "domain"),
 		VLANs:           sortNumeric(factValues(facts, "vlan")),
 		VTPVLANs:        sortNumeric(factValues(facts, "vtp-vlan")),
 		VTPDomains:      vtpDomains(factValues(facts, "vtp-domain")),
 		STPRoots:        factValues(facts, "stp-root"),
-		MgmtIPs:         mgmtAddrs(factValues(facts, "mgmt-ip")),
+		MgmtIPs:         mgmtIPs,
 		Routes:          sortRoutes(factValues(facts, "route")),
 		IPv6Prefixes:    sortPrefixes(factValues(facts, "ipv6-prefix")),
 		QueriedUnseen:   unresolvedNamesExcluding(hosts, queriers, poisoners),
-		SilentHosts:     sortIPs(silentHosts(hosts, wantedIPs)),
+		SilentHosts:     sortIPs(silentHosts(hosts, wantedIPs, announced)),
 		Conflicts:       out,
 		WeakRoutingAuth: weakRoutingAuth(hosts),
 		DTPNegotiable:   dtpNegotiable(hosts),
@@ -1709,7 +1782,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 			dashIfEmpty(mdText(m.Tool)), dashIfEmpty(mdText(m.Engagement)), dashIfEmpty(mdText(m.Operator)), m.Generated.UTC().Format(time.RFC3339),
 			yesNo(m.IPv6LinkLocal))
 	}
-	p("%d host(s) observed, without transmitting.\n", len(inv.Hosts))
+	p("%d host(s) observed.\n", len(inv.Hosts))
 	if from, to, ok := captureWindow(inv.Hosts); ok {
 		p("Traffic observed from %s to %s.\n", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	}
@@ -1834,7 +1907,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 		p("Routers whose OSPF/EIGRP/RIP/RIPng authentication is absent or cleartext\n")
 		p("(`none`/`simple`), so an attacker can inject routes into the segment:\n\n")
 		for _, a := range inv.WeakRoutingAuth {
-			p("- %s %s\n", mdCode(a.IP), mdCode(a.Service))
+			p("- %s%s %s\n", mdCode(a.IP), a.also(mdCode), mdCode(a.Service))
 		}
 		p("\n")
 	}
@@ -1871,7 +1944,7 @@ func Markdown(w io.Writer, inv Inventory) error {
 	if len(inv.SilentHosts) > 0 {
 		p("## Silent hosts (ARP-requested, unseen)\n\n")
 		p("IPs the segment keeps trying to reach that never announced — silent or\n")
-		p("down hosts, found without transmitting:\n\n")
+		p("down hosts:\n\n")
 		for _, ip := range inv.SilentHosts {
 			p("- %s\n", mdCode(ip))
 		}
@@ -1904,7 +1977,7 @@ func osCell(h model.Host) string {
 	}
 	s := mdText(h.OS)
 	if h.OSConfidence > 0 {
-		s += fmt.Sprintf(" (%.0f%%)", h.OSConfidence*100)
+		s += fmt.Sprintf(" (%.0f%%)", shownConfidence(h.OSConfidence)*100)
 	}
 	if len(h.OSSignals) > 1 {
 		s += " [" + mdText(strings.Join(h.OSSignals, "+")) + "]"
@@ -2013,7 +2086,7 @@ func CSV(w io.Writer, hosts []model.Host) error {
 	for _, h := range hosts {
 		row := []string{
 			h.IP, h.MAC, csvList(h.Hostnames), h.OS,
-			fmt.Sprintf("%.2f", h.OSConfidence), csvList(h.OSSignals),
+			fmt.Sprintf("%.2f", shownConfidence(h.OSConfidence)), csvList(h.OSSignals),
 			h.Device, h.Vendor, h.Domain, h.Role,
 			csvList(h.Services), csvList(h.Sources),
 			h.FirstSeen.Format(time.RFC3339), h.LastSeen.Format(time.RFC3339),

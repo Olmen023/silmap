@@ -99,8 +99,9 @@ func (MDNS) Parse(f sensor.Frame) (*model.Event, bool) {
 // host that lists its other-family addresses is not mistaken for a proxy.
 // own is the name of a record carrying srcIP; foreign is true when such
 // records exist but none carries srcIP — the response describes another
-// host; mixed is true when records carry srcIP and others name a different
-// address. With no record of that family all are zero and the caller keeps
+// host; mixed is true when records carry srcIP and others give a different
+// address to a different name (a host may list several addresses under its
+// own). With no record of that family all are zero and the caller keeps
 // its usual attribution. An IPv6 link-local sender whose AAAA records list no
 // link-local address (only global/ULA ones) is not judged: hosts need not
 // publish their fe80 address.
@@ -113,7 +114,9 @@ func mdnsAddrOwner(d *layers.DNS, srcIP string) (own string, foreign, mixed bool
 	if src.To4() != nil {
 		want = layers.DNSTypeA
 	}
-	seen, matched, other, linkLocal := false, false, false, false
+	seen, matched, linkLocal := false, false, false
+	ownNames := map[string]bool{} // names holding srcIP, lower-cased
+	var others []string           // names holding another address
 	for _, rr := range append(append([]layers.DNSResourceRecord{}, d.Answers...), d.Additionals...) {
 		if rr.Type != want {
 			continue
@@ -124,17 +127,21 @@ func mdnsAddrOwner(d *layers.DNS, srcIP string) (own string, foreign, mixed bool
 		}
 		if rr.IP.Equal(src) {
 			matched = true
+			ownNames[strings.ToLower(string(rr.Name))] = true
 			if own == "" && len(rr.Name) > 0 && !isArpaName(string(rr.Name)) {
 				own = string(rr.Name)
 			}
 		} else {
-			other = true
+			others = append(others, strings.ToLower(string(rr.Name)))
 		}
 	}
 	if !matched && want == layers.DNSTypeAAAA && src.IsLinkLocalUnicast() && !linkLocal {
 		return "", false, false
 	}
-	return own, seen && !matched, matched && other
+	for _, n := range others {
+		mixed = mixed || matched && !ownNames[n]
+	}
+	return own, seen && !matched, mixed
 }
 
 // mdnsNameQuery returns the first A/AAAA question for a specific host name
@@ -156,16 +163,18 @@ func mdnsNameQuery(d *layers.DNS) string {
 // mdnsDevice returns the hardware model advertised in a device-info TXT record
 // (the "model=" / "md=" key, e.g. "Macmini8,1" or a Google "md=Chromecast"),
 // or "". These keys carry an exact device model, far more specific than the
-// hostname. Only the model is read; other TXT keys are ignored.
+// hostname. Only the model is read; other TXT keys are ignored. In a RAOP
+// (AirPlay audio) record "md" lists metadata types instead.
 func mdnsDevice(d *layers.DNS) string {
 	for _, rr := range append(append([]layers.DNSResourceRecord{}, d.Answers...), d.Additionals...) {
 		if rr.Type != layers.DNSTypeTXT {
 			continue
 		}
+		raop := strings.Contains(strings.ToLower(string(rr.Name)), "_raop._tcp")
 		for _, txt := range rr.TXTs {
 			kv := string(txt)
 			for _, key := range []string{"model=", "md="} {
-				if hasPrefixFold(kv, key) {
+				if hasPrefixFold(kv, key) && !(raop && key == "md=") {
 					if v := strings.TrimSpace(kv[len(key):]); v != "" {
 						return v
 					}
@@ -201,8 +210,22 @@ func serviceLabel(name string) string {
 	if strings.HasPrefix(s, "_dns-sd._udp") || strings.Contains(s, "._dns-sd._udp") {
 		return ""
 	}
-	if !strings.Contains(s, "._tcp") && !strings.Contains(s, "._udp") {
+	// Only the service type counts: the "_service" label right before
+	// the last "._tcp"/"._udp", with its subtype ("_printer._sub._http._tcp") if any.
+	// The instance name before it is free text ("office_printer").
+	k := max(strings.LastIndex(s, "._tcp"), strings.LastIndex(s, "._udp"))
+	if k < 0 {
 		return ""
+	}
+	s = s[:k]
+	svc := s[strings.LastIndexByte(s, '.')+1:]
+	if !strings.HasPrefix(svc, "_") {
+		return ""
+	}
+	if sub, ok := strings.CutSuffix(s, "._sub."+svc); ok {
+		s = sub[strings.LastIndexByte(sub, '.')+1:] + "." + svc
+	} else {
+		s = svc
 	}
 	switch {
 	case strings.Contains(s, "_afpovertcp"):
@@ -232,28 +255,15 @@ func serviceLabel(name string) string {
 	case strings.Contains(s, "_http"):
 		return "http"
 	}
-	// Generic: return the "_service" label right before "._tcp"/"._udp" (the
-	// instance name before it may itself contain "_"), without the underscore,
-	// but only when it is a plausible DNS-SD service name. The token comes from the
+	// Generic: return the service label without the underscore, but only when
+	// it is a plausible DNS-SD service name. The token comes from the
 	// sender, and a free-form one such as "ospf-x/auth-none" would otherwise
 	// pass for a label another parser builds. A valid name cannot contain "/",
 	// so it can never take the "<proto>-…/auth-…" or "dtp-<mode>/<oper>" shape
 	// of the OSPF/EIGRP/RIP/RIPng/DTP labels the report turns into findings; a name
 	// such as "ospf-x" or "dtp-y" is therefore kept as an ordinary service.
-	// The Contains check above guarantees one of the two is present, so the
-	// loop always decides. A name starting with "._tcp" or "._udp" (a label holding a literal
-	// dot) has no label before the protocol, so it names no service.
-	for _, proto := range []string{"._tcp", "._udp"} {
-		if k := strings.Index(s, proto); k >= 0 {
-			head := s[:k]
-			if d := strings.LastIndexByte(head, '.'); d >= 0 {
-				head = head[d+1:]
-			}
-			if strings.HasPrefix(head, "_") && validServiceName(head[1:]) {
-				return head[1:]
-			}
-			return ""
-		}
+	if validServiceName(svc[1:]) {
+		return svc[1:]
 	}
 	return ""
 }

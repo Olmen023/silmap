@@ -380,3 +380,18 @@ func TestLoadOUIOverlongEdges(t *testing.T) {
 		t.Errorf("size cap inside an overlong line: err = %v", err)
 	}
 }
+
+// A list saved with a byte-order mark and every field quoted (a spreadsheet or
+// PowerShell export) loads like the same text without the mark.
+func TestLoadOUIQuotedHeaderWithBOM(t *testing.T) {
+	t.Cleanup(ResetOUI)
+	body := "\"Registry\",\"Assignment\",\"Organization Name\",\"Organization Address\"\r\n" +
+		"\"MA-L\",\"A0B2C3\",\"Example, Inc.\",\"1 Road, Town\"\r\n"
+	for name, in := range map[string]string{"no BOM": body, "BOM": "\ufeff" + body, "BOM in the quotes": "\"\ufeff" + body[1:]} {
+		ResetOUI()
+		n, _, err := LoadOUI(strings.NewReader(in))
+		if err != nil || n != 1 || Vendor("a0:b2:c3:00:00:01") != "Example, Inc." {
+			t.Errorf("%s: n=%d err=%v vendor=%q", name, n, err, Vendor("a0:b2:c3:00:00:01"))
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package protocols
 
 import (
+	"bytes"
 	"net"
 
 	"github.com/google/gopacket"
@@ -55,6 +56,8 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 		return nil, false
 	}
 
+	dhcpOverload(&d)
+
 	hw := d.ClientHWAddr
 	if d.HardwareLen > 0 && int(d.HardwareLen) <= len(hw) {
 		hw = hw[:d.HardwareLen]
@@ -77,9 +80,6 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 		ip = d.YourClientIP.String()
 	}
 
-	if mac == "" && ip == "" {
-		return nil, false
-	}
 	ev := &model.Event{
 		Timestamp: f.Time,
 		Protocol:  model.ProtoDHCP,
@@ -103,6 +103,10 @@ func (DHCP) Parse(f sensor.Frame) (*model.Event, bool) {
 		ev.Resolvers = dhcpIPs(&d, layers.DHCPOptDNS)
 		ev.NetDomain = dhcpOpt(&d, layers.DHCPOptDomainName)
 		ev.DHCPServer = first(dhcpIPs(&d, layers.DHCPOptServerID))
+	}
+	// A server reply describes the segment even when it names no client.
+	if mac == "" && ip == "" && len(ev.Routers)+len(ev.Resolvers) == 0 && ev.NetDomain == "" && ev.DHCPServer == "" {
+		return nil, false
 	}
 	return ev, true
 }
@@ -143,14 +147,50 @@ func dhcpHostAddr(ip net.IP) bool {
 
 // safeDecodeDHCP decodes a DHCPv4 payload, recovering from a panic. gopacket's
 // DHCPv4 option parser can panic (slice bounds) on a malformed length byte in
-// untrusted traffic; a crafted packet must not crash the sensor.
+// untrusted traffic; a crafted packet must not crash the sensor. A hardware
+// address longer than the 16-byte chaddr field is left out: gopacket would read
+// it from the fields after it, or past the end of data. The rest is kept, so
+// the length cannot hide a rogue server.
 func safeDecodeDHCP(d *layers.DHCPv4, data []byte) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
 		}
 	}()
-	return d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
+	if len(data) > 2 && data[2] > 16 {
+		data = bytes.Clone(data)
+		data[2] = 0
+	}
+	// Clip the capacity so gopacket cannot read past the message (see safeDecodeDNS).
+	return d.DecodeFromBytes(data[:len(data):len(data)], gopacket.NilDecodeFeedback) == nil
+}
+
+// dhcpOverload appends to d the options that option 52 says are in `file` and
+// `sname`, in that order (RFC 2131 section 4.1). Earlier options still win; a
+// nested option 52 is dropped, and END or a bad length ends a field.
+func dhcpOverload(d *layers.DHCPv4) {
+	o := dhcpOpt(d, 52)
+	if len(o) != 1 || o[0] < 1 || o[0] > 3 {
+		return
+	}
+	for bit, b := range [][]byte{d.File, d.ServerName} {
+		if o[0]&(1<<bit) == 0 {
+			continue
+		}
+		for len(b) > 0 && b[0] != byte(layers.DHCPOptEnd) {
+			if b[0] == byte(layers.DHCPOptPad) {
+				b = b[1:]
+				continue
+			}
+			if len(b) < 2 || len(b) < 2+int(b[1]) {
+				break
+			}
+			if b[0] != 52 {
+				d.Options = append(d.Options, layers.NewDHCPOption(layers.DHCPOpt(b[0]), b[2:2+int(b[1])]))
+			}
+			b = b[2+int(b[1]):]
+		}
+	}
 }
 
 // first returns the first element of s, or "" when s is empty.

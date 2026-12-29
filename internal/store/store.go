@@ -6,6 +6,7 @@ package store
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"net"
 	"sort"
 	"strings"
@@ -138,6 +139,12 @@ CREATE TABLE IF NOT EXISTS ip_macs (
     ip TEXT NOT NULL, mac TEXT NOT NULL,
     UNIQUE(ip, mac)
 );
+-- Frame MACs of routed datagrams, set aside by RoutedSource: not bindings,
+-- counted by Conflicts only for an IP that has one.
+CREATE TABLE IF NOT EXISTS routed_ips (
+    ip TEXT NOT NULL, mac TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+    UNIQUE(ip, mac)
+);
 -- Store.Truncated: the new elements each cap dropped, kept across runs so a
 -- reused database still reports a cap an earlier capture filled. IF NOT EXISTS
 -- adds it to a database written before it existed.
@@ -183,6 +190,14 @@ var ErrHostsFull = errors.New("store: host table is full, new host refused")
 // caller must stop the capture (core.Consume does).
 type Store interface {
 	SaveObservation(model.Event) error
+	// RoutedSource is asked about a routed datagram (model.Event.Routed) before
+	// it is recorded: true when ip is already bound to some MAC, so the event is
+	// recorded as any other; false when it is not, so the caller must leave the
+	// frame's MAC (the router's) out of it. In that case (ip, mac) is kept apart,
+	// under the caps of the bindings, and counts in Conflicts once ip is bound.
+	// A host then listed by ip alone is taken over by the first NEW MAC host
+	// seen at that address (UpsertHost).
+	RoutedSource(ip, mac string, ts time.Time) (bound bool, err error)
 	// UpsertHost creates or refreshes a host and returns its id. A host holds at
 	// most MaxPerHost addresses: when ip is NEW and the list is full, it is
 	// refused, counted in Truncated()["host-ips"], NOTHING else of the host
@@ -479,6 +494,9 @@ type Memory struct {
 	// the log, so the events themselves are not kept (they would grow by the
 	// whole event on every packet).
 	bindings map[string]map[string]sighting
+	// routed is every (source IP → frame MAC) pair RoutedSource left out of
+	// bindings, under the same caps. See withRouted.
+	routed   map[string]map[string]sighting
 	byKey    map[string]*model.Host
 	byID     map[int64]*model.Host
 	wanted   map[string]map[string]bool // queried name → set of querier IPs
@@ -504,6 +522,7 @@ var _ Store = (*Memory)(nil)
 func NewMemory() *Memory {
 	return &Memory{
 		bindings: map[string]map[string]sighting{},
+		routed:   map[string]map[string]sighting{},
 		byKey:    map[string]*model.Host{},
 		byID:     map[int64]*model.Host{},
 		wanted:   map[string]map[string]bool{},
@@ -762,6 +781,51 @@ func (m *Memory) SaveObservation(e model.Event) error {
 	return nil
 }
 
+// RoutedSource, see Store.
+func (m *Memory) RoutedSource(ip, mac string, ts time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.bindings[ip]) > 0 {
+		return true, nil
+	}
+	if key := addSighting(m.routed, ip, mac, ts); key != "" {
+		m.trunc[key]++
+	}
+	return false, nil
+}
+
+// withRouted returns the bindings Conflicts works on: to each IP that has a
+// binding it adds the frame MACs RoutedSource set aside for it, so a forwarder
+// seen before the address's owner still shows as a second claimant. An IP with
+// no binding of its own stays out: that is ordinary routing. Each side is capped
+// on its own, so an IP can show up to twice maxMACsPerIP MACs. bindings is not
+// modified.
+func withRouted(bindings, routed map[string]map[string]sighting) map[string]map[string]sighting {
+	if len(routed) == 0 {
+		return bindings
+	}
+	out := maps.Clone(bindings)
+	for ip, macs := range routed {
+		if len(bindings[ip]) == 0 {
+			continue
+		}
+		merged := maps.Clone(bindings[ip])
+		for mac, w := range macs {
+			if old, ok := merged[mac]; ok {
+				if old.first.Before(w.first) {
+					w.first = old.first
+				}
+				if old.last.After(w.last) {
+					w.last = old.last
+				}
+			}
+			merged[mac] = w
+		}
+		out[ip] = merged
+	}
+	return out
+}
+
 // LegacyHostIPs is always false: the in-memory store is written only by this
 // version, within this run.
 func (m *Memory) LegacyHostIPs() bool { return false }
@@ -775,6 +839,15 @@ func (m *Memory) UpsertHost(ip, mac, iface string, ts time.Time) (int64, error) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := identityKey(ip, mac)
+	// A new MAC at an address listed without one because it was only seen
+	// routed takes that row over: one address, one host.
+	if mac != "" && ip != "" && m.byKey[k] == nil && len(m.routed[ip]) > 0 {
+		if h := m.byKey[identityKey(ip, "")]; h != nil {
+			delete(m.byKey, identityKey(ip, ""))
+			h.MAC = mac
+			m.byKey[k] = h
+		}
+	}
 	if h, ok := m.byKey[k]; ok {
 		// A new address the full list refuses is counted and nothing else of
 		// the host changes, not even LastSeen (see Store.UpsertHost).
@@ -939,7 +1012,7 @@ func (m *Memory) Conflicts() []IPConflict {
 			}
 		}
 	}
-	return conflictsFrom(m.bindings, m.vrrp, infra)
+	return conflictsFrom(withRouted(m.bindings, m.routed), m.vrrp, infra)
 }
 
 // Hosts returns a snapshot of discovered hosts, sorted by IP then MAC.

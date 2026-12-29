@@ -115,6 +115,11 @@ func TestPcapFileSourceEdgeCases(t *testing.T) {
 			name: "global header only", data: globalHeader(le, magicMicro, 65535, linkEthernet),
 		},
 		{
+			name:       "header snaplen 0",
+			data:       join(globalHeader(le, magicMicro, 0, linkEthernet), goodRecord(0x10)),
+			wantFrames: 1,
+		},
+		{
 			name: "global header of one byte", data: []byte{0xd4},
 			wantErr: true, errIs: io.EOF,
 		},
@@ -175,7 +180,7 @@ func TestPcapFileSourceEdgeCases(t *testing.T) {
 			name: "incl_len greater than snaplen",
 			data: join(globalHeader(le, magicMicro, 64, linkEthernet),
 				pcapRecord(le, 1700000000, 0, 100, 100, make([]byte, 100))),
-			wantErr: true, errHas: "exceeds snap length",
+			wantFrames: 1, // the header's snaplen is not what bounds a record
 		},
 		{
 			// Delivered as an empty frame; the Ethernet parsers see no layers.
@@ -224,7 +229,7 @@ func TestPcapFileSourceEdgeCases(t *testing.T) {
 		{
 			name:    "Linux SLL rejected",
 			data:    join(globalHeader(le, magicMicro, 65535, linkSLL), goodRecord(0x10)),
-			wantErr: true, errHas: "link type 113",
+			wantErr: true, errHas: "link type 113: only Ethernet (1) is supported; capture on one Ethernet interface",
 		},
 		{
 			// pcapgo keeps only 8 bits of the link type (257 reads as 1); the

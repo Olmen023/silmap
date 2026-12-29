@@ -15,7 +15,7 @@ import (
 // Solicitation, Router Advertisement, Neighbor Solicitation, Neighbor
 // Advertisement and Redirect. NDP is IPv6's replacement for ARP plus router
 // discovery: a Router Advertisement names the default gateway and advertises
-// on-link prefixes and DNS servers, and a Neighbor Advertisement is the main
+// prefixes and DNS servers, and a Neighbor Advertisement is the main
 // evidence that binds a MAC to its global and privacy addresses. silmap only
 // decodes the received frame; it never speaks NDP.
 //
@@ -107,6 +107,12 @@ func (NDP) Parse(f sensor.Frame) (*model.Event, bool) {
 				if len(o.value) != 30 {
 					continue
 				}
+				// Valid lifetime 0 withdraws the prefix. The on-link (L) flag is
+				// not required: hosts take addresses from a prefix by its A
+				// flag alone, so a rogue router could hide one without L.
+				if binary.BigEndian.Uint32(o.value[2:6]) == 0 {
+					continue
+				}
 				plen := int(o.value[0])
 				if plen < 1 || plen > 128 {
 					continue
@@ -120,7 +126,8 @@ func (NDP) Parse(f sensor.Frame) (*model.Event, bool) {
 					prefixes = append(prefixes, p)
 				}
 			case 25: // RDNSS: 2 reserved + 4 lifetime + N×16 addresses
-				if len(o.value) < 6 {
+				// Lifetime 0: these servers must no longer be used (RFC 8106).
+				if len(o.value) < 6 || binary.BigEndian.Uint32(o.value[2:6]) == 0 {
 					continue
 				}
 				for i := 6; i+16 <= len(o.value) && len(ev.Resolvers) < 8; i += 16 {
@@ -129,7 +136,7 @@ func (NDP) Parse(f sensor.Frame) (*model.Event, bool) {
 					}
 				}
 			case 31: // DNSSL: 2 reserved + 4 lifetime + DNS-label names
-				if len(o.value) >= 6 {
+				if len(o.value) >= 6 && binary.BigEndian.Uint32(o.value[2:6]) != 0 {
 					if n := dnsLabelName(o.value[6:]); n != "" && ev.NetDomain == "" {
 						ev.NetDomain = n
 					}

@@ -82,6 +82,8 @@ func IPv6RouterAdvertisement(prefixes []string, dns ...string) []byte {
 		// autonomous flags, lifetimes, then the prefix.
 		pio := make([]byte, 32)
 		pio[0], pio[1], pio[2], pio[3] = 3, 4, byte(ones), 0xc0
+		binary.BigEndian.PutUint32(pio[4:], 86400) // valid; 0 would withdraw it
+		binary.BigEndian.PutUint32(pio[8:], 14400) // preferred
 		copy(pio[16:], n.IP)
 		ra = append(ra, pio...)
 	}
@@ -93,6 +95,7 @@ func IPv6RouterAdvertisement(prefixes []string, dns ...string) []byte {
 		// RDNSS: length 3 (24 bytes), reserved, lifetime, one address.
 		rdnss := make([]byte, 24)
 		rdnss[0], rdnss[1] = 25, 3
+		binary.BigEndian.PutUint32(rdnss[4:], 1800) // 0 would withdraw it
 		copy(rdnss[8:], ip)
 		ra = append(ra, rdnss...)
 	}

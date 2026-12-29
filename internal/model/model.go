@@ -49,12 +49,18 @@ type Event struct {
 	// Hostname announced or queried, when the protocol carries one.
 	Hostname string
 	// Optional protocol-specific hints.
-	Service  string // a service the host offers (e.g. NetBIOS suffix)
-	Device   string // hardware model from an mDNS device-info TXT (e.g. Macmini8,1)
-	Domain   string // workgroup/domain the host belongs to
-	Role     string // dc / server / workstation (from Browser)
-	OSHint   string // OS fingerprint hint (e.g. DHCP vendor class)
-	TTL      uint8  // observed IP TTL / IPv6 hop limit (0 when not an IP packet)
+	Service string // a service the host offers (e.g. NetBIOS suffix)
+	Device  string // hardware model from an mDNS device-info TXT (e.g. Macmini8,1)
+	Domain  string // workgroup/domain the host belongs to
+	Role    string // dc / server / workstation (from Browser)
+	OSHint  string // OS fingerprint hint (e.g. DHCP vendor class)
+	TTL     uint8  // observed IP TTL / IPv6 hop limit (0 when not an IP packet)
+	// Routed marks a NetBIOS datagram that reached the sensor through a router,
+	// so SrcMAC is the router's and not SrcIP's: unicast destination MAC and IP,
+	// and a TTL 1 to 16 below 64, 128 or 255. A guess from forgeable fields; see
+	// core.Correlator for what it changes. Only the NBT-NS and Browser parsers
+	// set it.
+	Routed   bool
 	Query    string // a name the source host is querying for (LLMNR / NBT-NS)
 	WantedIP string // an IP the source host is ARP-requesting (who-has target)
 	VLAN     uint16 // native VLAN advertised by a switch (CDP); 0 when none
@@ -78,7 +84,7 @@ type Event struct {
 	Routes    []string
 	Resolvers []string
 	NetDomain string
-	// Prefixes are the IPv6 on-link prefixes a router advertises (NDP Router
+	// Prefixes are the IPv6 prefixes a router advertises (NDP Router
 	// Advertisement Prefix Information), in "2001:db8:1::/64" form: network-wide
 	// intel like Routes.
 	Prefixes []string

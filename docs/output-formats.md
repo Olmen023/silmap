@@ -37,10 +37,10 @@ The JSON report is one indented object. Keys are in this order.
 | `mgmt_ips` | array of `{ "ip": string, "device": string }` (`device` omitted when empty): management addresses from CDP/LLDP | Omitted when empty |
 | `routes` | array of CIDR strings advertised by RIP/RIPng | Omitted when empty |
 | `ipv6_prefixes` | array of CIDR strings advertised by NDP Router Advertisements | Omitted when empty |
-| `queried_unseen` | array of `{ "name": string, "queriers": [string], "high_value": string, "answered_by": [string], "answered_by_more": number }` (`queriers`, `high_value`, `answered_by` and `answered_by_more` omitted when empty): names looked up but never announced. Names that differ only in case, a trailing dot or `.local` are one entry, spelled as the one that sorts first, with all their queriers. `answered_by` lists the [name-poisoning suspects](#name-poisoner) holding the name as a hostname (their IP, or MAC when they have none): such a host does not make the name known. It lists the first 16 addresses in text order and `answered_by_more` counts the rest; every suspect is in `suspected_name_poisoning` | Omitted when empty |
-| `silent_hosts` | array of IP strings (ARP-requested, never seen), without those only an [ARP sweep](#arp-sweep) asked for | Omitted when empty |
+| `queried_unseen` | array of `{ "name": string, "queriers": [string], "high_value": string, "answered_by": [string], "answered_by_more": number }` (`queriers`, `high_value`, `answered_by` and `answered_by_more` omitted when empty): names looked up but never announced. A domain or workgroup announced by a host, or a longer dot-less name whose first 15 bytes are the hostname of a host seen over NetBIOS, counts as announced (not for high-value names, nor on the word of a name-poisoning suspect). Names that differ only in case, a trailing dot or `.local` are one entry, spelled as the one that sorts first, with all their queriers. `answered_by` lists the [name-poisoning suspects](#name-poisoner) holding the name as a hostname (their IP, or MAC when they have none): such a host does not make the name known. It lists the first 16 addresses in text order and `answered_by_more` counts the rest; every suspect is in `suspected_name_poisoning` | Omitted when empty |
+| `silent_hosts` | array of IP strings (ARP-requested, never seen, and not a DHCP server), without those only an [ARP sweep](#arp-sweep) asked for | Omitted when empty |
 | `conflicts` | array of [conflict](#conflict) | Omitted when empty |
-| `weak_routing_auth` | array of `{ "ip": string, "service": string }`, e.g. service `ospf-area-0.0.0.0/auth-none` | Omitted when empty |
+| `weak_routing_auth` | array of `{ "ip": string, "service": string, "other_ips": [string] }`, e.g. service `ospf-area-0.0.0.0/auth-none`. `other_ips` lists the router's other IPv4 addresses, sorted (omitted when it has one): the packet may have come from any of them | Omitted when empty |
 | `dtp_negotiable` | array of `{ "mac": string, "ip": string, "service": string }` (`ip` omitted when empty) | Omitted when empty |
 | `suspected_arp_spoofing` | array of [ARP suspect](#arp-suspect) (a heuristic with known false positives, not a verdict) | Omitted when empty |
 | `suspected_name_poisoning` | array of [name poisoner](#name-poisoner) (a heuristic with a known false positive, not a verdict) | Omitted when empty |
@@ -64,12 +64,12 @@ The JSON report is one indented object. Keys are in this order.
 |---|---|---|
 | `ip` | string | Primary address: the first IPv4 address, or the first IPv6 address for a host seen only over IPv6 |
 | `ips` | array of strings | Every address of the host, IPv4 first; omitted when empty |
-| `mac` | string | |
+| `mac` | string | Empty for a host seen without one, e.g. only through routed NetBIOS |
 | `hostnames` | array of strings | Omitted when empty |
 | `services` | array of strings | Omitted when empty |
 | `sources` | array of strings (protocols that saw the host) | Omitted when empty |
 | `os` | string | OS family; omitted when empty |
-| `os_confidence` | number (0 to 1) | Omitted when `0` |
+| `os_confidence` | number (0 to 1) | Omitted when `0`. Exact here and in graphs; text, Markdown and CSV print at most 0.99 |
 | `os_signals` | array of strings | Signals backing the OS guess; omitted when empty |
 | `device` | string | Hardware model; omitted when empty |
 | `vendor` | string | NIC vendor from the MAC OUI; omitted when empty |
@@ -181,7 +181,7 @@ are incomplete. The in-memory store never reports it.
 | `mac` | |
 | `hostnames` | Joined with `\|`, each element escaped (see below) |
 | `os` | |
-| `os_confidence` | Two decimals (`0.00` when unknown) |
+| `os_confidence` | Two decimals (`0.00` when unknown), never above `0.99` |
 | `os_signals` | Joined with `\|`, each element escaped (see below) |
 | `device` | |
 | `vendor` | |

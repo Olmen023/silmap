@@ -15,10 +15,15 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -35,7 +40,11 @@ import (
 )
 
 // version is overridable at build time with -ldflags "-X main.version=...".
-var version = "0.1.0-dev"
+var version = "0.3.0-dev"
+
+// activeMaxUsage is the -active-max help. 0 does not mean "send none": the
+// sweep replaces a value of 0 or less with its default, so it says so.
+const activeMaxUsage = "max active ARP probes to send; 0 or less means the default, not none (use -active-dry-run to preview)"
 
 type options struct {
 	roePath, outDir, live, pcapPath, iface string
@@ -65,7 +74,7 @@ func main() {
 	flag.BoolVar(&o.activeARP, "active-arp", false, "OPT-IN active ARP sweep of in-scope CIDRs (sends packets; requires -live)")
 	flag.BoolVar(&o.activeDryRun, "active-dry-run", false, "with -active-arp: print the targets the sweep would probe and exit, sending nothing")
 	flag.DurationVar(&o.activeDelay, "active-delay", activescan.DefaultDelay, "delay between active ARP probes")
-	flag.IntVar(&o.activeMax, "active-max", activescan.DefaultMaxTargets, "max active ARP probes to send")
+	flag.IntVar(&o.activeMax, "active-max", activescan.DefaultMaxTargets, activeMaxUsage)
 	flag.IntVar(&o.sweepIPs, "arp-sweep-ips", report.DefaultSweepTargets, "report a possible ARP sweep when one host asks for at least this many addresses within -arp-sweep-window (0 turns it off)")
 	flag.DurationVar(&o.sweepWindow, "arp-sweep-window", report.DefaultSweepWindow, "time window for -arp-sweep-ips")
 	asJSON := flag.Bool("json", false, "shortcut for -format json")
@@ -79,6 +88,10 @@ func main() {
 	var set []string
 	flag.Visit(func(f *flag.Flag) { set = append(set, f.Name) })
 	if err := checkExclusiveFlags(set, flag.Args(), *listIfaces); err != nil {
+		fmt.Fprintln(os.Stderr, "silmap:", err)
+		os.Exit(2)
+	}
+	if err := checkJSONFormat(set, *asJSON, o.format); err != nil {
 		fmt.Fprintln(os.Stderr, "silmap:", err)
 		os.Exit(2)
 	}
@@ -129,6 +142,18 @@ func checkExclusiveFlags(set, args []string, list bool) error {
 	if list && len(others) > 0 {
 		sort.Strings(others)
 		return fmt.Errorf("-list-ifaces cannot be combined with %s", strings.Join(others, ", "))
+	}
+	return nil
+}
+
+// checkJSONFormat rejects -json together with a -format other than json: the
+// shortcut would win and the report would come out as JSON, not in the format
+// asked for (e.g. into an inventory.csv). set holds the names of the flags
+// given on the command line; asJSON is -json's value, so -json=false is no
+// conflict, and format is -format's value.
+func checkJSONFormat(set []string, asJSON bool, format string) error {
+	if asJSON && slices.Contains(set, "format") && format != "json" {
+		return fmt.Errorf("-json and -format %s contradict each other: -json is a shortcut for -format json; drop one of them", format)
 	}
 	return nil
 }
@@ -307,7 +332,7 @@ func run(o options) (err error) {
 	parsers := sweepParsers(o, protocols.Default(r.IPv6LinkLocal))
 	s := sensor.New(r, src, audit, parsers...)
 
-	ctx, stop := notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := notifyContext(context.Background(), captureSignals(signal.Ignored(syscall.SIGHUP))...)
 	defer stop()
 	// Bind the ROE capture deadline here so it applies to the active sweep too,
 	// not only to the passive capture loop: the sweep transmits, so it must not
@@ -476,9 +501,62 @@ func mergeRemoved(a, b map[string]uint64) map[string]uint64 {
 	return out
 }
 
-// notifyContext is how run watches for Ctrl-C; tests replace it to interrupt a
-// run without sending a signal.
-var notifyContext = signal.NotifyContext
+// captureSignals lists the signals that end a capture. SIGHUP is what a dropped
+// SSH session sends; a process started with it ignored (nohup) keeps capturing,
+// so it is left alone.
+func captureSignals(hupIgnored bool) []os.Signal {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !hupIgnored {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	return sigs
+}
+
+// notifyContext is how run watches for those signals; tests replace it to
+// interrupt a run without sending one.
+var notifyContext = signalContext
+
+// signalContext is signal.NotifyContext with its own handling of SIGHUP. After a
+// hangup the terminal is gone, and Go ends a process that writes to a broken
+// pipe on stdout or stderr: that would lose the report just before it is
+// written. So SIGPIPE is taken over first, which makes such writes return an
+// error, and only then is the capture cancelled. Without a hangup SIGPIPE stays
+// as it was ("silmap ... | head" ends quietly). Notify is used rather than
+// Ignore because it is the behaviour os/signal documents; on Windows neither
+// signal is ever delivered.
+//
+// SIGHUP is never released, not even by stop: a hangup is often delivered twice
+// (by the kernel and by the shell), and may also arrive after the capture has
+// already ended, while the report is being written.
+func signalContext(parent context.Context, sigs ...os.Signal) (context.Context, context.CancelFunc) {
+	var others []os.Signal
+	hangup := false
+	for _, s := range sigs {
+		if s == syscall.SIGHUP {
+			hangup = true
+		} else {
+			others = append(others, s)
+		}
+	}
+	parent, cancel := context.WithCancel(parent)
+	ctx, stop := signal.NotifyContext(parent, others...)
+	if hangup {
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP)
+		go func() {
+			<-hup
+			signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+			cancel()
+		}()
+	}
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// renderReport is the renderer emit uses; tests replace it to fail half way.
+var renderReport = report.Render
 
 // newSource is the source constructor run uses; tests replace it to run a live
 // session without opening an interface.
@@ -681,16 +759,26 @@ type ownProbes struct {
 }
 
 // Parse clears WantedIP on the requests sent from the sweeping interface (its
-// MAC and its IP as the ARP sender); the event itself, and every other frame,
-// is kept as the ARP parser gives it.
+// MAC and its IP as the ARP sender, in a frame from that same MAC); the event
+// itself, and every other frame, is kept as the ARP parser gives it. A frame
+// from another MAC is somebody writing the sensor's addresses inside the ARP
+// message, and taking it for a probe would hide that scan.
 func (p ownProbes) Parse(f sensor.Frame) (*model.Event, bool) {
 	ev, ok := p.Parser.Parse(f)
-	if ok && ev != nil && ev.SrcMAC == p.mac && ev.SrcIP == p.ip && ev.WantedIP != "" {
+	if ok && ev != nil && ev.SrcMAC == p.mac && ev.SrcIP == p.ip && ev.WantedIP != "" && frameSource(f) == p.mac {
 		c := *ev
 		c.WantedIP = ""
 		return &c, true
 	}
 	return ev, ok
+}
+
+// frameSource is the source MAC of an Ethernet frame, "" when it is too short.
+func frameSource(f sensor.Frame) string {
+	if len(f.Data) < 12 {
+		return ""
+	}
+	return net.HardwareAddr(f.Data[6:12]).String()
 }
 
 // markOwnProbes returns a copy of parsers with the ARP parser wrapped in
@@ -765,20 +853,56 @@ func buildStore(dbPath string) (store.Store, error) {
 	return sq, nil
 }
 
-// outDirect reports whether the -o path is an existing non-regular file (a
-// device such as /dev/stdout or /dev/null, a FIFO, a /dev/fd entry), which is
-// written to directly: replacing it by rename would swap the device node for a
-// regular file. A directory is an error. The path is resolved through
-// symlinks, so a link to a regular file still takes the atomic path.
+// stdStream reports whether the -o path names one of the process's open
+// descriptors on a Unix system (/dev/stdout, /dev/stderr, /dev/fd/N,
+// /proc/self/fd/N), and which.
+func stdStream(goos, p string) (fd int, ok bool) {
+	if goos == "windows" {
+		return 0, false
+	}
+	switch p = path.Clean(p); p {
+	case "/dev/stdout":
+		return 1, true
+	case "/dev/stderr":
+		return 2, true
+	}
+	for _, dir := range []string{"/dev/fd/", "/proc/self/fd/", "/proc/thread-self/fd/"} {
+		if n, found := strings.CutPrefix(p, dir); found {
+			u, err := strconv.ParseUint(n, 10, 31)
+			return int(u), err == nil
+		}
+	}
+	return 0, false
+}
+
+// outStream is stdStream for a -o path as given, which may be relative.
+func outStream(p string) (fd int, ok bool) {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return stdStream(runtime.GOOS, p)
+}
+
+// outDirect reports whether the -o path is written to directly: an existing
+// non-regular file (a device such as /dev/null, a FIFO), which replacing by
+// rename would swap for a regular file, or an open descriptor (stdStream),
+// whatever it is redirected to. A directory is an error, and so is a descriptor
+// that cannot be resolved. Any other path is
+// resolved through symlinks, so a link to a regular file still takes the
+// atomic path.
 func outDirect(path string) (bool, error) {
+	_, stream := outStream(path)
 	fi, err := os.Stat(path)
+	if err != nil && stream {
+		return false, fmt.Errorf("-o %s cannot be written: %w", path, err)
+	}
 	if err != nil {
 		return false, nil // absent (or unreadable): the atomic path reports it
 	}
 	if fi.IsDir() {
 		return false, fmt.Errorf("-o %s is a directory", path)
 	}
-	return !fi.Mode().IsRegular(), nil
+	return stream || !fi.Mode().IsRegular(), nil
 }
 
 // checkOutWritable verifies a report can be written to path ("" means
@@ -842,7 +966,7 @@ func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][
 	}
 	if o.outFile == "" {
 		ew := &errWriter{w: os.Stdout}
-		if err := report.Render(ew, o.format, inv, hosts, o.summary); err != nil {
+		if err := renderReport(ew, o.format, inv, hosts, o.summary); err != nil {
 			return err
 		}
 		return ew.err
@@ -852,17 +976,31 @@ func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][
 		return err
 	}
 	if direct {
-		f, err := os.OpenFile(o.outFile, os.O_WRONLY, 0)
-		if err != nil {
-			return err
+		// An open descriptor is written to as it is: opening its path again
+		// would start at the top of a redirected file (or truncate it), losing
+		// what ">>" or an earlier command left there.
+		var f *os.File
+		switch fd, stream := outStream(o.outFile); {
+		case !stream:
+			if f, err = os.OpenFile(o.outFile, os.O_WRONLY, 0); err != nil {
+				return err
+			}
+		case fd == 1:
+			f = os.Stdout
+		case fd == 2:
+			f = os.Stderr
+		default:
+			f = os.NewFile(uintptr(fd), o.outFile)
 		}
 		ew := &errWriter{w: f}
-		err = report.Render(ew, o.format, inv, hosts, o.summary)
+		err = renderReport(ew, o.format, inv, hosts, o.summary)
 		if err == nil {
 			err = ew.err
 		}
-		if cerr := f.Close(); err == nil {
-			err = cerr
+		if f != os.Stdout && f != os.Stderr {
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("writing report %s: %w", o.outFile, err)
@@ -876,7 +1014,7 @@ func emit(o options, meta report.Meta, hosts []model.Host, queriers map[string][
 	tmp := f.Name()
 	bw := bufio.NewWriter(f)
 	ew := &errWriter{w: bw}
-	err = report.Render(ew, o.format, inv, hosts, o.summary)
+	err = renderReport(ew, o.format, inv, hosts, o.summary)
 	if err == nil {
 		err = ew.err
 	}

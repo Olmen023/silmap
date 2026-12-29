@@ -146,7 +146,7 @@ func (RIP) Parse(f sensor.Frame) (*model.Event, bool) {
 // ripPrefix derives the advertised prefix for one route entry. It returns the
 // "a.b.c.d/len" string, or ("", true) for the default route (0.0.0.0/0), or
 // ("", false) for an address that should be skipped (classful multicast /
-// reserved 224+).
+// reserved 224+), and for a v1 address whose mask cannot be known.
 func ripPrefix(addr, mask [4]byte, ver byte) (string, bool) {
 	if addr == [4]byte{} {
 		return "", true // 0.0.0.0 → default route
@@ -155,6 +155,15 @@ func ripPrefix(addr, mask [4]byte, ver byte) (string, bool) {
 	switch {
 	case ver == 1:
 		plen = classfulPrefixLen(addr[0])
+		// v1 carries no mask. An address that is exactly a classful network
+		// (10.0.0.0, 172.16.0.0, 192.168.1.0) is that network; one with bits
+		// set past the class boundary is a subnet or a host whose length only
+		// the router's interface knows, so it is left out: reporting its
+		// classful network (10.20.1.0 as 10.0.0.0/8) would show a prefix that
+		// nobody announced.
+		if plen > 0 && net.IP(addr[:]).Mask(net.CIDRMask(plen, 32)).String() != net.IP(addr[:]).String() {
+			return "", false
+		}
 	default: // v2
 		if bits, contiguous := maskLen(mask); contiguous && bits > 0 {
 			plen = bits

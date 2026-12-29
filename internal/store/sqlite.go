@@ -114,6 +114,8 @@ type SQLite struct {
 	// nvrrp and nwanted are the numbers of rows in vrrp_vips and wanted_ips,
 	// kept like nobs.
 	nvrrp, nwanted int
+	// nrouted is the number of distinct IPs in routed_ips, kept like nips.
+	nrouted int
 	// nnames is the number of distinct names in wanted_names, kept like nobs.
 	nnames int
 	// facts is every row of net_facts and nfacts the number of each kind (no
@@ -505,7 +507,7 @@ func OpenSQLite(path string) (*SQLite, error) {
 	}
 	s := &SQLite{maxWrites: batchMaxWrites, maxAge: batchMaxAge, legacyHostIPs: legacy,
 		facts: map[NetFact]bool{}, nfacts: map[string]int{}}
-	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts), (SELECT COUNT(DISTINCT ip) FROM ip_macs), (SELECT COUNT(*) FROM observations), (SELECT COUNT(*) FROM arp_requests), (SELECT COUNT(DISTINCT name) FROM wanted_names), (SELECT COUNT(*) FROM vrrp_vips), (SELECT COUNT(*) FROM wanted_ips)`).Scan(&s.nhosts, &s.nips, &s.nobs, &s.narp, &s.nnames, &s.nvrrp, &s.nwanted); err != nil {
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM hosts), (SELECT COUNT(DISTINCT ip) FROM ip_macs), (SELECT COUNT(*) FROM observations), (SELECT COUNT(*) FROM arp_requests), (SELECT COUNT(DISTINCT name) FROM wanted_names), (SELECT COUNT(*) FROM vrrp_vips), (SELECT COUNT(*) FROM wanted_ips), (SELECT COUNT(DISTINCT ip) FROM routed_ips)`).Scan(&s.nhosts, &s.nips, &s.nobs, &s.narp, &s.nnames, &s.nvrrp, &s.nwanted, &s.nrouted); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -956,6 +958,53 @@ func (s *SQLite) addBinding(q execer, ip, mac string) error {
 	return nil
 }
 
+// RoutedSource, see Store.
+func (s *SQLite) RoutedSource(ip, mac string, t time.Time) (bool, error) {
+	var bound bool
+	err := s.write(func(q execer) error {
+		if err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM ip_macs WHERE ip=?)`, ip).Scan(&bound); err != nil || bound {
+			return err
+		}
+		var held int
+		var first, last sql.NullString
+		if err := q.QueryRow(`SELECT (SELECT COUNT(*) FROM routed_ips WHERE ip=?),
+			(SELECT first_seen FROM routed_ips WHERE ip=? AND mac=?),
+			(SELECT last_seen FROM routed_ips WHERE ip=? AND mac=?)`, ip, ip, mac, ip, mac).Scan(&held, &first, &last); err != nil {
+			return err
+		}
+		switch {
+		case first.Valid:
+			// Times are compared parsed, as in UpsertHost.
+			ft, ferr := time.Parse(time.RFC3339Nano, first.String)
+			lt, lerr := time.Parse(time.RFC3339Nano, last.String)
+			from, to := first.String, last.String
+			if ferr != nil || t.Before(ft) {
+				from = ts(t)
+			}
+			if lerr != nil || t.After(lt) {
+				to = ts(t)
+			}
+			if from == first.String && to == last.String {
+				return nil
+			}
+			_, err := q.Exec(`UPDATE routed_ips SET first_seen=?, last_seen=? WHERE ip=? AND mac=?`, from, to, ip, mac)
+			return err
+		case held == 0 && s.nrouted >= maxConflictIPs:
+			return s.drop(q, truncConflictIPs)
+		case held >= maxMACsPerIP:
+			return s.drop(q, truncIPMACs)
+		}
+		if _, err := q.Exec(`INSERT INTO routed_ips(ip,mac,first_seen,last_seen) VALUES(?,?,?,?)`, ip, mac, ts(t), ts(t)); err != nil {
+			return err
+		}
+		if held == 0 {
+			s.nrouted++
+		}
+		return nil
+	})
+	return bound, err
+}
+
 // UpsertHost creates or refreshes a host keyed by (IP, MAC). As in the
 // in-memory store, LastSeen only moves forward and FirstSeen only backward, so
 // out-of-order sightings never leave LastSeen before FirstSeen. The comparison
@@ -973,6 +1022,16 @@ func (s *SQLite) UpsertHost(ip, mac, iface string, t time.Time) (int64, error) {
 	var id int64
 	var full, hostsFull bool
 	err := s.write(func(x execer) error {
+		// A new MAC at an address listed without one because it was only seen
+		// routed takes that row over, as in the in-memory store.
+		if mac != "" && ip != "" && s.nrouted > 0 {
+			if _, err := x.Exec(`UPDATE hosts SET mac=?
+				WHERE id=(SELECT id FROM hosts WHERE ip=? AND (mac IS NULL OR mac=''))
+				AND NOT EXISTS(SELECT 1 FROM hosts WHERE mac=+?)
+				AND EXISTS(SELECT 1 FROM routed_ips WHERE ip=?)`, mac, ip, mac, ip); err != nil {
+				return err
+			}
+		}
 		var curIP string
 		var curFirst, curLast sql.NullString
 		err := x.QueryRow(q, arg).Scan(&id, &curIP, &curFirst, &curLast)
@@ -1382,12 +1441,13 @@ func (s *SQLite) NetFacts() []NetFact {
 	return out
 }
 
-// unloggedBindingsSQL lists the (ip, mac) pairs of IPs with several MACs that
-// the observation log has no row for. The NOT EXISTS repeats the terms of the
+// unloggedBindingsSQL lists the (ip, mac) pairs of IPs with several MACs, or with
+// a MAC in routed_ips, that the observation log has no row for. The NOT EXISTS repeats the terms of the
 // partial index observations_ip_mac (non-empty src_ip and src_mac), without
 // which SQLite cannot use it and scans the whole log once per pair.
 const unloggedBindingsSQL = `SELECT m.ip, m.mac FROM ip_macs m
-	 WHERE m.ip IN (SELECT ip FROM ip_macs GROUP BY ip HAVING COUNT(*) > 1)
+	 WHERE m.ip IN (SELECT ip FROM ip_macs GROUP BY ip HAVING COUNT(*) > 1
+	     UNION SELECT ip FROM routed_ips)
 	   AND NOT EXISTS (SELECT 1 FROM observations o
 	     WHERE o.src_ip = m.ip AND o.src_mac = m.mac AND o.src_ip != '' AND o.src_mac != '')`
 
@@ -1422,7 +1482,8 @@ func (s *SQLite) Conflicts() []IPConflict {
 	s.each(`SELECT o.src_ip, o.src_mac, o.ts FROM observations o
 		 JOIN ip_macs m ON m.ip = o.src_ip AND m.mac = o.src_mac
 		 WHERE o.src_ip != '' AND o.src_mac != '' AND o.src_ip IN (
-		   SELECT ip FROM ip_macs GROUP BY ip HAVING COUNT(*) > 1)`, func(r *sql.Rows) error {
+		   SELECT ip FROM ip_macs GROUP BY ip HAVING COUNT(*) > 1
+		   UNION SELECT ip FROM routed_ips)`, func(r *sql.Rows) error {
 		var ip, mac, raw string
 		if err := r.Scan(&ip, &mac, &raw); err != nil {
 			return err
@@ -1460,7 +1521,22 @@ func (s *SQLite) Conflicts() []IPConflict {
 		infra[infraFactIP(v)] = true
 		return nil
 	}, args...)
-	out := conflictsFrom(bindings, vrrp, infra)
+	routed := map[string]map[string]sighting{}
+	s.each(`SELECT ip, mac, first_seen, last_seen FROM routed_ips`, func(r *sql.Rows) error {
+		var ip, mac, first, last string
+		if err := r.Scan(&ip, &mac, &first, &last); err != nil {
+			return err
+		}
+		var w sighting
+		w.first, _ = time.Parse(time.RFC3339Nano, first)
+		w.last, _ = time.Parse(time.RFC3339Nano, last)
+		if routed[ip] == nil {
+			routed[ip] = map[string]sighting{}
+		}
+		routed[ip][mac] = w // never past the caps: RoutedSource applied them
+		return nil
+	})
+	out := conflictsFrom(withRouted(bindings, routed), vrrp, infra)
 	if capped {
 		// The log lost events, so no window is known to be complete: a MAC that
 		// looks to have been silent may just have had its later events dropped.

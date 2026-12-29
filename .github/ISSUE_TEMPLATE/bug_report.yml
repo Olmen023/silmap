@@ -13,7 +13,7 @@ body:
     attributes:
       label: silmap version
       description: Output of `silmap -version`.
-      placeholder: silmap v0.2.0
+      placeholder: silmap v0.3.0
     validations:
       required: true
   - type: dropdown

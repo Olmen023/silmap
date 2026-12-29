@@ -9,6 +9,7 @@ package sensor
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
@@ -67,7 +69,25 @@ var decodeOpts = gopacket.DecodeOptions{NoCopy: true}
 // DecodeFrame decodes a raw Ethernet frame the way the sensor does for its
 // parsers. It is the only place a frame is decoded.
 func DecodeFrame(data []byte) gopacket.Packet {
-	return gopacket.NewPacket(data, layers.LayerTypeEthernet, decodeOpts)
+	return gopacket.NewPacket(untagLLC(data), layers.LayerTypeEthernet, decodeOpts)
+}
+
+// untagLLC returns an 802.3 frame behind 802.1Q/802.1ad tags (CDP, DTP, VTP,
+// STP on a trunk) without them, in a new buffer: gopacket reads the length
+// after a tag as an EtherType and stops there. Any other frame, one cut inside
+// its tags included, is returned as is. No parser reads the tag.
+func untagLLC(data []byte) []byte {
+	off := 12
+	for len(data) >= off+6 {
+		if t := layers.EthernetType(binary.BigEndian.Uint16(data[off:])); t != layers.EthernetTypeDot1Q && t != layers.EthernetTypeQinQ {
+			break
+		}
+		off += 4
+	}
+	if off == 12 || len(data) < off+2 || binary.BigEndian.Uint16(data[off:]) >= 0x600 {
+		return data
+	}
+	return append(data[:12:12], data[off:]...) // the full slice forces a copy
 }
 
 // Decoded returns the frame's decoded packet: the shared one set by Run, or a
@@ -640,19 +660,50 @@ func asRead(v string, scrub func(string) string) string {
 	return out
 }
 
-// visible is v without the characters that are not drawn or are drawn blank:
-// format controls, variation selectors, the rest of Unicode's
-// default-ignorable code points (the combining grapheme joiner, Hangul
-// fillers, reserved ones) and four blank characters of other categories.
+// visible is v as a reader takes it for an address: without the characters
+// that are not drawn (see drawn) and the marks set on a digit (keycaps,
+// underlines), with every decimal digit as 0-9, other full stops and colons as
+// "." and ":", and the full-width hex letters and x as ASCII. The result is only what the scrub checks: a text
+// with nothing to redact is kept as written.
 func visible(v string) string {
 	return strings.Map(func(r rune) rune {
-		switch {
-		case unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point),
-			r == 0x2800, r == 0x1d159, r == 0x16fe4, r == 0x13440:
+		if r < utf8.RuneSelf {
+			return r
+		}
+		switch r = drawn(r); {
+		case r >= 0x0300 && r <= 0x036f, unicode.Is(unicode.Me, r):
 			return -1
+		case unicode.IsDigit(r):
+			// Decimal digits come in contiguous sets of ten, from zero (the
+			// mathematical ones, five sets in a row).
+			zero := r
+			for unicode.IsDigit(zero - 1) {
+				zero--
+			}
+			return '0' + (r-zero)%10
+		case r == '\u3002', r == '\uff0e', r == '\uff61', r == '\u2024', r == '\ufe52':
+			return '.'
+		case r == '\uff1a', r == '\u2236', r == '\ua789', r == '\ufe55':
+			return ':'
+		case r >= '\uff21' && r <= '\uff26', r >= '\uff41' && r <= '\uff46',
+			r == '\uff38', r == '\uff58':
+			return r - 0xfee0 // the full-width forms sit at a fixed offset
 		}
 		return r
 	}, v)
+}
+
+// drawn is r, or -1 for a character that is not drawn or is drawn blank:
+// format controls, variation selectors, the rest of Unicode's
+// default-ignorable code points (the combining grapheme joiner, Hangul
+// fillers, reserved ones) and four blank characters of other categories.
+func drawn(r rune) rune {
+	switch {
+	case unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point),
+		r == 0x2800, r == 0x1d159, r == 0x16fe4, r == 0x13440:
+		return -1
+	}
+	return r
 }
 
 // outOfScope replaces an out-of-scope address in free text.
@@ -696,6 +747,8 @@ const maxIPText = 45
 // address inside it ("mgmt:1.2.3.4", "1.2.3.4:80", "host.2001:db8::1").
 func (s *Sensor) scrubText(txt string) string {
 	out := func(ip net.IP) bool { return ip == nil || !s.roe.InScope(ip) }
+	// Cloud default host names first, while the digits after them are whole.
+	txt = scrubCloudNames(txt, out)
 	// Out-of-scope reverse-lookup names first, so a run of address characters
 	// before one cannot take part of it and leave the rest for a later pass.
 	// (A run can still eat into a kept in-scope one: that over-redacts.)
@@ -727,6 +780,99 @@ func (s *Sensor) scrubText(txt string) string {
 		}
 		return scrubInside(m, out)
 	})
+}
+
+// scrubCloudNames redacts the out-of-scope addresses written as a cloud default
+// host name, "ip-192-168-5-9": "ip-" in any case, not after a letter, digit or
+// hyphen, then four decimal octets without leading zeros joined by hyphens, not
+// before a letter, a digit or "-" and a digit. It is this narrow so that other
+// names with numbers ("sw-10-20-30-40", "vip-1-2-3-4") stay. When the last octet
+// also starts an address ("ip-1-2-3-192.168.5.9"), that one goes with it if it
+// is out of scope, instead of being left without its first part.
+func scrubCloudNames(txt string, out func(net.IP) bool) string {
+	var b strings.Builder
+	done := 0
+	for i := 0; ; i++ {
+		h := strings.IndexByte(txt[i:], '-')
+		if h < 0 {
+			break
+		}
+		i += h
+		// |0x20 lowers an ASCII letter; no other byte becomes 'i' or 'p'.
+		if i < 2 || txt[i-2]|0x20 != 'i' || txt[i-1]|0x20 != 'p' {
+			continue
+		}
+		start := i - 2
+		r, size := utf8.DecodeLastRuneInString(txt[:start])
+		for before := start; unicode.IsMark(r); { // the letter under an accent
+			before -= size
+			r, size = utf8.DecodeLastRuneInString(txt[:before])
+		}
+		if r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			continue
+		}
+		ip, last, end := dashedQuad(txt, i+1)
+		if ip == nil || !out(ip) {
+			continue
+		}
+		run := end
+		for run < len(txt) && run-last < maxIPText && strings.IndexByte("0123456789abcdefABCDEF.:", txt[run]) >= 0 {
+			run++
+		}
+		// The longest address there, whatever follows it (":80", ".com").
+		for ; run > end; run-- {
+			a := net.ParseIP(txt[last:run])
+			if a == nil && !zeroPaddedQuad(txt[last:run]) {
+				continue
+			}
+			if a == nil || out(a) {
+				end = run
+			}
+			break
+		}
+		b.WriteString(txt[done:start])
+		b.WriteString(outOfScope)
+		done, i = end, end-1
+	}
+	if done == 0 {
+		return txt
+	}
+	b.WriteString(txt[done:])
+	return b.String()
+}
+
+// dashedQuad reads four hyphen-joined octets at txt[i:], as scrubCloudNames
+// wants them. It returns the address (nil when they are not so written), where
+// the last octet starts and where it ends.
+func dashedQuad(txt string, i int) (ip net.IP, last, end int) {
+	var oct [4]byte
+	for k := range oct {
+		if k > 0 {
+			if i >= len(txt) || txt[i] != '-' {
+				return nil, 0, 0
+			}
+			i++
+		}
+		j := i
+		for j < len(txt) && txt[j] >= '0' && txt[j] <= '9' {
+			j++
+		}
+		n, err := strconv.ParseUint(txt[i:j], 10, 8)
+		if err != nil || j-i > 1 && txt[i] == '0' {
+			return nil, 0, 0
+		}
+		oct[k], last, i = byte(n), i, j
+	}
+	r, size := utf8.DecodeRuneInString(txt[i:])
+	if r == '-' {
+		r, _ = utf8.DecodeRuneInString(txt[i+size:])
+		if unicode.IsDigit(r) {
+			return nil, 0, 0
+		}
+	} else if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		return nil, 0, 0
+	}
+	return net.IPv4(oct[0], oct[1], oct[2], oct[3]), last, i
 }
 
 // scrubInside replaces the out-of-scope addresses written inside m, a run of
@@ -904,7 +1050,7 @@ func scrubHexDotted(m string, out func(net.IP) bool) string {
 }
 
 // unpadded is v without undrawn characters and with each run of spaces as one.
-func unpadded(v string) string { return strings.Join(strings.Fields(visible(v)), " ") }
+func unpadded(v string) string { return strings.Join(strings.Fields(strings.Map(drawn, v)), " ") }
 
 // scrubNamed is the package scrubNamed, counting its replacements.
 func (s *Sensor) scrubNamed(txt string, named []string) string {

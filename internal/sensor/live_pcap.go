@@ -64,9 +64,9 @@ func NewLiveSource(iface, bpf string, snaplen int32) (*LiveSource, error) {
 // install Npcap and list the \Device\NPF_{...} names.
 func liveOpenError(iface string, err error) error {
 	if runtime.GOOS == "windows" {
-		return fmt.Errorf("silmap: cannot open %q for live capture: %w; install Npcap (https://npcap.com) and use -list-ifaces to see the \\Device\\NPF_{...} names", iface, err)
+		return fmt.Errorf("cannot open %q for live capture: %w; install Npcap (https://npcap.com) and use -list-ifaces to see the \\Device\\NPF_{...} names", iface, err)
 	}
-	return fmt.Errorf("silmap: cannot open %q for live capture: %w", iface, err)
+	return fmt.Errorf("cannot open %q for live capture: %w", iface, err)
 }
 
 // ListInterfaces returns the local capture interfaces and their addresses. It

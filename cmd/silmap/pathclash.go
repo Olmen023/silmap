@@ -26,7 +26,8 @@ type pathUse struct {
 // the append-only audit log, the ROE or the capture, or SQLite would
 // initialise a database inside the audit log. It must run before anything is
 // created or opened. Empty paths, an in-memory -db and a -o that is a device or
-// FIFO are not files of the run and are skipped. A -o that is a symlink to one
+// FIFO are not files of the run and are skipped (an open descriptor such as
+// /dev/stdout is compared: it may be a file). A -o that is a symlink to one
 // of the other files is refused too: emit would replace the link by rename
 // instead of following it, but a name that resolves to an input or to the audit
 // log is almost certainly a mistake, so the check stays conservative.
@@ -38,7 +39,9 @@ func checkPathClash(o options) error {
 	}
 	var uses []pathUse
 	if o.outFile != "" {
-		if direct, _ := outDirect(o.outFile); !direct {
+		// /dev/stdout and the like may be redirected into one of those files.
+		_, stream := outStream(o.outFile)
+		if direct, _ := outDirect(o.outFile); !direct || stream {
 			uses = append(uses, pathUse{"-o", o.outFile, true})
 		}
 	}

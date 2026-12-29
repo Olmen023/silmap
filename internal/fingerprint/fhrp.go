@@ -18,7 +18,7 @@ import (
 //	HSRPv2   00:00:0c:9f:fX:XX   group = 12-bit 0xXXX (0–4095), byte4 high nibble 0xf
 //	VRRP v4  00:00:5e:00:01:XX   VRID = 0xXX
 //	VRRP v6  00:00:5e:00:02:XX   VRID = 0xXX
-//	GLBP     00:07:b4:00:GG:FF   group = byte4 (0xGG), forwarder = byte5
+//	GLBP     00:07:b4:0G:GG:FF   group = 10-bit 0xGGG (0–1023), forwarder = byte5
 //
 // The address is parsed with net.ParseMAC (any case/separator) and must be
 // exactly six bytes; anything else is not a virtual MAC and ok is false.
@@ -37,8 +37,8 @@ func FHRPVirtual(mac string) (label string, ok bool) {
 		return "VRRP virtual, VRID " + strconv.Itoa(int(hw[5])), true
 	case hw[0] == 0x00 && hw[1] == 0x00 && hw[2] == 0x5e && hw[3] == 0x00 && hw[4] == 0x02:
 		return "VRRPv6 virtual, VRID " + strconv.Itoa(int(hw[5])), true
-	case hw[0] == 0x00 && hw[1] == 0x07 && hw[2] == 0xb4 && hw[3] == 0x00:
-		return "GLBP virtual, group " + strconv.Itoa(int(hw[4])), true
+	case hw[0] == 0x00 && hw[1] == 0x07 && hw[2] == 0xb4 && hw[3]&0xfc == 0:
+		return "GLBP virtual, group " + strconv.Itoa(int(hw[3])<<8|int(hw[4])), true
 	}
 	return "", false
 }

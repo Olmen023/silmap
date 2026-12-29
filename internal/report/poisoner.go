@@ -145,6 +145,13 @@ func suspectNamePoisoners(hosts []model.Host, queriers map[string][]string, arpM
 	return out
 }
 
+// IsNamePoisoner reports whether h matches the name-poisoner profile given the
+// names others asked for (the criterion the report applies when it decides
+// which names count as announced).
+func IsNamePoisoner(h model.Host, queriers map[string][]string) bool {
+	return len(suspectNamePoisoners([]model.Host{h}, queriers, nil)) > 0
+}
+
 // poisonerSet marks the suspects by host identity (MAC and primary IP).
 func poisonerSet(ps []NamePoisoner) map[[2]string]bool {
 	set := make(map[[2]string]bool, len(ps))
@@ -159,7 +166,10 @@ func poisonerSet(ps []NamePoisoner) map[[2]string]bool {
 // for Markdown).
 func namePoisonerNote(p NamePoisoner, f func(string) string) string {
 	who := f(p.MAC)
-	if p.IP != "" {
+	switch {
+	case p.MAC == "": // seen only routed
+		who = f(p.IP)
+	case p.IP != "":
 		who += " (" + f(p.IP) + ")"
 	}
 	names := make([]string, len(p.Names))

@@ -3,6 +3,8 @@
 package protocols
 
 import (
+	"net"
+
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 )
@@ -11,13 +13,18 @@ import (
 // recovering from a panic. gopacket's DNS decoder can panic on malformed
 // untrusted input (e.g. a bad name-compression pointer); a crafted packet must
 // not crash the sensor. Returns false on an error or a recovered panic.
+//
+// The capacity is clipped to the length first: gopacket reads some fields with
+// a slice expression that Go bounds by capacity, not length, so a message cut
+// inside a question would otherwise be completed from whatever bytes follow it
+// in the capture buffer. Whether it decoded would then depend on that buffer.
 func safeDecodeDNS(d *layers.DNS, data []byte) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
 		}
 	}()
-	return d.DecodeFromBytes(data, gopacket.NilDecodeFeedback) == nil
+	return d.DecodeFromBytes(data[:len(data):len(data)], gopacket.NilDecodeFeedback) == nil
 }
 
 // srcAddrs extracts the source MAC (link layer), source IP (IPv4 or IPv6
@@ -46,6 +53,26 @@ func srcAddrs(pkt gopacket.Packet) (mac, ip string, ttl uint8) {
 		}
 	}
 	return mac, ip, ttl
+}
+
+// routed reports whether pkt looks forwarded by a router: destination MAC and
+// IPv4 address both unicast, and a TTL a few hops (1 to 16) below a usual
+// initial value. See model.Event.Routed.
+func routed(pkt gopacket.Packet) bool {
+	eth, ok := pkt.Layer(layers.LayerTypeEthernet).(*layers.Ethernet)
+	if !ok || len(eth.DstMAC) != 6 || eth.DstMAC[0]&1 != 0 {
+		return false
+	}
+	ip, ok := pkt.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
+	if !ok || ip.DstIP.IsMulticast() || ip.DstIP.IsUnspecified() || ip.DstIP.Equal(net.IPv4bcast) {
+		return false
+	}
+	for _, initial := range []int{64, 128, 255} {
+		if hops := initial - int(ip.TTL); hops >= 1 && hops <= 16 {
+			return true
+		}
+	}
+	return false
 }
 
 // asciiEqualFold reports whether the two equal-length strings are byte-equal

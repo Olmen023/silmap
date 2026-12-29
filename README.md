@@ -66,7 +66,8 @@ the crashing inputs it has found kept as regression seeds.
 - Correlated host graph: hostnames, services, domain/role, OS family with a
   confidence score (from DHCP vendor class, mDNS service types, the initial
   IP TTL and the Windows version in a Browser announcement; independent signals
-  that agree corroborate and raise confidence), and
+  that agree corroborate and raise confidence; text, Markdown and CSV never
+  print more than 99%, JSON and graph outputs keep the exact value), and
   NIC vendor from the MAC OUI (flags VMs, and flags a locally-administered /
   randomized MAC whose real vendor is deliberately hidden).
 - Device model intel: exact hardware model from mDNS device-info TXT records
@@ -74,11 +75,18 @@ the crashing inputs it has found kept as regression seeds.
 - Poisoning candidates: names hosts look up over LLMNR/NBT-NS (and specific
   `.local` hosts over mDNS) that never announce, each annotated with the hosts
   that asked — concrete Responder / spoofing targets, not just a list of
-  missing names.
+  missing names. A domain or workgroup that a host announced counts as known,
+  and so does a longer name without dots whose first 15 bytes are the hostname
+  of a host seen over NetBIOS (which cuts names there). Neither applies to WPAD or
+  ISATAP, nor on the word of a name-poisoning suspect. Known limit: an
+  attacker who announces a domain hides that name from the candidates, and long
+  names that share their first 15 bytes look the same.
 - Silent hosts: in-scope IPs the segment ARP-requests (who-has) that never
   announce themselves — silent or down hosts, and candidate targets, found
-  passively. Addresses that only a suspected ARP sweep asked for are listed
-  with the sweep instead.
+  from what the segment itself asks. A DHCP server's address and a management
+  address a switch advertised over CDP/LLDP are not listed (the latter is
+  under Infrastructure). Addresses that only a suspected ARP sweep asked for
+  are listed with the sweep instead.
 - Advertised routes: RIP (and, with IPv6 link-local scope, RIPng) responses
   reveal the prefixes a router advertises — the
   subnets reachable beyond this segment — useful context for planning; a
@@ -97,10 +105,23 @@ the crashing inputs it has found kept as regression seeds.
   an out-of-scope IP or on an unauthorised interface is dropped whole; so is
   a host with a full IP list in a database written, even in part, by an
   earlier silmap, see below), `host-ip`, `querier`, `conflict`, `role`, `os`,
-  `os-signal`, `host-source`, `stp-root` and `fact`. Limits: the database
+  `os-signal`, `host-source`, `stp-root` and `fact`. A host dropped that way
+  also takes its addresses out of the silent hosts and the names only it
+  holds out of the queried-but-unseen names (counted under `wanted-ip` and
+  `query`), since it did announce. Limits: the database
   keeps no sender or interface for a fact, a wanted name or IP or a conflict,
   so those are judged by their content only, and a host's interface is the
   first one its MAC was seen on.
+- What the scope filter hides in names and texts: out-of-scope IPv4 and IPv6
+  addresses written as such (non-ASCII decimal digits and zero-padded octets
+  included), reverse-lookup names, dotted forms with a hexadecimal part,
+  host, query and domain names that are wholly a number a resolver reads as an
+  address (`3232235777`), and cloud default host names (`ip-192-168-5-9`,
+  where the domain after it is kept). It does not hide addresses encoded any
+  other way (`sw-192-168-5-9`, `192-168-5-9`, `ip_192_168_5_9`,
+  `ip-c0a80509`, `ec2-192-168-5-9`, or non-ASCII letters or hyphens in the cloud
+  form), nor names that identify a machine
+  without an address.
 - Primary address: a host seen at both IPv4 and IPv6 addresses is listed by
   its first IPv4 address; its IPv6 addresses (link-local `fe80::` and global)
   follow as secondary addresses (`ips` in JSON and graph outputs), whichever
@@ -125,7 +146,7 @@ the crashing inputs it has found kept as regression seeds.
   that it followed this rule, so a full host read from one is still dropped
   whole and counted under `host`; use a new `-db` file to lift that.
 - Flood caps: at most 65,536 hosts, 65,536 IPs tracked for conflicts and 16
-  MACs per IP, on top of the per-host (64 addresses) and per-fact-kind (256)
+  MACs per IP (counted apart for the MACs of routed NetBIOS), on top of the per-host (64 addresses) and per-fact-kind (256)
   caps. Past a cap the first entries are kept and new ones are dropped and
   counted in the `Truncated` line (`hosts`, `conflict-ips`, `ip-macs`). With
   `-db` the SQLite observation log is capped at 2,000,000 rows, first rows
@@ -139,7 +160,23 @@ the crashing inputs it has found kept as regression seeds.
   `desirable` or `auto` (a host that answers gets a trunk to every VLAN), or
   that already trunk on the sensor's link, are
   counted in the findings line, listed in the summary and Markdown report and
-  ranked in the priority targets.
+  ranked in the priority targets. A router with several IPv4 addresses is
+  listed with the others too ("10.0.10.1 (also 10.0.20.1)"), since the weak
+  packet may have come from any of them.
+- Routed NetBIOS: an NBT-NS or Browser datagram sent unicast from another
+  subnet reaches the sensor with the router's MAC. When it looks routed
+  (unicast destination MAC and IPv4 address, TTL 1 to 16 below 64, 128 or 255)
+  and its source address is bound to no MAC, that MAC is left out, so the
+  remote host is listed by its IP and the router does not take its name or
+  look like a spoofer. If the address is already bound to a MAC, the event is
+  recorded as usual, so forwarding a neighbour's traffic still shows as an IP
+  conflict; a MAC left out earlier counts in it too. Known limits: whoever
+  forges the TTL of a unicast NetBIOS frame can keep their MAC out of that
+  event; an attacker relaying a victim never seen directly looks like its
+  router; other protocols routed unicast are not judged, and one that binds the
+  remote address to the router's MAC ends the exception for that address; a
+  host listed by IP alone is taken over only by a MAC first seen at that
+  address, so an already known MAC that claims it gives a second row.
 - Grouped targets summary (`-summary`): DCs, servers, network devices, phones,
   VMs, an OS breakdown,
   the segment infrastructure (gateways, DNS servers, the DHCP server itself and
@@ -167,13 +204,17 @@ the crashing inputs it has found kept as regression seeds.
   also claims (an IP conflict, or another host's own IP — typically the real
   router owning the gateway) are listed as the stronger evidence. A MAC
   holding gateway IPs only (a VRRP virtual MAC with several VIPs) is not
-  flagged. Only IPv4 addresses count, plus an IPv6 address that is itself a
+  flagged, nor is an FHRP virtual MAC with other addresses while no other MAC
+  claims any of them. Known limit: whoever uses a virtual MAC that nobody else
+  contests is not flagged. Only IPv4 addresses count, plus an IPv6 address that is itself a
   known gateway when an IPv4 gateway is also known: a dual-stack router seen
   from its fe80:: address is not flagged, while a station sending rogue IPv6
   Router Advertisements next to its own IPv4 is. A rogue RA is missed when no
   IPv4 gateway was seen, and a second IPv6 router with its own IPv4 is
   flagged. Known false positives: proxy ARP (a router answering for hosts
-  behind it), routers or firewalls with several addresses on one segment
+  behind it), a router seen from both sides (a SPAN port or several VLANs, where
+  the hosts it forwards for are also seen directly), routers or firewalls with
+  several addresses on one segment
   (secondary addresses, VRRP/HSRP/CARP running with the real MAC), and similar
   devices that answer ARP on behalf of others. A passive sensor cannot tell
   these from an attack: treat the line as a lead to verify (switch CAM/ARP
@@ -277,7 +318,7 @@ the `PacketSource` seam:
   runs anywhere, including Windows without Npcap. Only classic pcap files with
   Ethernet framing are read: a capture taken with `tcpdump -i any` (Linux
   SLL/SLL2) or of raw IP is refused rather than misread; capture on one
-  Ethernet interface, or convert it with `editcap -T ether`. Records over
+  Ethernet interface instead. Records over
   256 KiB, libpcap's maximum snap length, are rejected.
 - **Live** (`-live`): `gopacket/pcap`, built on linux with cgo, or on
   Windows with `-tags npcap` (pure Go, loading Npcap's `wpcap.dll` at run time;
@@ -322,7 +363,9 @@ DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
 - **WS-Discovery** (UDP 3702) — SOAP announcements from Windows Function
   Discovery, printers, NAS boxes and IP cameras, classified by `<Types>`.
 - **LLDP** (EtherType 0x88cc) — switch/router/phone system name, management IP,
-  role from the advertised capabilities and the 802.1 port VLAN. The
+  role from the advertised capabilities (router, bridge, phone or access
+  point; "Station Only" gives no role, since a Windows Server sends it too)
+  and the 802.1 port VLAN. The
   management IP (from LLDP or CDP) is reported as such, not as the sending
   port's address: a switch sends from each port's MAC while its SVI answers ARP
   from another.
@@ -351,7 +394,10 @@ DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
   prefixes it advertises (the subnets reachable beyond the segment), and
   whether RIP authentication is on (`none`/`simple`/`md5`); only the
   authentication *type* is recorded, never the password or digest, and `none`
-  or `simple` (cleartext) flags a route-injection risk.
+  or `simple` (cleartext) flags a route-injection risk. RIP v1 carries no
+  mask: an address that is exactly a classful network is listed as that
+  network, and one with bits past its class (`10.20.1.0`) is left out, since
+  its mask is unknown.
 - **DTP** (SNAP 0x2004 to the Cisco multicast) — Dynamic Trunking Protocol
   frames show a switch port's trunk-negotiation mode; a port in `desirable` or
   `auto` mode trunks with anyone who answers, the classic switch-spoofing /
@@ -368,7 +414,7 @@ DHCPv6, RIPng and MLD) when the ROE opts in to IPv6 link-local scope:
 - **NDP** (ICMPv6 133–137; only with `"ipv6_link_local": true` in the ROE) —
   IPv6 Neighbor Discovery: Router Advertisements name the IPv6 default
   gateway, whether hosts get addresses from DHCPv6 (`ndp-ra/managed`) or other
-  settings from it (`/other`), the advertised on-link prefixes (kept only when
+  settings from it (`/other`), the advertised prefixes (kept only when
   they lie inside an in-scope network; listed as "Advertised IPv6 prefixes
   (NDP)" in the summary and Markdown report and as `ipv6_prefixes` in the
   JSON inventory), RDNSS resolvers and the DNSSL search
@@ -541,7 +587,7 @@ privileges: run it as root (e.g. with `sudo`).
 # see it work immediately on a synthetic capture (no wire access needed)
 make demo
 
-go build ./...
+go build -o silmap ./cmd/silmap
 cp configs/roe.example.json configs/roe.json     # edit for your engagement
 
 # offline analysis of a capture file (works on Windows)
@@ -560,7 +606,7 @@ cp configs/roe.example.json configs/roe.json     # edit for your engagement
 ./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -format graphml -o inventory.graphml
 
 # a plain target list for the next (authorized) tool, via the JSON output
-./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -json | jq -r '.hosts[].ip'
+./silmap -roe configs/roe.json -pcap capture.pcap -iface eth0 -json | jq -r '.hosts[]?.ip'
 
 # live capture (linux + cgo build)
 CGO_ENABLED=1 go build -o silmap ./cmd/silmap
@@ -593,7 +639,9 @@ The ROE (`configs/roe.example.json` is a starting point) is strict JSON: an
 unknown key is an error, so a typo can never widen the scope silently. Keys
 must also be written exactly as documented (letter case included) and appear
 once: `"INTERFACES"` or a repeated `"in_scope_cidrs"` is rejected, so the
-file is always read the way a person reads it.
+file is always read the way a person reads it. One UTF-8 byte order mark at
+the start of the file (Windows PowerShell 5.1 writes it) is skipped; any other
+encoding, UTF-16 included, is rejected.
 
 | Field | Meaning |
 |---|---|
@@ -617,6 +665,28 @@ the `meta` object of the JSON report and of the JSON graph, a `<graph>`
 attribute in GraphML, and the header line of the Markdown report ("IPv6
 link-local in scope: yes/no"). The text and CSV formats have no metadata and
 are unchanged.
+
+### Stopping a capture and dropped SSH sessions
+
+A live capture ends at the ROE deadline, or earlier on Ctrl-C (SIGINT),
+SIGTERM or SIGHUP, which is what a dropped SSH session with a terminal sends
+(without one, `ssh host silmap ...`, no signal may arrive). All of them end
+it the same way: the active sweep stops, the audit log gets `session_stop` and
+the report is written.
+
+After a hangup the terminal is usually gone, so give `-o <file>`: a report
+printed to stdout is then lost and silmap exits with a non-zero status. The
+file at `-o` is either the whole report or is not written (a temporary file is
+renamed into place; a device, a FIFO or `/dev/stdout` is written directly, and
+a FIFO waits for its reader).
+Messages on stderr that can no longer be written are dropped and do not stop
+the report.
+
+To keep capturing after the session drops, start silmap under `nohup` (or in
+`tmux`/`screen`): when SIGHUP is already ignored at start, silmap leaves it
+ignored. Under `nohup`, send stderr to a file and not through a pipe: if the
+program reading the pipe dies with the session, the next message kills silmap
+(SIGPIPE, as for any command) before the report is written.
 
 ## Example output
 
@@ -769,13 +839,13 @@ must be installed (`libpcap-dev` on Debian/Ubuntu).
 | `-db` | | SQLite file to persist the inventory (default: in-memory). A reused file keeps what it holds and gains what this run captures. The report is re-filtered by the current ROE (CIDRs and interfaces); that filter changes the output only and deletes nothing from the file. The file is opened read-write by default, also for a re-export with no capture source (journal mode, schema and index upkeep on open and close), so its bytes and modification time can change: work on a copy if its hash is evidence |
 | `-out` | `.` | Directory for the audit log (`silmap-audit.jsonl`). `-db` and `-o` paths are used as given, not placed in it |
 | `-format` | `text` | Output format: `text`, `json`, `md` (alias `markdown`), `csv`, `graph` or `graphml` |
-| `-json` | `false` | Shortcut for `-format json` |
+| `-json` | `false` | Shortcut for `-format json`; combined with a different `-format` it is a usage error (exit 2) |
 | `-o` | | Write the report to a file instead of stdout |
 | `-summary` | `false` | Print a grouped targets summary after a text report |
 | `-active-arp` | `false` | OPT-IN active ARP sweep of in-scope CIDRs (sends packets; needs `-live` and a linux+cgo build) |
 | `-active-dry-run` | `false` | With `-active-arp`: print the targets the sweep would probe and exit, sending nothing. With `-live <iface>` the sensor's own address is left out |
 | `-active-delay` | `200ms` | Delay between active ARP probes |
-| `-active-max` | `1024` | Max active ARP probes to send, shared equally among the in-scope networks (never more than 1048576) |
+| `-active-max` | `1024` | Max active ARP probes to send, shared equally among the in-scope networks (never more than 1048576). A value of 0 or less is replaced by the default, so `-active-max 0` probes up to 1024 addresses, not none: to send nothing, use `-active-dry-run` or leave out `-active-arp` |
 | `-arp-sweep-ips` | `32` | Report a possible ARP sweep when one host asks for at least this many different addresses within `-arp-sweep-window`; `0` turns it off. Passive: it only reads captured traffic |
 | `-arp-sweep-window` | `10s` | Time window for `-arp-sweep-ips` |
 | `-version` | | Print version and exit |
@@ -856,9 +926,9 @@ through silmap in this repository.
 | `silmap: cannot open "eth0" for live capture: ...` followed by a libpcap message about permission | The process may not capture on that interface. Run as root. The text after the colon comes from libpcap and varies by version |
 | On Windows, `silmap: cannot open "\Device\NPF_{...}" for live capture: ...; install Npcap (https://npcap.com) and use -list-ifaces to see the \Device\NPF_{...} names` | Npcap is missing or not loadable, or the interface name is wrong. Install Npcap and copy the exact name from `-list-ifaces`; an admin-only Npcap install needs an administrator console |
 | `silmap: live capture requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed; use -pcap for offline analysis on this platform` | This binary has no live backend. Use a `_live` / `_npcap` release binary or build as described above |
-| `-live refused: interface "eth1" is not in the ROE's authorized interfaces [eth0]` (`-active-arp refused: ...` for the sweep) | Add the interface to `interfaces` in the ROE, or capture on an authorized one. With `-pcap`, `-iface` is only a label but must still match an ROE interface or every frame is dropped |
+| `-live refused: interface "eth1" is not in the ROE's authorized interfaces [eth0]` (the same message with `-active-arp` or `-active-dry-run`) | Add the interface to `interfaces` in the ROE, or capture on an authorized one. With `-pcap`, `-iface` is only a label but must still match an ROE interface or every frame is dropped |
 | `roe: engagement expired at 2026-...` | `expires_at` in the ROE is in the past. Renew the authorization, then update the file; silmap does not start on an expired ROE |
-| `unsupported pcap link type 113: only Ethernet (1) is supported; convert the capture (e.g. editcap -T ether) or capture on one Ethernet interface instead of "any"` (the number varies, and the message may follow `capture source error, no frame read:`) | The pcap is not Ethernet-framed, for example captured with `tcpdump -i any`. Capture on one Ethernet interface or convert it |
+| `unsupported pcap link type 113: only Ethernet (1) is supported; capture on one Ethernet interface instead of "any"` (the number varies, and the message may follow `capture source error, no frame read:`) | The pcap is not Ethernet-framed, for example captured with `tcpdump -i any`. Capture again on one Ethernet interface; `editcap -T` only relabels the file, it does not convert the packets |
 | `silmap: live capture on "any" refused: its link type is 113 and only Ethernet (1) is supported; ...` (the number varies) | The interface is not Ethernet-framed (Linux `any`, a tunnel, the Npcap loopback adapter, a monitor-mode Wi-Fi interface). Capture on one Ethernet interface |
 | `read roe: open configs/roe.json: ...` plus a hint naming `configs/roe.example.json` | The ROE file is missing; copy the example and pass it with `-roe` |
 | `no capture source: give -live <iface>, -pcap <file> or -db <file>` (exit 2) | The source flag is missing. One of `-live`, `-pcap` or an existing `-db` is required; `-db` alone re-exports that database (with a note on stderr) |

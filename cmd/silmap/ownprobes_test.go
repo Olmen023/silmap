@@ -123,3 +123,16 @@ func TestSweepParsers(t *testing.T) {
 		}
 	})
 }
+
+// TestForgedOwnProbeKeepsWantedIP: a request with the sweeping interface's MAC
+// and IP inside, in a frame from another MAC, is somebody else's; taking it for
+// an own probe would hide that host's scan.
+func TestForgedOwnProbeKeepsWantedIP(t *testing.T) {
+	p := markOwnProbes([]sensor.Parser{protocols.ARP{}}, "02:00:00:00:00:aa", "10.0.0.9")[0]
+	f := probeFrame(t)
+	f.Data = append([]byte(nil), f.Data...)
+	copy(f.Data[6:12], []byte{0x02, 0, 0, 0, 0, 0x66}) // the frame's source
+	if ev, ok := p.Parse(f); !ok || ev.WantedIP != "10.0.0.42" {
+		t.Errorf("Parse = %+v, %v; want the who-has kept", ev, ok)
+	}
+}

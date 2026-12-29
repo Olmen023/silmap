@@ -23,10 +23,17 @@ func FuzzEventOrder(f *testing.F) {
 	f.Add([]byte{0, 1, 1, 60, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 1, 1, 5, 0, 0, 0, 0})
 	// Equal timestamps with names, services, OS hints, queries and facts.
 	f.Add([]byte{2, 2, 6, 9, 0xff, 1, 0x7f, 7, 3, 3, 5, 9, 0x27, 2, 0x80, 7, 1, 2, 6, 9, 0x8d, 4, 0, 7})
+	// Routed NetBIOS before its address is bound to another MAC.
+	f.Add([]byte{134, 1, 1, 0, 1, 0, 0, 0, 0, 1, 2, 5, 0, 0, 0, 0})
 	f.Fuzz(func(t *testing.T, data []byte) {
-		var events []model.Event
+		var events, withRouted []model.Event
 		for i := 0; i+parityRecord <= len(data) && len(events) < 64; i += parityRecord {
-			events = append(events, parityEvent(data[i:i+parityRecord]))
+			e := parityEvent(data[i : i+parityRecord])
+			withRouted = append(withRouted, e)
+			// Whether a routed event keeps its MAC depends on what is bound
+			// when it arrives, by design: only the conflicts must agree then.
+			e.Routed = false
+			events = append(events, e)
 		}
 		if len(events) < 2 {
 			return
@@ -37,6 +44,14 @@ func FuzzEventOrder(f *testing.F) {
 		for i, e := range events {
 			reversed[n-1-i] = e
 			rotated[(i+n/2)%n] = e
+		}
+		backwards := make([]model.Event, n)
+		for i, e := range withRouted {
+			backwards[n-1-i] = e
+		}
+		wantC, cappedC := orderConflicts(t, withRouted)
+		if gotC, _ := orderConflicts(t, backwards); !cappedC && gotC != wantC {
+			t.Fatalf("order changes the conflicts of routed events\narrival: %s\nreversed: %s", wantC, gotC)
 		}
 		want, capped := orderSnapshot(t, events)
 		if capped {
@@ -52,6 +67,19 @@ func FuzzEventOrder(f *testing.F) {
 			}
 		}
 	})
+}
+
+// orderConflicts is the conflicts of an in-memory store fed events, and whether
+// any cap dropped a value.
+func orderConflicts(t *testing.T, events []model.Event) (string, bool) {
+	t.Helper()
+	s := store.NewMemory()
+	feed(t, s, events)
+	out, err := json.Marshal(s.Conflicts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out), len(s.Truncated()) > 0
 }
 
 // orderSnapshot is paritySnapshot of an in-memory store fed events, with the

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"silmap/internal/fingerprint"
 	"silmap/internal/model"
 	"silmap/internal/store"
 )
@@ -32,10 +33,13 @@ type ARPSuspect struct {
 }
 
 // suspectARPSpoofing applies the (deliberately simple) impersonation
-// heuristic: a host is suspect when its counted addresses (primary IP plus
-// IPs) hold at least one inventory gateway IP and at least one address that is
+// heuristic: a host is suspect when its counted addresses (primary IP, IPs
+// and the ones it contests in an IP conflict) hold at least one inventory gateway IP and at least one address that is
 // not a gateway. A MAC holding gateway IPs only (a VRRP virtual MAC with
-// several VIPs, a router listed twice in DHCP option 3) is not suspect. It
+// several VIPs, a router listed twice in DHCP option 3) is not suspect. Nor is
+// an FHRP virtual MAC (fingerprint.FHRPVirtual: one standby group serving
+// several virtual addresses) while no other MAC claims any of its addresses;
+// as soon as one does, it is judged like any MAC. It
 // flags the host, never confirms an attack, and the report must not name the
 // gateway after it (annotateIPs, BuildGraph).
 //
@@ -48,8 +52,11 @@ type ARPSuspect struct {
 // Known false positives, accepted on purpose (a passive sensor cannot tell
 // them apart from the attack):
 //   - proxy ARP: a router answering ARP for hosts behind it;
+//   - a router seen from both sides (SPAN port, several VLANs), which forwards
+//     the traffic of hosts that are also seen directly;
 //   - a router or firewall with several addresses on one segment (secondary
-//     addresses; VRRP/HSRP/CARP running with the real MAC, not the virtual one);
+//     addresses; VRRP/HSRP/CARP running with the real MAC, not the virtual one;
+//     or a virtual MAC where another MAC also claims one of its addresses);
 //   - a separate IPv6 router (an RA gateway) that also has its own non-gateway
 //     IPv4 address;
 //   - an open question: Apple's Bonjour Sleep Proxy answers ARP for sleeping
@@ -59,7 +66,13 @@ type ARPSuspect struct {
 //   - a rogue RA is missed when no IPv4 gateway was observed (its IPv6 address
 //     is then not counted), and the gateway line may name it after the station;
 //   - an attacker whose only IPv4 address is the forged gateway one has no
-//     second counted address.
+//     second counted address;
+//   - an attacker using a virtual-format MAC whose addresses no other MAC
+//     claims (the real gateway silent for the whole capture) is not flagged;
+//   - routed NetBIOS (model.Event.Routed) adds no address to the frame's MAC
+//     while the source address is bound to none: an attacker whose only other
+//     address is a victim seen through them alone looks like its router, and
+//     someone who forges the TTL can keep their MAC out of that event.
 //
 // The ClaimedByOthers evidence separates the strong cases (another MAC owns
 // that address too) from the plain multi-address router.
@@ -74,6 +87,14 @@ func suspectARPSpoofing(hosts []model.Host, gateways []string, conflicts []store
 		v4gw = v4gw || isIPv4(g)
 	}
 	claims := claimants(hosts, conflicts)
+	// An address a MAC contests is one it uses, even when the host does not hold
+	// it: a routed datagram seen before the address's owner (model.Event.Routed).
+	contested := map[string][]string{}
+	for _, c := range conflicts {
+		for _, m := range c.MACs {
+			contested[m] = append(contested[m], c.IP)
+		}
+	}
 	var out []ARPSuspect
 	for _, h := range hosts {
 		set := map[string]bool{}
@@ -82,6 +103,12 @@ func suspectARPSpoofing(hosts []model.Host, gateways []string, conflicts []store
 		}
 		for _, ip := range h.IPs {
 			if countsAsEvidence(ip, gw, v4gw) {
+				set[ip] = true
+			}
+		}
+		for _, ip := range contested[h.MAC] {
+			// Bounded like the host's own list; a gateway always counts.
+			if countsAsEvidence(ip, gw, v4gw) && (gw[ip] || len(set) < store.MaxPerHost) {
 				set[ip] = true
 			}
 		}
@@ -109,6 +136,9 @@ func suspectARPSpoofing(hosts []model.Host, gateways []string, conflicts []store
 		s.GatewayIPs = sortIPs(s.GatewayIPs)
 		s.OtherIPs = sortIPs(s.OtherIPs)
 		s.ClaimedByOthers = sortIPs(s.ClaimedByOthers)
+		if _, virtual := fingerprint.FHRPVirtual(h.MAC); virtual && len(s.ClaimedByOthers) == 0 {
+			continue
+		}
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -159,7 +189,10 @@ func claimants(hosts []model.Host, conflicts []store.IPConflict) map[string]map[
 		}
 	}
 	for _, h := range hosts {
-		add(h.IP, h.MAC)
+		// A host without a MAC (seen only routed, say) is not "another MAC".
+		if h.MAC != "" {
+			add(h.IP, h.MAC)
+		}
 	}
 	return out
 }

@@ -67,6 +67,14 @@ func TestSQLiteWritesNoScan(t *testing.T) {
 		noErr(t, s.AddWantedIP("10.0.0.3"))
 		noErr(t, s.SaveObservation(vrrpEv("10.0.0.4")))
 		noErr(t, s.SaveObservation(vrrpEv("10.0.0.4")))
+		for i := range 2 {
+			_, err := s.RoutedSource("10.0.0.5", "02:00:00:00:00:0b", time.Unix(int64(i), 0))
+			noErr(t, err)
+		}
+		_, err := s.UpsertHost("10.0.0.5", "", "eth0", time.Unix(1, 0))
+		noErr(t, err)
+		_, err = s.UpsertHost("10.0.0.5", "02:00:00:00:00:0c", "eth0", time.Unix(1, 0))
+		noErr(t, err)
 	})
 	if len(stmts) == 0 {
 		t.Fatal("no statement prepared")

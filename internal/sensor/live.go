@@ -57,7 +57,7 @@ func checkLiveLinkType(iface string, lt layers.LinkType) error {
 	if lt == layers.LinkTypeEthernet {
 		return nil
 	}
-	return fmt.Errorf("silmap: live capture on %q refused: its link type is %d and only Ethernet (1) is supported; capture on one Ethernet interface, not on \"any\", a tunnel, a loopback or a monitor-mode interface", iface, uint8(lt))
+	return fmt.Errorf("live capture on %q refused: its link type is %d and only Ethernet (1) is supported; capture on one Ethernet interface, not on \"any\", a tunnel, a loopback or a monitor-mode interface", iface, uint8(lt))
 }
 
 // newLiveSource starts the reader loop on r and returns the source. r is owned
