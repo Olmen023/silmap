@@ -318,7 +318,7 @@ the `PacketSource` seam:
   runs anywhere, including Windows without Npcap. Only classic pcap files with
   Ethernet framing are read: a capture taken with `tcpdump -i any` (Linux
   SLL/SLL2) or of raw IP is refused rather than misread; capture on one
-  Ethernet interface, or convert it with `editcap -T ether`. Records over
+  Ethernet interface instead. Records over
   256 KiB, libpcap's maximum snap length, are rejected.
 - **Live** (`-live`): `gopacket/pcap`, built on linux with cgo, or on
   Windows with `-tags npcap` (pure Go, loading Npcap's `wpcap.dll` at run time;
@@ -928,7 +928,7 @@ through silmap in this repository.
 | `silmap: live capture requires a linux build with CGO_ENABLED=1 and libpcap, or a Windows build with -tags npcap and Npcap installed; use -pcap for offline analysis on this platform` | This binary has no live backend. Use a `_live` / `_npcap` release binary or build as described above |
 | `-live refused: interface "eth1" is not in the ROE's authorized interfaces [eth0]` (the same message with `-active-arp` or `-active-dry-run`) | Add the interface to `interfaces` in the ROE, or capture on an authorized one. With `-pcap`, `-iface` is only a label but must still match an ROE interface or every frame is dropped |
 | `roe: engagement expired at 2026-...` | `expires_at` in the ROE is in the past. Renew the authorization, then update the file; silmap does not start on an expired ROE |
-| `unsupported pcap link type 113: only Ethernet (1) is supported; convert the capture (e.g. editcap -T ether) or capture on one Ethernet interface instead of "any"` (the number varies, and the message may follow `capture source error, no frame read:`) | The pcap is not Ethernet-framed, for example captured with `tcpdump -i any`. Capture on one Ethernet interface or convert it |
+| `unsupported pcap link type 113: only Ethernet (1) is supported; capture on one Ethernet interface instead of "any"` (the number varies, and the message may follow `capture source error, no frame read:`) | The pcap is not Ethernet-framed, for example captured with `tcpdump -i any`. Capture again on one Ethernet interface; `editcap -T` only relabels the file, it does not convert the packets |
 | `silmap: live capture on "any" refused: its link type is 113 and only Ethernet (1) is supported; ...` (the number varies) | The interface is not Ethernet-framed (Linux `any`, a tunnel, the Npcap loopback adapter, a monitor-mode Wi-Fi interface). Capture on one Ethernet interface |
 | `read roe: open configs/roe.json: ...` plus a hint naming `configs/roe.example.json` | The ROE file is missing; copy the example and pass it with `-roe` |
 | `no capture source: give -live <iface>, -pcap <file> or -db <file>` (exit 2) | The source flag is missing. One of `-live`, `-pcap` or an existing `-db` is required; `-db` alone re-exports that database (with a note on stderr) |

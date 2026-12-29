@@ -78,7 +78,7 @@ func (s *PcapFileSource) loop() {
 		lt = raw
 	}
 	if lt != uint32(layers.LinkTypeEthernet) {
-		s.setErr(fmt.Errorf("unsupported pcap link type %d: only Ethernet (1) is supported; convert the capture (e.g. editcap -T ether) or capture on one Ethernet interface instead of \"any\"", lt))
+		s.setErr(fmt.Errorf("unsupported pcap link type %d: only Ethernet (1) is supported; capture on one Ethernet interface instead of \"any\"", lt))
 		return
 	}
 	// The file is untrusted: its snaplen bounds the per-record allocation, so

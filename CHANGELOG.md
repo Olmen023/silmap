@@ -53,6 +53,10 @@ version may change flags or report formats.
   announced with lifetime 0. The README no longer calls the prefixes on-link:
   those advertised without that flag are listed too, as before.
 - **GLBP groups 256 to 1023** are recognized as virtual gateway MACs.
+- **A pcap that is not Ethernet no longer comes with bad advice.** The error
+  and the README suggested `editcap -T ether`, which only relabels the file:
+  the packets keep their headers, so silmap would have read made-up MACs from
+  them. Capture on one Ethernet interface instead.
 - **`-oui` loads a list with a byte-order mark and a quoted header,** as some
   programs save it.
 

@@ -229,7 +229,7 @@ func TestPcapFileSourceEdgeCases(t *testing.T) {
 		{
 			name:    "Linux SLL rejected",
 			data:    join(globalHeader(le, magicMicro, 65535, linkSLL), goodRecord(0x10)),
-			wantErr: true, errHas: "link type 113",
+			wantErr: true, errHas: "link type 113: only Ethernet (1) is supported; capture on one Ethernet interface",
 		},
 		{
 			// pcapgo keeps only 8 bits of the link type (257 reads as 1); the
