@@ -7,7 +7,7 @@ version may change flags or report formats.
 
 ## [Unreleased]
 
-## [0.3.0] - YYYY-MM-DD
+## [0.3.0] - 2026-12-29
 
 Finds IPv6 hosts (opt-in, with `"ipv6_link_local": true` in the ROE), reports
 possible ARP sweeps and name poisoners, names more MAC vendors from an IEEE
